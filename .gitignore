@@ -156,3 +156,6 @@ venv/
 # Local verification outputs (scripts/verify-local.sh)
 tools/pins/local/
 verify-output/
+examples/web/drowned_coast/terrain.glb
+examples/web/drowned_coast/meta.json
+data/san_diego_topobathy

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>San Diego's drowned coast in 3D</title>
+<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and seafloor together, with a sea surface that rises as a time slider moves from 21,000 years ago to today. Drag to orbit, scroll to zoom, press play to watch the ice-age coastal plain flood. Amber marks land that was dry in the ice age and is seafloor now; a small sea-level curve tracks the moment shown.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@300;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0f17;--ink:#ece8de;--mute:#a3abb8;--amber:#e0a04a;--sea:#5f9fd6;--line:#2a3344}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden}
+#view{position:fixed;inset:0}
+canvas{display:block;outline:none}
+header{position:fixed;top:0;left:0;right:0;padding:18px 20px 0;pointer-events:none;z-index:1;text-shadow:0 0 8px #0b0f17,0 0 3px #0b0f17}
+h1{font:300 clamp(26px,4.4vw,46px)/1.05 "Inter Tight",Inter,sans-serif;margin:0;max-width:16em}
+header p{margin:8px 0 0;color:var(--mute);max-width:34em;font-size:15px}
+#panel{position:fixed;left:16px;right:16px;bottom:16px;max-width:560px;background:rgba(11,15,23,.86);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;backdrop-filter:blur(6px)}
+#read{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+#ago{font:500 clamp(26px,5vw,36px)/1 "Inter Tight",Inter,sans-serif}
+#lvl{color:var(--sea);font-weight:600;font-size:17px}
+#row{display:flex;align-items:center;gap:12px;margin-top:10px}
+button{font:600 15px Inter,sans-serif;color:var(--bg);background:var(--ink);border:0;border-radius:22px;min-width:88px;height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
+#curve{display:block;width:100%;height:64px;margin-top:4px}
+#curve text{fill:var(--mute);font:12px Inter,sans-serif}
+#key{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;color:var(--mute);font-size:13px}
+#key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+#ve{display:flex;align-items:center;gap:10px;margin-top:4px;color:var(--mute);font-size:13px}
+#ve input{max-width:160px}
+.lab{position:fixed;left:0;top:0;pointer-events:none;white-space:nowrap;font:500 13px Inter,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 6px #000;transform:translate(-50%,-50%)}
+.lab.city::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#fff;border:2px solid #111;margin-right:5px;vertical-align:0}
+.lab.city{transform:translate(-6px,-50%)}
+.lab.sea{color:#bcd6f0;font-style:italic}
+.lab.water{font-style:italic}
+#load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px}
+#bar{width:220px;height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}
+#bar b{display:block;height:100%;width:0;background:var(--amber)}
+#hint{position:fixed;right:16px;bottom:16px;color:var(--mute);font-size:13px;text-align:right}
+@media(max-width:760px){#hint{display:none}header p{display:none}#ve{display:none}#panel{padding:12px 14px 10px}}
+</style>
+</head>
+<body>
+<div id="view"></div>
+<header>
+  <h1>San Diego's drowned coast</h1>
+  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the Pacific take the coastal plain back. Amber is land that was dry then and is seafloor now.</p>
+</header>
+<div id="load"><div>Loading the 3D terrain… <span id="pct"></span><div id="bar"><b></b></div></div></div>
+<div id="panel">
+  <div id="read"><span id="ago">21,000 years ago</span><span id="lvl">sea level −134 m</span></div>
+  <div id="row">
+    <button id="play" type="button">Play</button>
+    <input id="t" type="range" min="0" max="21" step="0.05" value="21" aria-label="Years ago, in thousands">
+  </div>
+  <svg id="curve" aria-label="Global sea level since 21,000 years ago"></svg>
+  <div id="key"><span><i style="background:#79806f"></i>land today</span><span><i style="background:var(--amber)"></i>dry then, seafloor now</span><span><i style="background:var(--sea)"></i>sea at the chosen time</span><span><i style="background:#fff"></i>today's coastline</span></div>
+  <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="6"> <span id="vev">6×</span></label>
+</div>
+<div id="hint">Drag to orbit · scroll or pinch to zoom · right-drag to pan</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const view = $("view");
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputEncoding = THREE.sRGBEncoding;
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0f17);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 50);
+camera.position.set(-2.35, 1.5, 1.45);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(-0.3, 0.12, 0.3);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.48;
+controls.minDistance = 0.25;
+controls.maxDistance = 6;
+
+scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x1a1712, 0.55));
+const sun = new THREE.DirectionalLight(0xfff3e0, 1.15);
+sun.position.set(-1.2, 1.4, 0.9);
+scene.add(sun);
+
+const model = new THREE.Group();
+scene.add(model);
+
+const water = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshStandardMaterial({color: 0x1f5689, transparent: true, opacity: 0.84, roughness: 0.3, metalness: 0.05, depthWrite: false})
+);
+water.rotation.x = -Math.PI / 2;
+water.renderOrder = 1;
+scene.add(water);
+
+let meta = null, ve = 6, years = 21, labels = [], playing = false, last = 0;
+
+const fmtAgo = ka => ka < 0.05 ? "Today" : Math.round(ka * 1000).toLocaleString("en-US") + " years ago";
+const fmtM = m => (m < 0 ? "−" : "") + Math.abs(m).toFixed(m > -10 ? 1 : 0) + " m";
+
+function levelAt(ka) {
+  const c = meta.sea_level_curve;
+  if (ka <= c[0].ka) return c[0].m;
+  for (let i = 1; i < c.length; i++) {
+    if (ka <= c[i].ka) {
+      const f = (ka - c[i - 1].ka) / (c[i].ka - c[i - 1].ka);
+      return c[i - 1].m + f * (c[i].m - c[i - 1].m);
+    }
+  }
+  return c[c.length - 1].m;
+}
+
+function drawCurve() {
+  const svg = $("curve"), w = svg.clientWidth, h = svg.clientHeight, padL = 4, padB = 16;
+  const x = ka => padL + (1 - ka / 21) * (w - padL - 4);
+  const y = m => 4 + (-m / 140) * (h - padB - 8);
+  const c = meta.sea_level_curve.filter(p => p.ka <= 21);
+  const pts = c.map(p => x(p.ka) + "," + y(p.m)).join(" ");
+  const area = `${x(21)},${y(-140)} ${pts} ${x(0)},${y(-140)}`;
+  const cx = x(years), cy = y(levelAt(years));
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.innerHTML =
+    `<polygon points="${area}" fill="#e0a04a" opacity=".22"/>` +
+    `<polyline points="${pts}" fill="none" stroke="#ece8de" stroke-width="1.5"/>` +
+    `<line x1="${cx}" x2="${cx}" y1="2" y2="${h - padB}" stroke="#5f9fd6" stroke-width="1.5"/>` +
+    `<circle cx="${cx}" cy="${cy}" r="4.5" fill="#5f9fd6" stroke="#0b0f17" stroke-width="2"/>` +
+    `<text x="${x(21)}" y="${h - 2}">21,000 yr ago</text>` +
+    (w > 420 ? `<text x="${x(14.5)}" y="${h - 2}" text-anchor="middle">meltwater pulse</text>` : "") +
+    `<text x="${x(0)}" y="${h - 2}" text-anchor="end">today</text>`;
+}
+
+function update() {
+  const m = levelAt(years);
+  $("ago").textContent = fmtAgo(years);
+  $("lvl").textContent = "sea level " + fmtM(m);
+  $("t").value = years;
+  model.scale.y = ve;
+  water.position.y = (meta.y_at_sea_level + m * meta.y_per_metre) * ve;
+  $("vev").textContent = ve + "×";
+  drawCurve();
+}
+
+function placeLabels() {
+  const w = innerWidth, h = innerHeight, v = new THREE.Vector3(), taken = [];
+  for (const l of labels) {
+    v.set(l.pos[0], l.pos[1] * ve, l.pos[2]).project(camera);
+    const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
+    const x0 = l.kind === "city" ? x - 6 : x - l.w / 2, box = [x0 - 4, y - 10, x0 + l.w + 4, y + 10];
+    const clash = taken.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
+    const show = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && !clash;
+    l.el.style.display = show ? "" : "none";
+    if (!show) continue;
+    taken.push(box);
+    l.el.style.transform = `translate(${x}px,${y}px) ` +
+      (l.kind === "city" ? "translate(-6px,-50%)" : "translate(-50%,-50%)");
+  }
+}
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 0.8 ? 58 : 35;
+  camera.updateProjectionMatrix();
+  if (meta) drawCurve();
+}
+addEventListener("resize", resize);
+resize();
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (playing) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    years = Math.max(0, years - dt * 1.1);
+    if (years === 0) { playing = false; $("play").textContent = "Replay"; }
+    update();
+  }
+  last = now;
+  controls.update();
+  renderer.render(scene, camera);
+  placeLabels();
+}
+
+$("play").addEventListener("click", () => {
+  if (reduce) { years = years > 0 ? 0 : 21; update(); return; }
+  if (!playing && years === 0) years = 21;
+  playing = !playing;
+  $("play").textContent = playing ? "Pause" : "Play";
+});
+$("t").addEventListener("input", e => { playing = false; $("play").textContent = "Play"; years = +e.target.value; update(); });
+$("vex").addEventListener("input", e => { ve = +e.target.value; update(); });
+
+async function fetchWithProgress(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(url + ": HTTP " + res.status);
+  const total = +res.headers.get("Content-Length") || 0, reader = res.body.getReader(), parts = [];
+  let got = 0;
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    $("pct").textContent = (got / 1e6).toFixed(1) + (total ? " of " + (total / 1e6).toFixed(1) : "") + " MB";
+    $("bar").firstChild.style.width = total ? (100 * got / total) + "%" : "50%";
+  }
+  const buf = new Uint8Array(got);
+  let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.length; }
+  return buf.buffer;
+}
+
+(async () => {
+  try {
+    meta = await (await fetch("meta.json")).json();
+    const glb = await fetchWithProgress("terrain.glb");
+    new THREE.GLTFLoader().parse(glb, "", gltf => {
+      gltf.scene.traverse(o => { if (o.isMesh) o.material.side = THREE.DoubleSide; });
+      model.add(gltf.scene);
+      const box = new THREE.Box3().setFromObject(gltf.scene), size = box.getSize(new THREE.Vector3());
+      water.scale.set(size.x * 0.998, size.z * 0.998, 1);
+      water.position.x = (box.min.x + box.max.x) / 2;
+      water.position.z = (box.min.z + box.max.z) / 2;
+      labels = meta.places.map(p => {
+        const el = document.createElement("div");
+        el.className = "lab " + p.kind;
+        el.textContent = p.text;
+        document.body.appendChild(el);
+        return {...p, el, w: el.offsetWidth};
+      }).sort((a, b) => (a.kind === "city" ? 0 : 1) - (b.kind === "city" ? 0 : 1));
+      $("load").remove();
+      update();
+      requestAnimationFrame(frame);
+    }, err => { $("load").textContent = "Could not read the terrain model: " + err.message; });
+  } catch (err) {
+    $("load").textContent = "Could not load the terrain: " + err.message;
+  }
+})();
+}
+</script>
+</body>
+</html>

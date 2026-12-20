@@ -8,11 +8,15 @@ the shoreline kilometres to the west, on what is now the continental shelf. As t
 melted, the Pacific climbed back across that shelf and drowned the river valleys that
 became San Diego Bay, Mission Bay and the coastal lagoons.
 
-This map renders land and seafloor together as one 3D surface (topo-bathymetry) and
-colors every point on the shelf by the date the rising sea reached it, read off a
-global mean sea-level curve. Bathymetry becomes a map of time: the outer edge of the
-colored band is the ice-age shoreline, and isochrone lines trace the coast at
-2,000-year steps.
+The poster shows that ice-age coast as a plain binary. The sea is drawn as flat water at
+the ice-age level (-134 m), the shelf it exposed is colored amber as "dry then, seafloor
+now", and today's coastline is a bold white line, so the lost land reads at a glance.
+Amber steps show when each strip of shelf drowned, read off a global mean sea-level
+curve.
+
+With --web-dir, the script instead writes a glTF model of the true topo-bathymetry and
+a metadata file for the three.js viewer in examples/web/drowned_coast, where a sea
+surface rises through time over the same surface.
 
 This is an ordinary Python script that renders through Blender's Python module.
 
@@ -36,6 +40,7 @@ Usage:
     python examples/san_diego_drowned_coast.py
     python examples/san_diego_drowned_coast.py --no-render      # data + 2D preview only
     python examples/san_diego_drowned_coast.py --samples 64 --width 1200 --height 1500
+    python examples/san_diego_drowned_coast.py --web-dir examples/web/drowned_coast
 """
 
 import argparse
@@ -52,8 +57,6 @@ import numpy as np
 import rasterio
 import requests
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
-from matplotlib import colormaps
 from matplotlib.colors import LinearSegmentedColormap
 from PIL import Image
 from pyproj import Transformer
@@ -79,6 +82,7 @@ from terrain_maker.terrain.scene_setup import (  # noqa: E402
     create_background_plane,
 )
 from terrain_maker.terrain.materials import apply_colormap_material  # noqa: E402
+from terrain_maker.terrain.web_export import mesh_to_glb  # noqa: E402
 from terrain_maker.terrain import color_mapping  # noqa: E402,F401  registers custom cmaps
 
 logger = logging.getLogger(__name__)
@@ -109,7 +113,6 @@ SEA_LEVEL_CURVE = [
     (8.0, -14.0), (7.0, -6.0), (6.0, -3.0), (4.0, -1.5), (2.0, -0.5), (0.0, 0.0),
 ]
 LGM_SEA_LEVEL = min(sl for _, sl in SEA_LEVEL_CURVE)
-ISOCHRONES_KA = (20, 16, 14, 12, 10, 8)
 
 # Places to label: (text, lat, lon, kind). kind picks the label style.
 PLACES = [
@@ -250,27 +253,35 @@ def flood_age_ka(elev_m):
 # COLOR
 # =============================================================================
 
-# Land: muted, light, monotonic-luminance ramp so the shelf is the loudest thing.
+# Three classes, told apart by hue first and luminance second, so the ice-age coast
+# reads as a binary at a glance: today's land (muted cool grey-green), land the sea
+# has taken back since (amber, the loudest thing on the map), and the ice-age sea
+# (flat blue water at -134 m).
 LAND_CMAP = LinearSegmentedColormap.from_list("sd_land", [
-    (0.00, (0.53, 0.55, 0.47)),  # coastal mesa sage
-    (0.25, (0.62, 0.61, 0.50)),  # chaparral olive
-    (0.55, (0.72, 0.67, 0.55)),  # dry foothill tan
-    (0.80, (0.80, 0.76, 0.67)),  # granite
-    (1.00, (0.90, 0.88, 0.83)),  # peaks
+    (0.00, (0.36, 0.40, 0.36)),
+    (0.40, (0.48, 0.51, 0.46)),
+    (1.00, (0.74, 0.75, 0.71)),
 ])
-# Deep ocean, never exposed: dark slate that deepens with depth.
-DEEP_CMAP = LinearSegmentedColormap.from_list("sd_deep", [
-    (0.0, (0.04, 0.06, 0.12)),
-    (1.0, (0.13, 0.20, 0.30)),
+# Lost land, stepped by flood age: drowned first (outer shelf) = deep copper,
+# drowned last (next to today's shore) = pale gold. Luminance rises monotonically.
+LOST_CMAP = LinearSegmentedColormap.from_list("sd_lost", [
+    (0.0, (0.66, 0.36, 0.16)),
+    (0.5, (0.86, 0.56, 0.22)),
+    (1.0, (0.98, 0.83, 0.50)),
 ])
-AGE_CMAP_NAME = "inferno"  # viridis family: old = deep violet, recent = pale gold
-AGE_CMAP_RANGE = (0.22, 0.95)
-ISOCHRONE_RGB = (0.98, 0.96, 0.90)
+# Ice-age sea: depth tint below the -134 m surface, shallow = lighter.
+SEA_CMAP = LinearSegmentedColormap.from_list("sd_sea", [
+    (0.0, (0.05, 0.12, 0.24)),
+    (1.0, (0.16, 0.34, 0.52)),
+])
+AGE_BANDS_KA = (21.0, 16.0, 14.0, 12.0, 10.0, 8.0, 0.0)
 COAST_RGB = (1.0, 1.0, 1.0)
+CASING_RGB = (0.08, 0.07, 0.06)
+ICE_COAST_RGB = (0.99, 0.93, 0.78)
 
 
 def _ocean_connected(elev_m):
-    """Below-sea-level cells connected to the open ocean (left/bottom edges)."""
+    """Below-sea-level cells connected to the open ocean (left/top/bottom edges)."""
     below = elev_m < 0
     labels, _ = ndimage.label(below)
     edge = np.concatenate([labels[:, 0], labels[0, :], labels[-1, :]])
@@ -287,34 +298,55 @@ def _contour_mask(field, level, region):
     return edge & region
 
 
-def drowned_coast_colors(dem_scaled, land_max_m=1600.0, deep_min_m=-1400.0):
-    """Color function for Terrain.set_color_mapping (receives the scaled DEM)."""
-    elev = dem_scaled / ELEV_SCALE
-    ocean = _ocean_connected(elev)
+def age_band_t(age_ka):
+    """Position on LOST_CMAP for a flood age: one flat step per AGE_BANDS_KA band."""
+    bands = np.array(AGE_BANDS_KA)
+    idx = np.clip(np.searchsorted(-bands, -age_ka, side="right") - 1, 0, len(bands) - 2)
+    return idx / (len(bands) - 2)
+
+
+def classify(seafloor_m):
+    """Masks for today's land, lost (drowned) land and the ice-age sea."""
+    ocean = _ocean_connected(seafloor_m)
     land = ~ocean
-    shelf = ocean & (elev >= LGM_SEA_LEVEL)
-    deep = ocean & (elev < LGM_SEA_LEVEL)
+    lost = ocean & (seafloor_m >= LGM_SEA_LEVEL)
+    sea = ocean & ~lost
+    return land, lost, sea
+
+
+def drowned_coast_colors(dem_scaled, seafloor_m, land_max_m=1600.0, deep_min_m=-1000.0):
+    """Color function for Terrain.set_color_mapping.
+
+    dem_scaled is the mesh surface (scaled, with the sea clamped flat at the ice-age
+    level); seafloor_m is today's unclamped seafloor in metres, aligned to the DEM.
+    """
+    if dem_scaled.shape != seafloor_m.shape:
+        raise ValueError(f"DEM {dem_scaled.shape} and seafloor {seafloor_m.shape} grids differ")
+    elev = seafloor_m
+    land, lost, sea = classify(elev)
 
     rgb = np.zeros((*elev.shape, 3), dtype=np.float32)
-    t_land = np.clip(elev / land_max_m, 0, 1) ** 0.7
+    t_land = np.clip(dem_scaled / ELEV_SCALE / land_max_m, 0, 1) ** 0.7
     rgb[land] = LAND_CMAP(t_land[land])[:, :3]
 
-    t_deep = np.clip((elev - deep_min_m) / (LGM_SEA_LEVEL - deep_min_m), 0, 1)
-    rgb[deep] = DEEP_CMAP(t_deep[deep])[:, :3]
+    t_sea = np.clip((elev - deep_min_m) / (LGM_SEA_LEVEL - deep_min_m), 0, 1) ** 1.5
+    rgb[sea] = SEA_CMAP(t_sea[sea])[:, :3]
 
     age = flood_age_ka(np.minimum(elev, -1e-3))
-    lo, hi = AGE_CMAP_RANGE
-    t_age = lo + (hi - lo) * (1.0 - np.clip(age / 21.0, 0, 1))
-    rgb[shelf] = colormaps[AGE_CMAP_NAME](t_age[shelf])[:, :3]
+    rgb[lost] = LOST_CMAP(age_band_t(age[lost]))[:, :3]
 
-    for ka in ISOCHRONES_KA:
+    for ka in AGE_BANDS_KA[1:-1]:
         level = float(np.interp(ka, *zip(*sorted(SEA_LEVEL_CURVE))))
-        line = _contour_mask(elev, level, ocean)
-        rgb[line] = 0.55 * rgb[line] + 0.45 * np.array(ISOCHRONE_RGB)
+        line = _contour_mask(elev, level, lost)
+        rgb[line] = 0.8 * rgb[line]
 
-    lgm_line = _contour_mask(elev, LGM_SEA_LEVEL, ocean)
-    rgb[lgm_line] = np.array(ISOCHRONE_RGB)
-    coast = ndimage.binary_dilation(ocean) & land
+    ice_coast = ndimage.binary_dilation(sea) & lost
+    rgb[ice_coast] = ICE_COAST_RGB
+
+    # Today's shoreline: 3 cells of white on the land side, cased in dark on both sides.
+    coast = ndimage.binary_dilation(lost | sea, iterations=3) & land
+    casing = (ndimage.binary_dilation(coast, iterations=1) & ~coast)
+    rgb[casing] = 0.35 * rgb[casing] + 0.65 * np.array(CASING_RGB)
     rgb[coast] = COAST_RGB
 
     return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
@@ -325,23 +357,63 @@ def drowned_coast_colors(dem_scaled, land_max_m=1600.0, deep_min_m=-1400.0):
 # =============================================================================
 
 
-def build_terrain(dem, transform, target_vertices):
-    terrain = Terrain(dem, transform, dem_crs="EPSG:3857")
+def build_terrain(dem, transform, target_vertices, flat_ice_age_sea):
+    """Terrain whose seafloor is kept as a "seafloor" layer in metres.
+
+    flat_ice_age_sea=True clamps the mesh surface at the ice-age sea level (the poster);
+    False keeps the true seafloor, for the web viewer, whose water plane moves.
+    """
+    surface = np.maximum(dem, LGM_SEA_LEVEL) if flat_ice_age_sea else dem
+    terrain = Terrain(surface, transform, dem_crs="EPSG:3857")
     terrain.configure_for_target_vertices(target_vertices, method="average")
     terrain.add_transform(reproject_raster(src_crs="EPSG:3857", dst_crs=UTM_CRS, num_threads=4))
     terrain.add_transform(flip_raster(axis="horizontal"))
     terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
     terrain.apply_transforms()
-    terrain.set_color_mapping(drowned_coast_colors, source_layers=["dem"])
+    terrain.add_data_layer("seafloor", dem, transform, crs="EPSG:3857", target_layer="dem")
+    check_alignment(terrain)
+    terrain.set_color_mapping(drowned_coast_colors, source_layers=["dem", "seafloor"])
     return terrain
+
+
+def _layer_array(terrain, name):
+    layer = terrain.data_layers[name]
+    return layer["transformed_data"] if layer.get("transformed") else layer["data"]
+
+
+def check_alignment(terrain):
+    """The seafloor layer must sit on the DEM's grid: unshifted, it should match the
+    surface better than when shifted by one cell in any direction (where unclamped).
+    Resampling differences (averaged DEM vs bilinear layer) set the floor, not zero."""
+    surface = _layer_array(terrain, "dem") / ELEV_SCALE
+    seafloor = _layer_array(terrain, "seafloor")
+    if surface.shape != seafloor.shape:
+        raise RuntimeError(f"seafloor layer {seafloor.shape} != dem {surface.shape}")
+
+    def mismatch(dr, dc):
+        a = surface[1:-1, 1:-1]
+        b = seafloor[1 + dr:seafloor.shape[0] - 1 + dr, 1 + dc:seafloor.shape[1] - 1 + dc]
+        ok = np.isfinite(a) & np.isfinite(b) & (b > LGM_SEA_LEVEL + 20) & (a > LGM_SEA_LEVEL + 20)
+        if not ok.any():
+            raise RuntimeError("No cells above the ice-age sea to compare")
+        return float(np.median(np.abs(a[ok] - b[ok])))
+
+    here = mismatch(0, 0)
+    shifted = min(mismatch(dr, dc) for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    if here >= shifted:
+        raise RuntimeError(f"seafloor layer is misaligned with the DEM: median |diff| {here:.1f} m "
+                           f"in place vs {shifted:.1f} m shifted one cell")
+    print(f"  Seafloor layer aligned (median |diff| {here:.2f} m; {shifted:.2f} m shifted)")
 
 
 def write_preview(terrain, path):
     """2D preview of the color grid with a simple hillshade (no Blender)."""
     from matplotlib.colors import LightSource
-    dem = terrain.data_layers["dem"]["transformed_data"] / ELEV_SCALE
-    colors = drowned_coast_colors(dem * ELEV_SCALE).astype(np.float32) / 255
-    shade = LightSource(azdeg=315, altdeg=35).hillshade(np.nan_to_num(dem), vert_exag=3, dx=60, dy=60)
+    dem = _layer_array(terrain, "dem")
+    seafloor = _layer_array(terrain, "seafloor")
+    colors = drowned_coast_colors(dem, seafloor).astype(np.float32) / 255
+    shade = LightSource(azdeg=315, altdeg=35).hillshade(
+        np.nan_to_num(dem / ELEV_SCALE), vert_exag=3, dx=60, dy=60)
     img = colors * (0.55 + 0.45 * shade[..., None])
     Image.fromarray((np.flipud(img) * 255).astype(np.uint8)).save(path)
     print(f"  Preview: {path}")
@@ -372,7 +444,7 @@ INK_MUTED = (160, 166, 176)
 LABEL_STYLE = {  # kind: (font file, size, fill, uppercase, letter spacing)
     "city": ("Inter-SemiBold.otf", 40, (250, 248, 242), False, 0),
     "feature": ("Inter-Medium.otf", 32, (235, 230, 218), False, 0),
-    "water": ("Inter-MediumItalic.otf", 32, (255, 226, 170), False, 0),
+    "water": ("Inter-MediumItalic.otf", 32, (250, 248, 242), False, 0),
     "sea": ("Inter-MediumItalic.otf", 34, (190, 205, 225), False, 0),
 }
 
@@ -394,17 +466,14 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     bg = "#%02x%02x%02x" % tuple(bg_rgb)
     ages = np.linspace(21, 0, 600)
     curve = np.interp(ages, *zip(*sorted(SEA_LEVEL_CURVE)))
-    lo, hi = AGE_CMAP_RANGE
-    cmap = colormaps[AGE_CMAP_NAME]
 
     fig, ax = plt.subplots(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
     fig.patch.set_facecolor(bg)
     ax.set_facecolor(bg)
     floor = -140
     from matplotlib.patches import Polygon
-    gradient = (lo + (hi - lo) * (1 - ages / 21))[None, :]
-    img = ax.imshow(gradient, cmap=cmap, vmin=0, vmax=1, aspect="auto",
-                    extent=(21, 0, floor, 12), interpolation="bilinear")
+    gradient = LOST_CMAP(age_band_t(ages))[None, :, :3]
+    img = ax.imshow(gradient, aspect="auto", extent=(21, 0, floor, 12), interpolation="nearest")
     area = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[curve, floor, floor]]),
                    closed=True, transform=ax.transData, facecolor="none", edgecolor="none")
     ax.add_patch(area)
@@ -426,7 +495,7 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     ax.annotate("Meltwater Pulse 1A\n~18 m in ~400 years", xy=(14.5, -87), xytext=(12.6, -118),
                 color="#e8e4da", fontsize=9.5, ha="left",
                 arrowprops=dict(arrowstyle="-", color="#e8e4da", lw=0.6))
-    ax.set_title("Global sea level since the last ice age  ·  color = when the sea reached that depth",
+    ax.set_title("Global sea level since the last ice age  ·  amber = land drowned in each interval",
                  color="#e8e4da", fontsize=11.5, loc="left", pad=10)
     fig.tight_layout(pad=0.4)
     fig.savefig(path, facecolor=bg)
@@ -468,12 +537,12 @@ def compose_poster(output_dir):
     # Title block
     draw.text((margin, 170), "THE DROWNED COAST", font=_font("InterDisplay-Bold.otf", 150),
               fill=INK)
-    draw.text((margin, 350), "San Diego, and the shore the Pacific swallowed after the last ice age",
+    draw.text((margin, 350), "San Diego 20,000 years ago, when the sea stood 134 m lower",
               font=_font("Inter-Light.otf", 58), fill=INK)
     draw.text((margin, 440),
-              "Seafloor colored by when the rising sea flooded it.  "
-              "Every warm-colored patch below was dry land 20,000 years ago.",
-              font=_font("Inter-Regular.otf", 36), fill=INK_MUTED)
+              "Amber is land the Pacific has drowned since: the ice-age shore lay at the edge of the blue.  "
+              "Shades of amber show when each strip went under.",
+              font=_font("Inter-Regular.otf", 34), fill=INK_MUTED)
 
     # Place labels (dot + text with a soft halo)
     for lab in labels:
@@ -524,14 +593,19 @@ def compose_poster(output_dir):
     # Key to the line work, right of the legend
     kx, ky = margin + int(rw * 0.66), ly + 40
     key_font = _font("Inter-Regular.otf", 30)
-    draw.line([kx, ky + 18, kx + 70, ky + 18], fill=(255, 255, 255), width=5)
-    draw.text((kx + 90, ky + 18), "today's coastline", font=key_font, fill=INK, anchor="lm")
-    draw.line([kx, ky + 78, kx + 70, ky + 78], fill=(250, 245, 230), width=3)
-    draw.text((kx + 90, ky + 78), "coast ~21,000 years ago (−134 m)", font=key_font, fill=INK, anchor="lm")
-    draw.line([kx, ky + 138, kx + 70, ky + 138], fill=(200, 190, 175), width=2)
-    draw.text((kx + 90, ky + 138), "coast every 2,000 years", font=key_font, fill=INK, anchor="lm")
-    draw.rectangle([kx, ky + 180, kx + 70, ky + 216], fill=(26, 38, 58))
-    draw.text((kx + 90, ky + 198), "deeper than the ice-age shore", font=key_font, fill=INK, anchor="lm")
+    def swatch(y, rgb):
+        draw.rectangle([kx, y, kx + 70, y + 36], fill=tuple(int(255 * c) for c in rgb),
+                       outline=(70, 76, 88), width=1)
+
+    swatch(ky, LAND_CMAP(0.4)[:3])
+    draw.text((kx + 90, ky + 18), "land today", font=key_font, fill=INK, anchor="lm")
+    swatch(ky + 60, LOST_CMAP(0.5)[:3])
+    draw.text((kx + 90, ky + 78), "dry land then, seafloor now", font=key_font, fill=INK, anchor="lm")
+    swatch(ky + 120, SEA_CMAP(0.6)[:3])
+    draw.text((kx + 90, ky + 138), "ice-age sea (surface at −134 m)", font=key_font, fill=INK, anchor="lm")
+    draw.rectangle([kx - 2, ky + 190, kx + 72, ky + 206], fill=(20, 18, 16))
+    draw.line([kx, ky + 198, kx + 70, ky + 198], fill=(255, 255, 255), width=8)
+    draw.text((kx + 90, ky + 198), "today's coastline", font=key_font, fill=INK, anchor="lm")
 
     notes = (
         f"3D relief, vertical exaggeration {meta['vertical_exaggeration']:.1f}×. "
@@ -553,6 +627,69 @@ def compose_poster(output_dir):
     return out
 
 
+# =============================================================================
+# WEB: glTF terrain + metadata for a three.js viewer with a moving sea
+# =============================================================================
+
+
+def _grid_cell(terrain, lat, lon):
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    ux, uy = to_utm.transform(lon, lat)
+    col, row = ~terrain.data_layers["dem"]["transformed_transform"] * (ux, uy)
+    return int(round(row)), int(round(col))
+
+
+def export_web(dem, transform, out_dir, target_vertices):
+    """Write terrain.glb (true seafloor, no clamping, true vertical scale) and meta.json.
+
+    The viewer applies vertical exaggeration itself, by scaling the model's y axis.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    terrain = build_terrain(dem, transform, target_vertices, flat_ice_age_sea=False)
+    cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)
+    rows, cols = terrain.data_layers["dem"]["transformed_data"].shape
+    scale_factor = max(rows, cols) / 2.0  # model spans about 2 units on its long side
+    # z = elevation_scaled * height_scale in model units; 1 unit = cell_m * scale_factor m
+    height_scale = 1.0 / (ELEV_SCALE * cell_m * scale_factor)
+    mesh = terrain.build_mesh(scale_factor=scale_factor, height_scale=height_scale,
+                              center_model=True, boundary_extension=True, base_depth=0.001,
+                              edge_base_material=(0.08, 0.09, 0.11), verbose=False)
+    glb = mesh_to_glb(mesh, out_dir / "terrain.glb", name="san_diego_topobathy")
+
+    # Vertical mapping metres -> glTF y, fitted on the surface vertices (exact if linear)
+    n = len(mesh.y_valid)
+    elev_m = _layer_array(terrain, "dem")[mesh.y_valid, mesh.x_valid] / ELEV_SCALE
+    z = mesh.vertices[:n, 2]
+    ok = np.isfinite(elev_m)
+    slope, intercept = np.polyfit(elev_m[ok], z[ok], 1)
+    resid = np.max(np.abs(z[ok] - (slope * elev_m[ok] + intercept)))
+    if resid > 1e-6:
+        raise RuntimeError(f"Mesh height is not linear in elevation (max residual {resid:.2e})")
+
+    index = {(int(r), int(c)): i for i, (r, c) in enumerate(zip(mesh.y_valid, mesh.x_valid))}
+    places = []
+    for text, lat, lon, kind in PLACES:
+        cell = _grid_cell(terrain, lat, lon)
+        if cell not in index:
+            raise ValueError(f"{text} ({lat}, {lon}) is outside the web mesh")
+        x, y, zz = mesh.vertices[index[cell]]
+        places.append({"text": text, "kind": kind, "pos": [float(x), float(zz), float(-y)]})
+
+    meta = {
+        "y_per_metre": float(slope), "y_at_sea_level": float(intercept),
+        "metres_per_unit": cell_m * scale_factor,
+        "vertical_exaggeration": float(slope) * cell_m * scale_factor,
+        "lgm_sea_level_m": LGM_SEA_LEVEL,
+        "sea_level_curve": [{"ka": a, "m": m} for a, m in sorted(SEA_LEVEL_CURVE)],
+        "places": places,
+        "vertices": int(len(mesh.vertices)),
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=1))
+    print(f"  Web mesh {len(mesh.vertices):,} vertices -> {glb} "
+          f"({glb.stat().st_size / 1e6:.1f} MB), VE {meta['vertical_exaggeration']:.1f}x")
+    return glb
+
+
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--no-render", action="store_true", help="Data pipeline + 2D preview only")
@@ -560,6 +697,9 @@ def parse_args():
                    help="Re-compose the poster from an existing render, labels.json and meta.json")
     p.add_argument("--output-dir", type=Path, default=project_root / "examples" / "output" / "drowned_coast")
     p.add_argument("--target-vertices", type=int, default=3_000_000)
+    p.add_argument("--web-dir", type=Path, default=None,
+                   help="Write a glTF terrain + meta.json for the WebGL viewer here, then stop")
+    p.add_argument("--web-vertices", type=int, default=200_000)
     p.add_argument("--height-scale", type=float, default=10.0)
     p.add_argument("--samples", type=int, default=64)
     p.add_argument("--width", type=int, default=2400)
@@ -583,12 +723,18 @@ def main():
     print("[1/5] Topo-bathymetry")
     fetch_bbox = (BBOX[0] - 0.02, BBOX[1] - 0.02, BBOX[2] + 0.02, BBOX[3] + 0.02)
     build_topobathy_geotiff(fetch_bbox, TILE_ZOOM, BATHY_ZOOM, DATA_DIR / f"topobathy_z{TILE_ZOOM}.tif")
-    dem, tf = load_dem_files(DATA_DIR, pattern=f"topobathy_z{TILE_ZOOM}.tif")
+    dem, tf, dem_crs = load_dem_files(DATA_DIR, pattern=f"topobathy_z{TILE_ZOOM}.tif")
+    if dem_crs != "EPSG:3857":
+        raise ValueError(f"Expected the topo-bathymetry in EPSG:3857, got {dem_crs}")
     dem, tf = crop_to_bbox(dem, tf, BBOX)
     print(f"  DEM {dem.shape}, {np.nanmin(dem):.0f} to {np.nanmax(dem):.0f} m")
 
+    if args.web_dir is not None:
+        export_web(dem, tf, args.web_dir, args.web_vertices)
+        return 0
+
     print("[2/5] Terrain pipeline")
-    terrain = build_terrain(dem, tf, args.target_vertices)
+    terrain = build_terrain(dem, tf, args.target_vertices, flat_ice_age_sea=True)
     print(f"  Transformed grid {terrain.data_layers['dem']['transformed_data'].shape}")
     write_preview(terrain, args.output_dir / "preview_2d.png")
     cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)
@@ -607,16 +753,8 @@ def main():
     apply_colormap_material(mesh.data.materials[0], terrain_material="eggshell")
 
     print("[4/5] Scene")
-    camera = frame_camera_to_objects([mesh], padding=1.0)
-    corners = [mesh.matrix_world @ Vector(c) for c in mesh.bound_box]
-    w = max(v.x for v in corners) - min(v.x for v in corners)
-    h = max(v.y for v in corners) - min(v.y for v in corners)
-    # Blender's ortho_scale spans the longer side of the frame
-    if args.width >= args.height:
-        span = max(w, h * args.width / args.height)
-    else:
-        span = max(h, w * args.height / args.width)
-    camera.data.ortho_scale = span * args.frame_padding
+    camera = frame_camera_to_objects([mesh], width=args.width, height=args.height,
+                                     padding=args.frame_padding)
     create_background_plane(camera, [mesh], color="#0B0F17", flat_color=True)
     setup_hdri_lighting(sun_elevation=args.sun_elevation, sun_rotation=args.sun_azimuth,
                         sun_intensity=args.sun_intensity, sky_strength=args.sky_strength, air_density=0.3)
