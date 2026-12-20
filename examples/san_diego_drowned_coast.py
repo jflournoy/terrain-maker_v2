@@ -385,13 +385,13 @@ def _font(name, size):
     return ImageFont.truetype(str(path), size)
 
 
-def _legend_png(path, width_px, height_px, dpi=200):
+def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     """Sea-level curve whose filled area is colored by flood age: the map's color key."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    bg = "#0b0f17"
+    bg = "#%02x%02x%02x" % tuple(bg_rgb)
     ages = np.linspace(21, 0, 600)
     curve = np.interp(ages, *zip(*sorted(SEA_LEVEL_CURVE)))
     lo, hi = AGE_CMAP_RANGE
@@ -420,14 +420,14 @@ def _legend_png(path, width_px, height_px, dpi=200):
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
     ax.spines["bottom"].set_color("#4a5262")
-    ax.tick_params(colors="#a0a6b0", labelsize=7.5, length=0, pad=4)
-    ax.grid(axis="y", color="#2a3140", lw=0.5)
+    ax.tick_params(colors="#b4bac4", labelsize=10, length=0, pad=5)
+    ax.grid(axis="y", color="#505a6c", lw=0.5)
     ax.set_axisbelow(True)
     ax.annotate("Meltwater Pulse 1A\n~18 m in ~400 years", xy=(14.5, -87), xytext=(12.6, -118),
-                color="#e8e4da", fontsize=7, ha="left",
+                color="#e8e4da", fontsize=9.5, ha="left",
                 arrowprops=dict(arrowstyle="-", color="#e8e4da", lw=0.6))
     ax.set_title("Global sea level since the last ice age  ·  color = when the sea reached that depth",
-                 color="#e8e4da", fontsize=8.5, loc="left", pad=8)
+                 color="#e8e4da", fontsize=11.5, loc="left", pad=10)
     fig.tight_layout(pad=0.4)
     fig.savefig(path, facecolor=bg)
     plt.close(fig)
@@ -459,7 +459,7 @@ def compose_poster(output_dir):
     rw, rh = render.size
     bg = render.getpixel((4, 4))
 
-    margin, top, bottom = 200, 560, 900
+    margin, top, bottom = 200, 560, 1000
     W, H = rw + 2 * margin, rh + top + bottom
     poster = Image.new("RGB", (W, H), bg)
     poster.paste(render, (margin, top))
@@ -516,7 +516,7 @@ def compose_poster(output_dir):
 
     # Legend
     legend_path = output_dir / "legend.png"
-    _legend_png(legend_path, width_px=int(rw * 0.62), height_px=560)
+    _legend_png(legend_path, width_px=int(rw * 0.62), height_px=600, bg_rgb=bg)
     legend = Image.open(legend_path).convert("RGB")
     ly = top + rh + 70
     poster.paste(legend, (margin - 20, ly))
@@ -542,7 +542,7 @@ def compose_poster(output_dir):
         "Made with terrain-maker."
     )
     import textwrap
-    draw.multiline_text((margin, H - 230), "\n".join(textwrap.wrap(notes, 150)),
+    draw.multiline_text((margin, H - 210), "\n".join(textwrap.wrap(notes, 150)),
                         font=_font("Inter-Regular.otf", 25), fill=INK_MUTED, spacing=10)
 
     out = output_dir / "san_diego_drowned_coast_poster.png"
@@ -623,17 +623,19 @@ def main():
     setup_render_settings(use_gpu=False, samples=args.samples, use_denoising=True,
                           denoiser="OPENIMAGEDENOISE")
 
-    labels = []
-    for text, lat, lon, kind in PLACES:
-        x, y = geo_to_image(terrain, mesh, camera, lat, lon)
-        labels.append({"text": text, "x": x, "y": y, "kind": kind})
-    (args.output_dir / "labels.json").write_text(json.dumps(labels, indent=1))
-
     print("[5/5] Render")
     out = args.output_dir / "drowned_coast_render.png"
     render_scene_to_file(output_path=out, width=args.width, height=args.height,
                          file_format="PNG", color_mode="RGB", save_blend_file=False)
     print(f"Done: {out}")
+
+    # After the render: world_to_camera_view reads the scene's output resolution, which
+    # render_scene_to_file sets. Before it, Blender's default 1920x1080 frame skews y.
+    labels = []
+    for text, lat, lon, kind in PLACES:
+        x, y = geo_to_image(terrain, mesh, camera, lat, lon)
+        labels.append({"text": text, "x": x, "y": y, "kind": kind})
+    (args.output_dir / "labels.json").write_text(json.dumps(labels, indent=1))
     compose_poster(args.output_dir)
     return 0
 
