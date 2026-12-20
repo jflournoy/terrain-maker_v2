@@ -61,6 +61,11 @@ def downsample_raster(zoom_factor=0.1, method="average", nodata_value=np.nan):
             max(1, int(raster_data.shape[1] * zoom_factor)),
         )
 
+        # Per-axis factors that give exactly out_shape. Interpolating methods use
+        # grid_mode=True so pixel edges, not pixel centers, line up: the output covers
+        # the same extent as the input, like area averaging and PIL's Lanczos do.
+        axis_zoom = (out_shape[0] / raster_data.shape[0], out_shape[1] / raster_data.shape[1])
+
         if method == "average":
             # Area averaging - best for DEMs, no upfront copy needed
             # PyTorch handles float conversion efficiently
@@ -78,7 +83,8 @@ def downsample_raster(zoom_factor=0.1, method="average", nodata_value=np.nan):
             if has_nodata:
                 processed_data[mask] = np.nan
             downsampled = zoom(
-                processed_data, zoom=zoom_factor, order=3, prefilter=True, mode="reflect"
+                processed_data, zoom=axis_zoom, order=3, prefilter=True, mode="reflect",
+                grid_mode=True,
             )
         elif method == "bilinear":
             # Bilinear interpolation - need float processing
@@ -86,7 +92,8 @@ def downsample_raster(zoom_factor=0.1, method="average", nodata_value=np.nan):
             if has_nodata:
                 processed_data[mask] = np.nan
             downsampled = zoom(
-                processed_data, zoom=zoom_factor, order=1, prefilter=False, mode="reflect"
+                processed_data, zoom=axis_zoom, order=1, prefilter=False, mode="reflect",
+                grid_mode=True,
             )
         else:
             raise ValueError(f"Unknown downsampling method: {method}")
@@ -102,8 +109,12 @@ def downsample_raster(zoom_factor=0.1, method="average", nodata_value=np.nan):
 
         # Update transform if provided
         if transform is not None:
-            # Scale the transform to match new resolution
-            new_transform = transform * transform.scale(1 / zoom_factor)
+            # Pixel size from the shapes actually produced: out_shape truncates, so
+            # 1/zoom_factor would drift by up to a cell across the raster.
+            new_transform = transform * transform.scale(
+                raster_data.shape[1] / downsampled.shape[1],
+                raster_data.shape[0] / downsampled.shape[0],
+            )
         else:
             new_transform = None
 
@@ -424,14 +435,14 @@ def flip_raster(axis="horizontal"):
         if flip_code == "horizontal":
             # top <-> bottom flip => invert "row" direction
             new_e = -e
-            new_yoff = yoff + (old_height - 1) * e
+            new_yoff = yoff + old_height * e
             # Everything else remains the same
             new_transform = Affine(a, b, xoff, d, new_e, new_yoff)
 
         elif flip_code == "vertical":
             # left <-> right flip => invert "col" direction
             new_a = -a
-            new_xoff = xoff + (old_width - 1) * a
+            new_xoff = xoff + old_width * a
             # Others remain the same
             new_transform = Affine(new_a, b, new_xoff, d, e, yoff)
 

@@ -56,6 +56,43 @@ class TestDownsampleRaster:
         assert isinstance(result, tuple)
         assert len(result) == 3
 
+    # A factor whose output shape truncates differently per axis (2982*0.29 = 864.78,
+    # 2215*0.29 = 642.35), as configure_for_target_vertices produces on real DEMs.
+    @pytest.mark.parametrize("method", ["average", "lanczos", "bilinear", "cubic"])
+    def test_downsampled_values_sit_at_their_cell_centers(self, method):
+        """A raster whose values are its own x (or y) coordinate keeps that property."""
+        from rasterio import Affine
+        from terrain_maker.terrain.transforms import downsample_raster
+
+        H, W, zoom = 2982, 2215, 0.29
+        transform = Affine(38.0, 0.0, 1000.0, 0.0, -38.0, 900000.0)
+        rows, cols = np.mgrid[0:H, 0:W] + 0.5
+        x, y = transform * (cols, rows)
+        for field, axis in ((x, 0), (y, 1)):
+            out, new_tf, _ = downsample_raster(zoom_factor=zoom, method=method)(field, transform)
+            r, c = np.mgrid[0:out.shape[0], 0:out.shape[1]] + 0.5
+            centers = (new_tf * (c, r))[axis]
+            inner = (slice(4, -4), slice(4, -4))
+            err_cells = (out[inner] - centers[inner]) / abs(new_tf.a)
+            # No systematic offset; any single cell is off by at most half a source pixel
+            # (area averaging pools whole source pixels, so its windows jitter by that much)
+            assert abs(np.mean(err_cells)) < 0.01, (method, "xy"[axis], float(np.mean(err_cells)))
+            assert np.max(np.abs(err_cells)) <= 0.5 * zoom, (method, "xy"[axis])
+
+    @pytest.mark.parametrize("method", ["average", "lanczos", "bilinear", "cubic"])
+    def test_downsample_keeps_the_raster_extent(self, method):
+        """The output grid covers the same ground as the input grid."""
+        from rasterio import Affine
+        from rasterio.transform import array_bounds
+        from terrain_maker.terrain.transforms import downsample_raster
+
+        H, W = 2982, 2215
+        transform = Affine(38.0, 0.0, 1000.0, 0.0, -38.0, 900000.0)
+        out, new_tf, _ = downsample_raster(zoom_factor=0.29, method=method)(
+            np.zeros((H, W)), transform
+        )
+        assert array_bounds(*out.shape, new_tf) == pytest.approx(array_bounds(H, W, transform))
+
 
 class TestSmoothRaster:
     """Tests for smooth_raster function."""
@@ -184,6 +221,41 @@ class TestFlipRaster:
 
         assert isinstance(result, tuple)
         assert len(result) == 3
+
+    @pytest.mark.parametrize("axis", ["horizontal", "vertical"])
+    def test_flip_keeps_every_cell_at_its_coordinates(self, axis):
+        """After a flip, each value's cell center maps to the same world point as before."""
+        from rasterio import Affine
+        from terrain_maker.terrain.transforms import flip_raster
+
+        data = np.arange(4 * 5, dtype=float).reshape(4, 5)
+        transform = Affine(10.0, 0.0, 1000.0, 0.0, -20.0, 5000.0)
+        flipped, new_transform, _ = flip_raster(axis=axis)(data, transform)
+
+        for row in range(data.shape[0]):
+            for col in range(data.shape[1]):
+                value = data[row, col]
+                (frow,), (fcol,) = np.nonzero(flipped == value)
+                before = transform * (col + 0.5, row + 0.5)
+                after = new_transform * (fcol + 0.5, frow + 0.5)
+                assert after == pytest.approx(before), (row, col)
+
+    @pytest.mark.parametrize("axis", ["horizontal", "vertical"])
+    def test_flip_keeps_the_raster_bounds(self, axis):
+        """The flipped grid covers exactly the same extent."""
+        from rasterio import Affine
+        from terrain_maker.terrain.transforms import flip_raster
+
+        data = np.zeros((4, 5))
+        transform = Affine(10.0, 0.0, 1000.0, 0.0, -20.0, 5000.0)
+        _, new_transform, _ = flip_raster(axis=axis)(data, transform)
+
+        def extent(t):
+            xs = [(t * (c, r))[0] for c in (0, 5) for r in (0, 4)]
+            ys = [(t * (c, r))[1] for c in (0, 5) for r in (0, 4)]
+            return min(xs), min(ys), max(xs), max(ys)
+
+        assert extent(new_transform) == pytest.approx(extent(transform))
 
 
 class TestScaleElevation:
