@@ -253,22 +253,34 @@ def flood_age_ka(elev_m):
 # COLOR
 # =============================================================================
 
-# Three classes, told apart by hue first and luminance second, so the ice-age coast
-# reads as a binary at a glance: today's land (muted cool grey-green), land the sea
-# has taken back since (amber, the loudest thing on the map), and the ice-age sea
-# (flat blue water at -134 m).
-LAND_CMAP = LinearSegmentedColormap.from_list("sd_land", [
-    (0.00, (0.36, 0.40, 0.36)),
-    (0.40, (0.48, 0.51, 0.46)),
-    (1.00, (0.74, 0.75, 0.71)),
+# The ice-age world as land vs sea: all land of the time, today's and the drowned
+# shelf alike, sits on one continuous earth ramp with luminance rising monotonically,
+# from deep copper at the ice-age shore to pale stone on the peaks. The drowned shelf
+# takes the dark end in flat steps by flood age; today's land continues the ramp by
+# elevation. Today's coastline is the white line between them; the sea is blue.
+EARTH_CMAP = LinearSegmentedColormap.from_list("sd_earth", [
+    (0.00, (0.55, 0.27, 0.12)),  # copper: shelf that drowned first
+    (0.36, (0.90, 0.62, 0.27)),  # amber: shelf that drowned last
+    (0.42, (0.80, 0.70, 0.46)),  # coastal mesa gold
+    (0.70, (0.86, 0.80, 0.64)),  # foothill sand
+    (1.00, (0.95, 0.93, 0.88)),  # granite peaks
 ])
-# Lost land, stepped by flood age: drowned first (outer shelf) = deep copper,
-# drowned last (next to today's shore) = pale gold. Luminance rises monotonically.
-LOST_CMAP = LinearSegmentedColormap.from_list("sd_lost", [
-    (0.0, (0.66, 0.36, 0.16)),
-    (0.5, (0.86, 0.56, 0.22)),
-    (1.0, (0.98, 0.83, 0.50)),
-])
+LOST_SPAN = (0.0, 0.36)  # EARTH_CMAP range for the drowned shelf, oldest to newest
+LAND_SPAN = (0.42, 1.0)  # EARTH_CMAP range for today's land, sea level to peaks
+
+
+def lost_rgb(band_t):
+    """Color of drowned shelf at a flood-age step (0 = drowned first, 1 = last)."""
+    lo, hi = LOST_SPAN
+    return np.asarray(EARTH_CMAP(lo + (hi - lo) * np.asarray(band_t)))[..., :3]
+
+
+def land_rgb(t):
+    """Color of today's land at relative elevation t in 0-1."""
+    lo, hi = LAND_SPAN
+    return np.asarray(EARTH_CMAP(lo + (hi - lo) * np.asarray(t)))[..., :3]
+
+
 # Ice-age sea: depth tint below the -134 m surface, shallow = lighter.
 SEA_CMAP = LinearSegmentedColormap.from_list("sd_sea", [
     (0.0, (0.05, 0.12, 0.24)),
@@ -299,7 +311,7 @@ def _contour_mask(field, level, region):
 
 
 def age_band_t(age_ka):
-    """Position on LOST_CMAP for a flood age: one flat step per AGE_BANDS_KA band."""
+    """Position on the lost-land steps (0-1) for a flood age: one flat step per AGE_BANDS_KA band."""
     bands = np.array(AGE_BANDS_KA)
     idx = np.clip(np.searchsorted(-bands, -age_ka, side="right") - 1, 0, len(bands) - 2)
     return idx / (len(bands) - 2)
@@ -327,13 +339,13 @@ def drowned_coast_colors(dem_scaled, seafloor_m, land_max_m=1600.0, deep_min_m=-
 
     rgb = np.zeros((*elev.shape, 3), dtype=np.float32)
     t_land = np.clip(dem_scaled / ELEV_SCALE / land_max_m, 0, 1) ** 0.7
-    rgb[land] = LAND_CMAP(t_land[land])[:, :3]
+    rgb[land] = land_rgb(t_land[land])
 
     t_sea = np.clip((elev - deep_min_m) / (LGM_SEA_LEVEL - deep_min_m), 0, 1) ** 1.5
     rgb[sea] = SEA_CMAP(t_sea[sea])[:, :3]
 
     age = flood_age_ka(np.minimum(elev, -1e-3))
-    rgb[lost] = LOST_CMAP(age_band_t(age[lost]))[:, :3]
+    rgb[lost] = lost_rgb(age_band_t(age[lost]))
 
     for ka in AGE_BANDS_KA[1:-1]:
         level = float(np.interp(ka, *zip(*sorted(SEA_LEVEL_CURVE))))
@@ -472,7 +484,7 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     ax.set_facecolor(bg)
     floor = -140
     from matplotlib.patches import Polygon
-    gradient = LOST_CMAP(age_band_t(ages))[None, :, :3]
+    gradient = lost_rgb(age_band_t(ages))[None, :, :]
     img = ax.imshow(gradient, aspect="auto", extent=(21, 0, floor, 12), interpolation="nearest")
     area = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[curve, floor, floor]]),
                    closed=True, transform=ax.transData, facecolor="none", edgecolor="none")
@@ -495,7 +507,7 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     ax.annotate("Meltwater Pulse 1A\n~18 m in ~400 years", xy=(14.5, -87), xytext=(12.6, -118),
                 color="#e8e4da", fontsize=9.5, ha="left",
                 arrowprops=dict(arrowstyle="-", color="#e8e4da", lw=0.6))
-    ax.set_title("Global sea level since the last ice age  ·  amber = land drowned in each interval",
+    ax.set_title("Global sea level since the last ice age  ·  shading = land drowned in each interval",
                  color="#e8e4da", fontsize=11.5, loc="left", pad=10)
     fig.tight_layout(pad=0.4)
     fig.savefig(path, facecolor=bg)
@@ -540,8 +552,8 @@ def compose_poster(output_dir):
     draw.text((margin, 350), "San Diego 20,000 years ago, when the sea stood 134 m lower",
               font=_font("Inter-Light.otf", 58), fill=INK)
     draw.text((margin, 440),
-              "Amber is land the Pacific has drowned since: the ice-age shore lay at the edge of the blue.  "
-              "Shades of amber show when each strip went under.",
+              "All of this was land: the ice-age shore lay at the edge of the blue. Copper and amber mark "
+              "what the Pacific has drowned since, darker for earlier.",
               font=_font("Inter-Regular.otf", 34), fill=INK_MUTED)
 
     # Place labels (dot + text with a soft halo)
@@ -597,9 +609,9 @@ def compose_poster(output_dir):
         draw.rectangle([kx, y, kx + 70, y + 36], fill=tuple(int(255 * c) for c in rgb),
                        outline=(70, 76, 88), width=1)
 
-    swatch(ky, LAND_CMAP(0.4)[:3])
+    swatch(ky, land_rgb(0.3))
     draw.text((kx + 90, ky + 18), "land today", font=key_font, fill=INK, anchor="lm")
-    swatch(ky + 60, LOST_CMAP(0.5)[:3])
+    swatch(ky + 60, lost_rgb(0.5))
     draw.text((kx + 90, ky + 78), "dry land then, seafloor now", font=key_font, fill=INK, anchor="lm")
     swatch(ky + 120, SEA_CMAP(0.6)[:3])
     draw.text((kx + 90, ky + 138), "ice-age sea (surface at −134 m)", font=key_font, fill=INK, anchor="lm")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>San Diego's drowned coast in 3D</title>
-<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and seafloor together, with a sea surface that rises as a time slider moves from 21,000 years ago to today. Drag to orbit, scroll to zoom, press play to watch the ice-age coastal plain flood. Amber marks land that was dry in the ice age and is seafloor now; a small sea-level curve tracks the moment shown.">
+<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and seafloor together, with a sea surface that rises as a time slider moves from 21,000 years ago to today. Drag to orbit, scroll to zoom, press play to watch the ice-age coastal plain flood. Copper and amber mark land that was dry in the ice age and is seafloor now, on the same earth-tone scale as today's land; a small sea-level curve tracks the moment shown.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@300;500&display=swap" rel="stylesheet">
@@ -47,7 +47,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 <div id="view"></div>
 <header>
   <h1>San Diego's drowned coast</h1>
-  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the Pacific take the coastal plain back. Amber is land that was dry then and is seafloor now.</p>
+  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the Pacific take the coastal plain back. Copper and amber mark land that was dry then and is seafloor now.</p>
 </header>
 <div id="load"><div>Loading the 3D terrain… <span id="pct"></span><div id="bar"><b></b></div></div></div>
 <div id="panel">
@@ -57,7 +57,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
     <input id="t" type="range" min="0" max="21" step="0.05" value="21" aria-label="Years ago, in thousands">
   </div>
   <svg id="curve" aria-label="Global sea level since 21,000 years ago"></svg>
-  <div id="key"><span><i style="background:#79806f"></i>land today</span><span><i style="background:var(--amber)"></i>dry then, seafloor now</span><span><i style="background:var(--sea)"></i>sea at the chosen time</span><span><i style="background:#fff"></i>today's coastline</span></div>
+  <div id="key"><span><i style="background:#d5c292"></i>land today</span><span><i style="background:#b8702f"></i>dry then, seafloor now</span><span><i style="background:var(--sea)"></i>sea at the chosen time</span><span><i style="background:#fff"></i>today's coastline</span></div>
   <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="6"> <span id="vev">6×</span></label>
 </div>
 <div id="hint">Drag to orbit · scroll or pinch to zoom · right-drag to pan</div>
