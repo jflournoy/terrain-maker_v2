@@ -138,6 +138,31 @@ class RenderProgressTracker:
 _progress_tracker = None
 
 
+FALLBACK_DENOISER = "OPENIMAGEDENOISE"
+
+
+def _set_denoiser(cycles, denoiser: str) -> None:
+    """Set cycles.denoiser, falling back (with a warning) to OpenImageDenoise.
+
+    Cycles builds its denoiser list on demand, so ``enum_items`` reads as empty in the
+    pip ``bpy`` module; assigning is the only reliable availability check. OPTIX, for
+    one, exists only with an NVIDIA GPU.
+    """
+    try:
+        cycles.denoiser = denoiser
+        return
+    except TypeError as err:
+        if denoiser == FALLBACK_DENOISER:
+            raise RuntimeError(
+                f"Denoiser {FALLBACK_DENOISER} is not available in this Blender build: {err}"
+            ) from err
+        logger.warning(
+            f"Denoiser {denoiser} is not available in this Blender build ({err}); "
+            f"using {FALLBACK_DENOISER}"
+        )
+    cycles.denoiser = FALLBACK_DENOISER
+
+
 def setup_render_settings(
     use_gpu: bool = True,
     samples: int = 128,
@@ -208,12 +233,7 @@ def setup_render_settings(
     cycles.samples = samples
     cycles.preview_samples = preview_samples
     cycles.use_denoising = use_denoising
-    # OPTIX only exists on NVIDIA GPUs; fall back to the CPU denoiser elsewhere
-    available_denoisers = {item.identifier for item in cycles.bl_rna.properties["denoiser"].enum_items}
-    if denoiser not in available_denoisers:
-        logger.warning(f"Denoiser {denoiser} unavailable, falling back to OPENIMAGEDENOISE")
-        denoiser = "OPENIMAGEDENOISE"
-    cycles.denoiser = denoiser
+    _set_denoiser(cycles, denoiser)
     cycles.use_adaptive_sampling = True
 
     # Configure GPU settings if requested

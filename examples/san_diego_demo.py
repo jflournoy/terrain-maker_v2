@@ -80,7 +80,7 @@ def main():
 
     # Step 2: Load DEM (automatically extracts from ZIP if needed)
     print(f"\nLoading DEM from {args.dem_dir}...")
-    dem, transform = load_dem_files(args.dem_dir)
+    dem, transform, _ = load_dem_files(args.dem_dir)
     print(f"✓ Loaded DEM: {dem.shape} pixels")
 
     # Step 3: Create terrain with transforms

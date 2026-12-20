@@ -1364,7 +1364,7 @@ Returns:
 
 Example:
     >>> # Load Detroit area using bbox
-    >>> dem, transform = load_filtered_hgt_files(
+    >>> dem, transform, crs = load_filtered_hgt_files(
     ...     "data/dem/detroit",
     ...     bbox=(-84, 41, -82, 43)
     ... )
@@ -1935,20 +1935,20 @@ Raises:
 
 Example:
     >>> # Load only tiles in Michigan area using individual params
-    >>> dem, transform = load_filtered_hgt_files(
+    >>> dem, transform, crs = load_filtered_hgt_files(
     ...     "/path/to/srtm",
     ...     min_latitude=41, max_latitude=47,
     ...     min_longitude=-90, max_longitude=-82
     ... )
 
     >>> # Same area using bbox (west, south, east, north)
-    >>> dem, transform = load_filtered_hgt_files(
+    >>> dem, transform, crs = load_filtered_hgt_files(
     ...     "/path/to/srtm",
     ...     bbox=(-90, 41, -82, 47)
     ... )
 
     >>> # Alps region (Switzerland/Austria)
-    >>> dem, transform = load_filtered_hgt_files(
+    >>> dem, transform, crs = load_filtered_hgt_files(
     ...     "/path/to/srtm",
     ...     bbox=(5, 45, 15, 48)
     ... )

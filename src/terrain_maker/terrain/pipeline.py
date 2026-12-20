@@ -214,7 +214,7 @@ class TerrainPipeline:
         # Load from source
         from terrain_maker.terrain.core import load_dem_files  # pylint: disable=import-outside-toplevel
 
-        dem, transform = load_dem_files(str(self.dem_dir), pattern=pattern)
+        dem, transform, _ = load_dem_files(str(self.dem_dir), pattern=pattern)
         self._log("      [Fresh] Loaded DEM shape: %s", dem.shape)
 
         # Cache it

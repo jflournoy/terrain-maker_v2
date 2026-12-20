@@ -56,7 +56,7 @@ clear_scene()
 
 # Step 1: Load DEM tiles
 print("Loading DEM...")
-dem_data, transform = load_dem_files(dem_dir, pattern='*.hgt')
+dem_data, transform, crs = load_dem_files(dem_dir, pattern='*.hgt')
 
 # Step 2: Create terrain
 print("Creating terrain...")

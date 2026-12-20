@@ -75,6 +75,31 @@ class TestSetupRenderSettings:
 
         assert bpy.context.scene.cycles.denoiser == "OPENIMAGEDENOISE"
 
+    def test_available_denoiser_is_used_without_warning(self, caplog):
+        """Requesting a denoiser the build has must not log a fallback warning."""
+        import logging
+        import bpy
+        from terrain_maker.terrain.rendering import setup_render_settings
+
+        with caplog.at_level(logging.WARNING, logger="terrain_maker.terrain.rendering"):
+            setup_render_settings(use_gpu=False, denoiser="OPENIMAGEDENOISE")
+
+        assert bpy.context.scene.cycles.denoiser == "OPENIMAGEDENOISE"
+        assert not [r for r in caplog.records if "enoiser" in r.getMessage()]
+
+    def test_fallback_warning_names_the_missing_denoiser(self, caplog):
+        """The warning says which denoiser was missing, never that the fallback was."""
+        import logging
+        from terrain_maker.terrain.rendering import setup_render_settings
+
+        with caplog.at_level(logging.WARNING, logger="terrain_maker.terrain.rendering"):
+            setup_render_settings(use_gpu=False, denoiser="NOT_A_DENOISER")
+
+        messages = [r.getMessage() for r in caplog.records if "enoiser" in r.getMessage()]
+        assert len(messages) == 1
+        assert "NOT_A_DENOISER" in messages[0]
+        assert "OPENIMAGEDENOISE unavailable" not in messages[0]
+
     def test_setup_render_settings_configures_preview_samples(self):
         """Test that preview samples are configured."""
         import bpy

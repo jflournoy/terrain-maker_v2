@@ -49,7 +49,7 @@ from terrain_maker.snow.analysis import SnowAnalysis
 
 # 1. Load elevation data
 dem_dir = Path("data/dem/detroit")
-dem, transform = load_dem_files(dem_dir, pattern="*.tif")
+dem, transform, crs = load_dem_files(dem_dir, pattern="*.tif")
 
 # 2. Create terrain
 terrain = Terrain(dem, transform, dem_crs="EPSG:4326")

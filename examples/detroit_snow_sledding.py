@@ -1154,7 +1154,7 @@ def run_step_dem(output_dir: Path, use_mock: bool):
             try:
                 # Load all HGT files in directory (110 files covering full extent)
                 # This defines the full geographic bounds for SNODAS processing
-                dem, transform = load_dem_files(dem_dir, pattern="*.hgt")
+                dem, transform, _ = load_dem_files(dem_dir, pattern="*.hgt")
             except ValueError as e:
                 logger.warning(f"Failed to load DEM files: {e}")
                 logger.info("Falling back to mock data")

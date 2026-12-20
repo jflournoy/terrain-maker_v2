@@ -555,17 +555,8 @@ def _position_inset_below(main_mesh, inset_mesh, gap_fraction=0.066):
 
 
 def _frame_camera_with_aspect(meshes, width, height, padding=1.3):
-    """Frame orthographic camera to meshes, corrected for render aspect ratio."""
-    camera = frame_camera_to_objects(meshes, padding=padding)
-    corners = [obj.matrix_world @ Vector(c)
-               for obj in meshes for c in obj.bound_box]
-    scene_w = max(c.x for c in corners) - min(c.x for c in corners)
-    scene_h = max(c.y for c in corners) - min(c.y for c in corners)
-    aspect = width / height
-    camera.data.ortho_scale = max(scene_w, scene_h * aspect) * padding
-    print(f"  Camera: ortho_scale={camera.data.ortho_scale:.1f}, "
-          f"scene={scene_w:.1f}x{scene_h:.1f}, aspect={aspect:.2f}")
-    return camera
+    """Frame the orthographic camera to meshes for a width x height render."""
+    return frame_camera_to_objects(meshes, width=width, height=height, padding=padding)
 
 
 # =============================================================================
@@ -612,9 +603,9 @@ def main():
     # ---- 2. Load DEM --------------------------------------------------------
     print("\n[2/5] Loading DEM...")
     try:
-        dem_data, dem_transform = load_dem_files(SEVILLE_DEM_DIR, pattern="*.hgt")
+        dem_data, dem_transform, _ = load_dem_files(SEVILLE_DEM_DIR, pattern="*.hgt")
     except Exception:
-        dem_data, dem_transform = load_dem_files(SEVILLE_DEM_DIR, pattern="*.zip")
+        dem_data, dem_transform, _ = load_dem_files(SEVILLE_DEM_DIR, pattern="*.zip")
     print(f"  Shape: {dem_data.shape}, range: "
           f"{np.nanmin(dem_data):.0f}\u2013{np.nanmax(dem_data):.0f} m")
 

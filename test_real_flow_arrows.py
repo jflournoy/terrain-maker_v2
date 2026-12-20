@@ -20,7 +20,7 @@ if not dem_dir.exists():
     sys.exit(1)
 
 print("Loading full combined DEM...")
-dem_full, transform = load_dem_files(dem_dir)
+dem_full, transform, _ = load_dem_files(dem_dir)
 print(f"  Full DEM shape: {dem_full.shape}")
 print(f"  Full elevation range: [{np.min(dem_full):.1f}, {np.max(dem_full):.1f}] meters")
 

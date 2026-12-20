@@ -71,9 +71,10 @@ class TestLoadDemFiles:
             result = load_dem_files(tmpdir, pattern="*.tif")
 
             assert isinstance(result, tuple)
-            assert len(result) == 2
+            assert len(result) == 3
             assert isinstance(result[0], np.ndarray)
             assert isinstance(result[1], Affine)
+            assert result[2] == "EPSG:4326"
 
     def test_load_dem_files_loads_single_file(self):
         """Test loading a single DEM file."""
@@ -97,7 +98,7 @@ class TestLoadDemFiles:
             ) as dst:
                 dst.write(dem_data, 1)
 
-            merged_dem, merged_transform = load_dem_files(tmpdir, pattern="*.tif")
+            merged_dem, merged_transform, _ = load_dem_files(tmpdir, pattern="*.tif")
 
             # Should match input data
             assert merged_dem.shape == (10, 10)
@@ -144,7 +145,7 @@ class TestLoadDemFiles:
             ) as dst:
                 dst.write(dem2, 1)
 
-            merged_dem, merged_transform = load_dem_files(tmpdir, pattern="*.tif")
+            merged_dem, merged_transform, _ = load_dem_files(tmpdir, pattern="*.tif")
 
             # Merged should be larger than individual tiles
             assert merged_dem.shape[0] >= 10
@@ -190,11 +191,11 @@ class TestLoadDemFiles:
                 dst.write(dem_data, 1)
 
             # Load only .tif files
-            merged_dem, _ = load_dem_files(tmpdir, pattern="*.tif")
+            merged_dem, _, _ = load_dem_files(tmpdir, pattern="*.tif")
             assert merged_dem is not None
 
             # Load only .img files
-            merged_dem, _ = load_dem_files(tmpdir, pattern="*.img")
+            merged_dem, _, _ = load_dem_files(tmpdir, pattern="*.img")
             assert merged_dem is not None
 
     def test_load_dem_files_recursive_search(self):
@@ -229,7 +230,7 @@ class TestLoadDemFiles:
                 load_dem_files(tmpdir, pattern="*.tif", recursive=False)
 
             # Recursive should find the file
-            merged_dem, _ = load_dem_files(tmpdir, pattern="*.tif", recursive=True)
+            merged_dem, _, _ = load_dem_files(tmpdir, pattern="*.tif", recursive=True)
             assert merged_dem is not None
             assert merged_dem.shape == (10, 10)
 
@@ -453,7 +454,7 @@ class TestLoadFilteredHgtFiles:
             _create_test_dem_file(tmpdir / "N44W083.tif", 300, 44, -83)  # lat 44 - should load
 
             # Filter to lat >= 42
-            dem, transform = load_filtered_hgt_files(tmpdir, min_latitude=42, pattern="*.tif")
+            dem, transform, _ = load_filtered_hgt_files(tmpdir, min_latitude=42, pattern="*.tif")
 
             # Should only include tiles with lat >= 42 (values 200 and 300)
             assert dem is not None
@@ -477,7 +478,7 @@ class TestLoadFilteredHgtFiles:
             _create_test_dem_file(tmpdir / "N42W080.tif", 300, 42, -80)  # lon -80 - load
 
             # Filter to lon >= -85
-            dem, transform = load_filtered_hgt_files(tmpdir, min_longitude=-85, pattern="*.tif")
+            dem, transform, _ = load_filtered_hgt_files(tmpdir, min_longitude=-85, pattern="*.tif")
 
             assert dem is not None
             unique_vals = set(np.unique(dem))
@@ -499,7 +500,7 @@ class TestLoadFilteredHgtFiles:
             _create_test_dem_file(tmpdir / "N43W083.tif", 200, 43, -83)
 
             # No filters - should load all
-            dem, transform = load_filtered_hgt_files(tmpdir, pattern="*.tif")
+            dem, transform, _ = load_filtered_hgt_files(tmpdir, pattern="*.tif")
 
             assert dem is not None
             # Should include both tiles (100 and 200)
@@ -518,9 +519,10 @@ class TestLoadFilteredHgtFiles:
             result = load_filtered_hgt_files(tmpdir, pattern="*.tif")
 
             assert isinstance(result, tuple)
-            assert len(result) == 2
+            assert len(result) == 3
             assert isinstance(result[0], np.ndarray)
             assert isinstance(result[1], Affine)
+            assert result[2] == "EPSG:4326"
 
     def test_load_filtered_hgt_files_no_matching_raises(self):
         """Raises ValueError when no files match filters."""
@@ -535,3 +537,55 @@ class TestLoadFilteredHgtFiles:
             # Filter to lat >= 50 (no files match)
             with pytest.raises(ValueError, match="No HGT files found matching"):
                 load_filtered_hgt_files(tmpdir, min_latitude=50, pattern="*.tif")
+
+
+def _write_tif(path, crs, value=1.0, west=-117.0):
+    """Write a 10x10 float32 GeoTIFF; crs=None writes one with no CRS."""
+    from rasterio.transform import from_origin
+
+    kwargs = dict(driver="GTiff", height=10, width=10, count=1, dtype="float32",
+                  transform=from_origin(west, 33.0, 0.01, 0.01))
+    if crs is not None:
+        kwargs["crs"] = crs
+    with rasterio.open(path, "w", **kwargs) as dst:
+        dst.write(np.full((10, 10), value, dtype=np.float32), 1)
+
+
+class TestLoadDemFilesCrs:
+    """load_dem_files reports the CRS its transform is in, and refuses ambiguity."""
+
+    def test_returns_source_crs(self, tmp_path):
+        from terrain_maker.terrain.data_loading import load_dem_files
+
+        _write_tif(tmp_path / "a.tif", "EPSG:3857")
+        dem, transform, crs = load_dem_files(tmp_path, pattern="*.tif")
+
+        assert crs == "EPSG:3857"
+        assert dem.shape == (10, 10)
+
+    def test_result_fields_are_named(self, tmp_path):
+        from terrain_maker.terrain.data_loading import load_dem_files
+
+        _write_tif(tmp_path / "a.tif", "EPSG:4326")
+        result = load_dem_files(tmp_path, pattern="*.tif")
+
+        assert result.crs == "EPSG:4326"
+        assert result.data is result[0]
+        assert result.transform == result[1]
+
+    def test_mixed_crs_raises(self, tmp_path):
+        from terrain_maker.terrain.data_loading import load_dem_files
+
+        _write_tif(tmp_path / "a.tif", "EPSG:4326", west=-117.0)
+        _write_tif(tmp_path / "b.tif", "EPSG:32611", west=-116.9)
+
+        with pytest.raises(ValueError, match="CRS"):
+            load_dem_files(tmp_path, pattern="*.tif")
+
+    def test_missing_crs_raises(self, tmp_path):
+        from terrain_maker.terrain.data_loading import load_dem_files
+
+        _write_tif(tmp_path / "a.tif", None)
+
+        with pytest.raises(ValueError, match="CRS"):
+            load_dem_files(tmp_path, pattern="*.tif")

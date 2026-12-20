@@ -57,7 +57,7 @@ The library automatically:
 ```python
 from terrain_maker.terrain.data_loading import load_dem_files
 
-dem, transform = load_dem_files("data/san_diego_dem")
+dem, transform, crs = load_dem_files("data/san_diego_dem")
 ```
 
 The library handles:

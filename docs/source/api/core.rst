@@ -18,7 +18,7 @@ Terrain Class
 
        from terrain_maker.terrain.core import Terrain, load_dem_files
 
-       dem, transform = load_dem_files('path/to/tiles')
+       dem, transform, crs = load_dem_files('path/to/tiles')
        terrain = Terrain(dem, transform)
        terrain.apply_transforms()
        mesh = terrain.create_mesh()
@@ -34,7 +34,7 @@ Loading Functions
 
    Example::
 
-       dem, transform = load_filtered_hgt_files(
+       dem, transform, crs = load_filtered_hgt_files(
            'path/to/tiles',
            min_latitude=41  # Only load N41 and above
        )

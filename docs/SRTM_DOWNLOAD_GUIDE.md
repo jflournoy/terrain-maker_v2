@@ -17,7 +17,7 @@ The automated SRTM downloader is a work in progress. Here are current options fo
 from terrain_maker.terrain.data_loading import load_dem_files
 
 # Load your downloaded GeoTIFF
-dem, transform = load_dem_files("path/to/downloaded_data", pattern="*.tif")
+dem, transform, crs = load_dem_files("path/to/downloaded_data", pattern="*.tif")
 ```
 
 ### NASA Earthdata (More options, requires free account)
@@ -34,7 +34,7 @@ dem, transform = load_dem_files("path/to/downloaded_data", pattern="*.tif")
 from terrain_maker.terrain.data_loading import load_dem_files
 
 # Load HGT files
-dem, transform = load_dem_files("data/srtm_tiles", pattern="*.hgt")
+dem, transform, crs = load_dem_files("data/srtm_tiles", pattern="*.hgt")
 ```
 
 ## Option 2: Use Our Downloader (Work in Progress)
@@ -73,7 +73,7 @@ from terrain_maker.terrain.core import Terrain
 from terrain_maker.terrain.data_loading import load_dem_files
 
 # Load the downloaded tiles
-dem, transform = load_dem_files("data/san_diego_srtm")
+dem, transform, crs = load_dem_files("data/san_diego_srtm")
 
 # Create terrain
 terrain = Terrain(dem, transform)

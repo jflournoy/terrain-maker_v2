@@ -26,7 +26,7 @@ def _tile(path, lat, lon, dtype="int16"):
 def test_good_tiles_load(tmp_path):
     _tile(tmp_path / "N42W084.tif", 42, -84)
     _tile(tmp_path / "N42W083.tif", 42, -83)
-    dem, _ = dl.load_dem_files(str(tmp_path), pattern="*.tif")
+    dem, _, _ = dl.load_dem_files(str(tmp_path), pattern="*.tif")
     assert dem.shape[1] > 11
 
 

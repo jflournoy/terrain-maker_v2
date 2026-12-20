@@ -35,7 +35,7 @@ from terrain_maker.terrain.scene_setup import position_camera_relative
 from terrain_maker.terrain.rendering import render_scene_to_file
 
 # 1. Load elevation data
-dem_data, transform = load_dem_files(SRTM_TILES_DIR, pattern='*.hgt')
+dem_data, transform, crs = load_dem_files(SRTM_TILES_DIR, pattern='*.hgt')
 terrain = Terrain(dem_data, transform)
 
 # 2. Configure mesh density based on output resolution
