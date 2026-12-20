@@ -89,6 +89,7 @@ data/dem/**
 data/snodas/**
 data/snodas_data
 data/san_diego_dem/
+data/san_diego_topobathy/
 data/test_srtm/
 data/hydrolakes/
 !data/samples/
