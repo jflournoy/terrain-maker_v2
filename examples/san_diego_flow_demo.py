@@ -451,7 +451,7 @@ def main():
 
     # Step 2: Load DEM
     print(f"\nLoading DEM from {args.dem_dir}...", flush=True)
-    dem, transform = load_dem_files(args.dem_dir)
+    dem, transform, _ = load_dem_files(args.dem_dir)
     print(f"✓ Loaded DEM: {dem.shape} pixels", flush=True)
 
     # Extract actual DEM bounds from transform

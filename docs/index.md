@@ -39,7 +39,7 @@ from terrain_maker.terrain.core import (
 )
 
 # Load 110 SRTM tiles covering Detroit
-dem, transform = load_dem_files('/path/to/tiles', pattern='*.hgt')
+dem, transform, crs = load_dem_files('/path/to/tiles', pattern='*.hgt')
 
 # Create terrain object
 terrain = Terrain(dem, transform)
@@ -75,7 +75,7 @@ mesh = terrain.create_mesh(scale_factor=400, height_scale=0.0035)
 
 ```python
 # Load multiple DEMs and merge
-dem, transform = load_dem_files('/srtm/tiles')
+dem, transform, crs = load_dem_files('/srtm/tiles')
 
 # Create terrain object
 terrain = Terrain(dem, transform)

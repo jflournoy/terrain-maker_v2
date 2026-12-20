@@ -96,7 +96,7 @@ def flow_artifacts(demo_output_dir):
 
     # Load DEM
     from terrain_maker.terrain.data_loading import load_dem_files
-    artifacts["dem"], artifacts["dem_transform"] = load_dem_files(dem_dir)
+    artifacts["dem"], artifacts["dem_transform"], _ = load_dem_files(dem_dir)
 
     # Load flow outputs
     flow_dir = artifacts["flow_output_dir"]

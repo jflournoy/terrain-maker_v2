@@ -549,7 +549,7 @@ class TestFrameCameraToObjects:
         bpy.ops.mesh.primitive_cube_add(location=(20, 0, 0))
         obj2 = bpy.context.active_object
 
-        frame_camera_to_objects([obj1, obj2])
+        frame_camera_to_objects([obj1, obj2], width=1600, height=1200)
 
         camera = bpy.context.scene.camera
         assert camera is not None
@@ -572,12 +572,86 @@ class TestFrameCameraToObjects:
         bpy.ops.mesh.primitive_cube_add(location=(10, 0, 0))
         obj2 = bpy.context.active_object
 
-        frame_camera_to_objects([obj1, obj2])
+        frame_camera_to_objects([obj1, obj2], width=1600, height=1200)
 
         camera = bpy.context.scene.camera
         # Camera X should be near center (0)
         assert abs(camera.location.x) < 2.0
         assert abs(camera.location.y) < 2.0
+
+
+def _corners_in_frame(objects, camera):
+    """Every bounding-box corner of objects projects inside the rendered frame."""
+    import bpy
+    from bpy_extras.object_utils import world_to_camera_view
+    from mathutils import Vector
+
+    scene = bpy.context.scene
+    for obj in objects:
+        for c in obj.bound_box:
+            ndc = world_to_camera_view(scene, camera, obj.matrix_world @ Vector(c))
+            if not (-1e-6 <= ndc.x <= 1 + 1e-6 and -1e-6 <= ndc.y <= 1 + 1e-6):
+                return False
+    return True
+
+
+class TestFrameCameraAspect:
+    """Framing honours the output aspect ratio, portrait and landscape alike."""
+
+    def _fresh(self, location, scale):
+        import bpy
+
+        for obj in list(bpy.data.objects):
+            bpy.data.objects.remove(obj)
+        bpy.ops.mesh.primitive_cube_add(location=location)
+        obj = bpy.context.active_object
+        obj.scale = scale
+        bpy.context.view_layer.update()
+        return obj
+
+    def test_tall_objects_fit_landscape_frame(self):
+        from terrain_maker.terrain.scene_setup import frame_camera_to_objects
+
+        obj = self._fresh((0, 0, 0), (1, 10, 1))
+        camera = frame_camera_to_objects([obj], width=2000, height=1000, padding=1.0)
+
+        assert _corners_in_frame([obj], camera)
+
+    def test_wide_objects_fit_portrait_frame(self):
+        from terrain_maker.terrain.scene_setup import frame_camera_to_objects
+
+        obj = self._fresh((0, 0, 0), (10, 1, 1))
+        camera = frame_camera_to_objects([obj], width=1000, height=2000, padding=1.0)
+
+        assert _corners_in_frame([obj], camera)
+
+    def test_frame_is_tight_on_limiting_axis(self):
+        from terrain_maker.terrain.scene_setup import frame_camera_to_objects
+
+        obj = self._fresh((0, 0, 0), (5, 5, 1))
+        camera = frame_camera_to_objects([obj], width=1000, height=2000, padding=1.0)
+
+        # 10x10 square in a 1:2 portrait frame: width is the limit, so the frame is
+        # 10 wide and the long (vertical) side, which ortho_scale spans, is 20.
+        assert camera.data.ortho_scale == pytest.approx(20.0, rel=1e-6)
+
+    def test_sets_scene_resolution(self):
+        import bpy
+        from terrain_maker.terrain.scene_setup import frame_camera_to_objects
+
+        obj = self._fresh((0, 0, 0), (1, 1, 1))
+        frame_camera_to_objects([obj], width=1234, height=987)
+
+        assert bpy.context.scene.render.resolution_x == 1234
+        assert bpy.context.scene.render.resolution_y == 987
+        assert bpy.context.scene.render.resolution_percentage == 100
+
+    def test_rejects_nonpositive_size(self):
+        from terrain_maker.terrain.scene_setup import frame_camera_to_objects
+
+        obj = self._fresh((0, 0, 0), (1, 1, 1))
+        with pytest.raises(ValueError, match="width and height"):
+            frame_camera_to_objects([obj], width=0, height=1000)
 
 
 class TestSetupWorldAtmosphere:

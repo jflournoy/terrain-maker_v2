@@ -46,7 +46,7 @@ Each view is automatically framed with intelligent target offset adjustments. No
 
 ```python
 # 1. Load elevation data
-dem_data, transform = load_dem_files(SRTM_TILES_DIR, pattern='*.hgt')
+dem_data, transform, crs = load_dem_files(SRTM_TILES_DIR, pattern='*.hgt')
 terrain = Terrain(dem_data, transform)
 
 # 2. Define output image dimensions and compute target mesh vertices
@@ -557,7 +557,7 @@ from terrain_maker.snow.analysis import SnowAnalysis
 
 # 1. Load elevation data
 dem_dir = Path("data/dem/detroit")
-dem, transform = load_dem_files(dem_dir, pattern="*.tif")
+dem, transform, crs = load_dem_files(dem_dir, pattern="*.tif")
 
 # 2. Create terrain
 terrain = Terrain(dem, transform, dem_crs="EPSG:4326")

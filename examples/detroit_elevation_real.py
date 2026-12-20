@@ -345,7 +345,7 @@ def main():
         # Load from source if cache miss or caching disabled
         if dem_data is None:
             try:
-                dem_data, transform = load_dem_files(SRTM_TILES_DIR, pattern="*.hgt")
+                dem_data, transform, _ = load_dem_files(SRTM_TILES_DIR, pattern="*.hgt")
 
                 # Save to cache if caching enabled
                 if args.cache:

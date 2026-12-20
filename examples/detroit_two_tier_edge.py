@@ -86,7 +86,7 @@ def create_terrain_mesh(mode: str) -> tuple:
     logger.info(f"Loading DEM data...")
 
     # Load DEM files
-    dem_data, transform = load_dem_files(SRTM_TILES_DIR, pattern="*.hgt")
+    dem_data, transform, _ = load_dem_files(SRTM_TILES_DIR, pattern="*.hgt")
     terrain = Terrain(dem_data, transform)
 
     # Configure terrain

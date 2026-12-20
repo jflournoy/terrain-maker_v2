@@ -43,21 +43,21 @@ class TestLoadDEMFiles:
             load_dem_files(str(tmp_path), pattern="*.hgt")
 
     def test_load_dem_files_returns_tuple_with_array_and_transform(self, sample_dem_file):
-        """load_dem_files should return (numpy array, Affine transform) tuple."""
+        """load_dem_files should return (numpy array, Affine transform, CRS) tuple."""
         dem_dir = sample_dem_file.parent
         result = load_dem_files(str(dem_dir), pattern="*.tif")
 
         assert isinstance(result, tuple), "Should return tuple"
-        assert len(result) == 2, "Should return 2-element tuple"
+        assert len(result) == 3, "Should return (data, transform, crs)"
 
-        dem_data, transform = result
+        dem_data, transform, _ = result
         assert isinstance(dem_data, np.ndarray), "First element should be numpy array"
         assert isinstance(transform, Affine), "Second element should be Affine transform"
 
     def test_load_dem_files_returns_2d_array(self, sample_dem_file):
         """load_dem_files should return 2D elevation array."""
         dem_dir = sample_dem_file.parent
-        dem_data, _ = load_dem_files(str(dem_dir), pattern="*.tif")
+        dem_data, _, _ = load_dem_files(str(dem_dir), pattern="*.tif")
 
         assert dem_data.ndim == 2, f"DEM should be 2D, got {dem_data.ndim}D"
 
@@ -71,7 +71,7 @@ class TestLoadDEMFiles:
             tmp_path / "tile2.tif", data=np.ones((10, 10)) * 200, bounds=(-119.5, 40, -119, 40.5)
         )
 
-        dem_data, transform = load_dem_files(str(tmp_path), pattern="*.tif")
+        dem_data, transform, _ = load_dem_files(str(tmp_path), pattern="*.tif")
 
         # Merged array should be larger than individual tiles
         assert dem_data.shape[0] >= 10, "Merged height should be at least tile height"

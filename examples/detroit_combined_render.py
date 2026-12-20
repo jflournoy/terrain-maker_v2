@@ -987,7 +987,7 @@ def load_dem(args):
         raise FileNotFoundError(
             f"DEM directory {DEM_DIR} not found (run from the repository root, or use --mock-data)"
         )
-    dem, transform = load_filtered_hgt_files(DEM_DIR, min_latitude=DEM_MIN_LATITUDE)
+    dem, transform, _ = load_filtered_hgt_files(DEM_DIR, min_latitude=DEM_MIN_LATITUDE)
     logger.info("  (focusing on Detroit metro and northern areas with better snow)")
     return dem, transform, "EPSG:4326"
 

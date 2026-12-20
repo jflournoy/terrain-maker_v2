@@ -81,7 +81,7 @@ from terrain_maker.scoring.configs import DEFAULT_XC_SKIING_SCORER
 
 # 1. Load elevation data
 dem_dir = Path("data/dem/detroit")
-dem, transform = load_dem_files(dem_dir)
+dem, transform, crs = load_dem_files(dem_dir)
 terrain = Terrain(dem, transform, dem_crs="EPSG:4326")
 
 # 2. Load snow data with memory-safe tiled processing

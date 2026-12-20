@@ -646,7 +646,7 @@ Examples:
         dem_dir = Path("data/dem/detroit")
         if dem_dir.exists():
             logger.info(f"Loading DEM from {dem_dir}...")
-            dem, transform = load_dem_files(dem_dir)
+            dem, transform, _ = load_dem_files(dem_dir)
             dem_crs = "EPSG:4326"  # Real data is typically WGS84
             logger.info(f"DEM shape: {dem.shape}")
         else:

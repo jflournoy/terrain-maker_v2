@@ -106,7 +106,7 @@ def run_step_dem(output_dir: Path, mock_data: bool = False):
         raise FileNotFoundError(f"DEM directory not found: {dem_dir}")
 
     logger.info(f"Loading DEM files from {dem_dir}...")
-    dem, transform = load_dem_files(dem_dir)
+    dem, transform, _ = load_dem_files(dem_dir)
     logger.info(f"Loaded DEM shape: {dem.shape}, bounds: {transform}")
 
     # Visualize

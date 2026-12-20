@@ -1239,17 +1239,25 @@ def position_mesh_at(
 
 def frame_camera_to_objects(
     objects: list["bpy.types.Object"],
+    width: int,
+    height: int,
     camera: "bpy.types.Object | None" = None,
     padding: float = 1.3,
 ) -> "bpy.types.Object":
     """Position an orthographic camera to frame all given objects from above.
 
-    Computes the bounding box of all objects, then places the camera
-    centered above the bounding box looking straight down with enough
-    ortho_scale to see everything (with padding).
+    Computes the bounding box of all objects, then places the camera centered above it,
+    looking straight down, with an ortho_scale that fits the box inside a
+    ``width`` x ``height`` frame (with padding), portrait or landscape.
+
+    Also sets the scene's output resolution to ``width`` x ``height`` at 100%, so the
+    framing and anything that projects through the camera before the render (e.g.
+    ``bpy_extras.object_utils.world_to_camera_view``) agree with the final image.
 
     Args:
         objects: List of Blender mesh objects to frame.
+        width: Output image width in pixels.
+        height: Output image height in pixels.
         camera: Camera object to position (default: scene active camera,
                 created if none exists).
         padding: Multiplier on the ortho_scale for margin (default: 1.3).
@@ -1261,6 +1269,8 @@ def frame_camera_to_objects(
 
     if not objects:
         raise ValueError("No objects to frame")
+    if width <= 0 or height <= 0:
+        raise ValueError(f"width and height must be positive, got {width}x{height}")
 
     # Find or create camera
     if camera is None:
@@ -1295,11 +1305,22 @@ def frame_camera_to_objects(
     camera.data.type = "ORTHO"
     extent_x = max_x - min_x
     extent_y = max_y - min_y
-    camera.data.ortho_scale = max(extent_x, extent_y) * padding
+    # With sensor_fit AUTO, ortho_scale spans the frame's longer side.
+    camera.data.sensor_fit = "AUTO"
+    if width >= height:
+        span = max(extent_x, extent_y * width / height)
+    else:
+        span = max(extent_y, extent_x * height / width)
+    camera.data.ortho_scale = span * padding
+
+    render = bpy.context.scene.render
+    render.resolution_x = width
+    render.resolution_y = height
+    render.resolution_percentage = 100
 
     logger.info(
-        "Panel camera: center=(%.1f, %.1f), ortho_scale=%.1f, framing %d objects",
-        cx, cy, camera.data.ortho_scale, len(objects),
+        "Panel camera: center=(%.1f, %.1f), ortho_scale=%.1f, %dx%d frame, framing %d objects",
+        cx, cy, camera.data.ortho_scale, width, height, len(objects),
     )
 
     return camera

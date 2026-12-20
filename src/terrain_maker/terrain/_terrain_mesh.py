@@ -261,6 +261,23 @@ class TerrainMeshMixin:
             boundary_colors=getattr(self, "boundary_colors", None),
         )
 
+    def export_glb(self, path, *args, name="terrain", roughness=0.9, **kwargs):
+        """
+        Build the terrain mesh and write it as binary glTF (.glb) for WebGL viewers.
+
+        Takes the same arguments as build_mesh() (see there), plus the glTF mesh name and
+        material roughness. No Blender is needed. Vertex colors come from the color
+        mapping, as for create_mesh(). See terrain_maker.terrain.web_export for the file's
+        layout and size guidance.
+
+        Returns:
+            Path: The written file.
+        """
+        from terrain_maker.terrain.web_export import mesh_to_glb
+
+        mesh = self.build_mesh(*args, **kwargs)
+        return mesh_to_glb(mesh, path, name=name, roughness=roughness)
+
     def create_mesh(self, *args, name="TerrainMesh", **kwargs):
         """
         Build the terrain mesh and create it as a Blender object.

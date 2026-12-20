@@ -8,12 +8,57 @@ files from various sources.
 import logging
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
+
 import numpy as np
 import rasterio
 from rasterio.merge import merge
 from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
+
+
+class DEMData(NamedTuple):
+    """A merged DEM: the elevation grid, its affine transform, and the CRS that transform is in.
+
+    Unpacks as ``dem, transform, crs = load_dem_files(...)``; fields are also named.
+    """
+
+    data: np.ndarray
+    transform: rasterio.Affine
+    crs: str
+
+
+def _merge_datasets(datasets) -> DEMData:
+    """Merge open rasterio datasets into one band, refusing missing or mixed CRSs.
+
+    rasterio's merge takes every tile to be in one CRS and places pixels by transform
+    alone, so a tile in another CRS would land in the wrong place. Check first.
+    """
+    crs_by_file = {}
+    for ds in datasets:
+        if ds.crs is None:
+            raise ValueError(
+                f"DEM file has no CRS: {ds.name}. Its transform cannot be interpreted; "
+                f"assign one (e.g. gdal_edit.py -a_srs EPSG:4326 {ds.name})."
+            )
+        crs_by_file[Path(ds.name).name] = ds.crs.to_string()
+    distinct = set(crs_by_file.values())
+    if len(distinct) > 1:
+        detail = "\n".join(f"  {name}: {crs}" for name, crs in sorted(crs_by_file.items()))
+        raise ValueError(
+            f"DEM files are in {len(distinct)} different CRSs and cannot be merged:\n{detail}\n"
+            f"Reproject them to one CRS first."
+        )
+
+    with rasterio.Env():
+        merged, transform = merge(datasets)
+    merged = merged[0]  # merge() returns (bands, height, width)
+    crs = distinct.pop()
+    logger.info(f"Merged {len(datasets)} DEM file(s): shape {merged.shape}, CRS {crs}")
+    logger.info(f"  Value range: {np.nanmin(merged):.2f} to {np.nanmax(merged):.2f}")
+    logger.info(f"  Transform: {transform}")
+    return DEMData(merged, transform, crs)
 
 
 def _extract_dem_from_zips(directory: Path, pattern: str = "*.hgt") -> int:
@@ -79,7 +124,7 @@ def _extract_dem_from_zips(directory: Path, pattern: str = "*.hgt") -> int:
 
 def load_dem_files(
     directory_path: str, pattern: str = "*.hgt", recursive: bool = False
-) -> tuple[np.ndarray, rasterio.Affine]:
+) -> DEMData:
     """
     Load and merge DEM files from a directory into a single elevation dataset.
     Supports any raster format readable by rasterio (HGT, GeoTIFF, etc.).
@@ -93,12 +138,14 @@ def load_dem_files(
         recursive: Whether to search subdirectories recursively (default: False)
 
     Returns:
-        tuple: (merged_dem, transform) where:
-            - merged_dem: numpy array containing the merged elevation data
-            - transform: affine transform mapping pixel to geographic coordinates
+        DEMData: ``(data, transform, crs)``, a named tuple where:
+            - data: numpy array containing the merged elevation data
+            - transform: affine transform mapping pixel to coordinates in ``crs``
+            - crs: the files' coordinate reference system, e.g. ``"EPSG:4326"``
 
     Raises:
-        ValueError: If no valid DEM files are found or directory doesn't exist
+        ValueError: If no valid DEM files are found, the directory doesn't exist, or the
+            files have no CRS or more than one CRS
         OSError: If directory access fails or file reading fails
         rasterio.errors.RasterioIOError: If there are issues reading the DEM files
     """
@@ -156,22 +203,8 @@ def load_dem_files(
 
         logger.info(f"Successfully opened {len(dem_datasets)} DEM files")
 
-        # Merge datasets
         try:
-            with rasterio.Env():
-                merged_dem, transform = merge(dem_datasets)
-
-                # Extract first band - merge() returns 3D array (bands, height, width)
-                merged_dem = merged_dem[0]
-
-                logger.info(f"Successfully merged DEMs:")
-                logger.info(f"  Output shape: {merged_dem.shape}")
-                logger.info(
-                    f"  Value range: {np.nanmin(merged_dem):.2f} to {np.nanmax(merged_dem):.2f}"
-                )
-                logger.info(f"  Transform: {transform}")
-
-                return merged_dem, transform
+            return _merge_datasets(dem_datasets)
 
         finally:
             # Clean up
@@ -430,7 +463,7 @@ def load_filtered_hgt_files(
     max_longitude: int = None,
     bbox: tuple = None,
     pattern: str = "*.hgt",
-) -> tuple[np.ndarray, rasterio.Affine]:
+) -> DEMData:
     """
     Load SRTM HGT files filtered by latitude/longitude range.
 
@@ -449,27 +482,27 @@ def load_filtered_hgt_files(
         pattern: File pattern to match (default: ``*.hgt``)
 
     Returns:
-        Tuple of (merged_dem, transform)
+        DEMData: ``(data, transform, crs)``, as for :func:`load_dem_files`.
 
     Raises:
         ValueError: If no matching files found after filtering
 
     Example:
         >>> # Load only tiles in Michigan area using individual params
-        >>> dem, transform = load_filtered_hgt_files(
+        >>> dem, transform, crs = load_filtered_hgt_files(
         ...     "/path/to/srtm",
         ...     min_latitude=41, max_latitude=47,
         ...     min_longitude=-90, max_longitude=-82
         ... )
 
         >>> # Same area using bbox (west, south, east, north)
-        >>> dem, transform = load_filtered_hgt_files(
+        >>> dem, transform, crs = load_filtered_hgt_files(
         ...     "/path/to/srtm",
         ...     bbox=(-90, 41, -82, 47)
         ... )
 
         >>> # Alps region (Switzerland/Austria)
-        >>> dem, transform = load_filtered_hgt_files(
+        >>> dem, transform, crs = load_filtered_hgt_files(
         ...     "/path/to/srtm",
         ...     bbox=(5, 45, 15, 48)
         ... )
@@ -546,15 +579,7 @@ def load_filtered_hgt_files(
         raise ValueError("No valid HGT files could be opened after filtering")
 
     try:
-        with rasterio.Env():
-            merged_dem, transform = merge(dem_datasets)
-            merged_dem = merged_dem[0]  # Extract first band
-
-            logger.info(f"  Merged {len(dem_datasets)} HGT files:")
-            logger.info(f"    Shape: {merged_dem.shape}")
-            logger.info(f"    Value range: {np.nanmin(merged_dem):.2f} to {np.nanmax(merged_dem):.2f}")
-
-            return merged_dem, transform
+        return _merge_datasets(dem_datasets)
 
     finally:
         for ds in dem_datasets:

@@ -34,7 +34,7 @@ def load_san_diego_dem():
         print("Please download San Diego DEM first")
         return None, None
 
-    dem, transform = load_dem_files(str(dem_dir))
+    dem, transform, _ = load_dem_files(str(dem_dir))
     print(f"Loaded DEM: {dem.shape}")
     print(f"  Value range: {dem.min():.2f} to {dem.max():.2f} m")
     return dem, transform
