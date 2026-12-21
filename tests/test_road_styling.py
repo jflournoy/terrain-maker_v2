@@ -95,7 +95,7 @@ def test_carriageways_merge_and_far_ones_stay_apart():
 def test_network_junctions_meet_and_shared_stretches_coincide():
     main = wiggly(5000, amplitude=250)
     joins = main[300]
-    side = resample_line([[joins[0], 15_000], [joins[0], joins[1] + 60]], 50)
+    side = resample_line([[joins[0], 15_000], [joins[0], joins[1] + 700]], 50)
     shares = np.vstack([resample_line([[5000, 4000], main[200]], 50), main[201:400] + [0, 30]])
     shares = resample_line(shares, 50)
     a, b, c = stylize_network([main, side, shares], np.zeros(X.shape), T)
