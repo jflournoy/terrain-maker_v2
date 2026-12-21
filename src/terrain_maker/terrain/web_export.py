@@ -152,3 +152,115 @@ def mesh_to_glb(mesh, path, *, name: str = "terrain", roughness: float = 0.9) ->
         f.write(struct.pack("<I4s", len(binary), b"BIN\x00") + binary)
     logger.info(f"Wrote {path}: {n:,} vertices, {len(tris):,} triangles, {total / 1e6:.1f} MB")
     return path
+
+
+# =============================================================================
+# Heightmap export: elevation and colors as images, for meshes built on the GPU
+# =============================================================================
+#
+# A glTF mesh fixes its detail at export time. For zoomable WebGL views, export the
+# grid itself instead: a "terrarium"-encoded height image (the encoding AWS Terrain
+# Tiles and many web map libraries use, exact to 1/256 m), a color image of the same
+# size, and a JSON file with the grid's georeferencing. A viewer then builds a mesh
+# on the GPU, dense near the camera and coarse far away, and shades every pixel from
+# the full-resolution images.
+
+TERRARIUM_OFFSET = 32768.0
+
+
+def encode_terrarium(heights_m: np.ndarray) -> np.ndarray:
+    """Encode heights in metres as terrarium RGB: elev = R*256 + G + B/256 - 32768.
+
+    Raises:
+        ValueError: On NaN (fill or crop nodata first) or heights outside the
+            encodable range [-32768, 32768).
+    """
+    h = np.asarray(heights_m, dtype=np.float64)
+    if np.isnan(h).any():
+        raise ValueError("Heights contain NaN: fill or crop nodata before encoding")
+    v = h + TERRARIUM_OFFSET
+    if v.min() < 0 or v.max() >= 65536:
+        raise ValueError(
+            f"Heights {h.min():.1f} to {h.max():.1f} m are outside the terrarium range "
+            "[-32768, 32768)"
+        )
+    v = np.round(v * 256) / 256
+    whole = np.floor(v)
+    rgb = np.stack([whole // 256, whole % 256, np.round((v - whole) * 256)], axis=-1)
+    return np.clip(rgb, 0, 255).astype(np.uint8)
+
+
+def decode_terrarium(rgb: np.ndarray) -> np.ndarray:
+    """Heights in metres from terrarium RGB (any trailing alpha is ignored)."""
+    c = np.asarray(rgb, dtype=np.float64)
+    return c[..., 0] * 256 + c[..., 1] + c[..., 2] / 256 - TERRARIUM_OFFSET
+
+
+def _colors_to_uint8_rgb(colors: np.ndarray) -> np.ndarray:
+    c = np.asarray(colors)
+    if c.ndim != 3 or c.shape[2] not in (3, 4):
+        raise ValueError(f"colors must be (H, W, 3) or (H, W, 4), got shape {c.shape}")
+    if c.dtype == np.uint8:
+        return c[..., :3]
+    return np.round(np.clip(c[..., :3].astype(np.float64), 0, 1) * 255).astype(np.uint8)
+
+
+def write_heightmap(heights_m, colors, transform, crs: str, out_dir, *,
+                    name: str = "heightmap") -> dict:
+    """Write a height image, a color image and their georeferencing for a WebGL viewer.
+
+    Images are written north-up (row 0 is the northern edge): a south-up grid, as after
+    ``flip_raster``, is flipped back and its transform adjusted. Writes ``{name}.png``
+    (terrarium heights), ``{name}_color.png`` and ``{name}.json``, and returns the JSON's
+    content: image names, width, height, crs, the north-up affine transform as six
+    numbers (a, b, c, d, e, f), bounds (left, bottom, right, top), and min_m / max_m.
+
+    Args:
+        heights_m: (H, W) heights in metres, no NaN.
+        colors: (H, W, 3 or 4) colors, uint8 or floats in 0-1, aligned with heights_m.
+        transform: rasterio Affine of the grid (north-up or south-up, no rotation).
+        crs: CRS of the transform, e.g. "EPSG:32611".
+        out_dir: Output directory; created if missing.
+    """
+    from PIL import Image
+    from rasterio import Affine
+
+    heights = np.asarray(heights_m, dtype=np.float64)
+    if heights.ndim != 2:
+        raise ValueError(f"heights_m must be 2D, got shape {heights.shape}")
+    rgb = _colors_to_uint8_rgb(colors)
+    if rgb.shape[:2] != heights.shape:
+        raise ValueError(f"colors shape {rgb.shape[:2]} does not match heights shape {heights.shape}")
+    if transform.b != 0 or transform.d != 0:
+        raise ValueError("Rotated transforms are not supported")
+
+    rows, cols = heights.shape
+    if transform.e > 0:  # south-up: row 0 is the southern edge
+        heights, rgb = heights[::-1], rgb[::-1]
+        transform = Affine(transform.a, 0, transform.c, 0, -transform.e,
+                           transform.f + transform.e * rows)
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    height_image, color_image = f"{name}.png", f"{name}_color.png"
+    Image.fromarray(encode_terrarium(heights), "RGB").save(out_dir / height_image, optimize=True)
+    Image.fromarray(np.ascontiguousarray(rgb), "RGB").save(out_dir / color_image, optimize=True)
+
+    left, top = transform.c, transform.f
+    right, bottom = left + transform.a * cols, top + transform.e * rows
+    meta = {
+        "height_image": height_image,
+        "color_image": color_image,
+        "encoding": "terrarium",
+        "width": int(cols),
+        "height": int(rows),
+        "crs": crs,
+        "transform": [float(v) for v in tuple(transform)[:6]],
+        "bounds": [float(min(left, right)), float(min(top, bottom)),
+                   float(max(left, right)), float(max(top, bottom))],
+        "min_m": float(heights.min()),
+        "max_m": float(heights.max()),
+    }
+    (out_dir / f"{name}.json").write_text(json.dumps(meta, indent=1))
+    logger.info(f"Heightmap {cols}x{rows} -> {out_dir / height_image}, {out_dir / color_image}")
+    return meta

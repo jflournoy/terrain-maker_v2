@@ -130,3 +130,104 @@ def test_terrain_export_glb_matches_build_mesh(tmp_path):
     attrs, _ = _attributes(doc, arrays)
     assert len(attrs["POSITION"]) == len(terrain.vertices)
     assert not hasattr(terrain, "terrain_obj")
+
+
+# --- Heightmap export: elevation and colors as images, for GPU-built meshes ---
+
+from PIL import Image  # noqa: E402
+
+from terrain_maker.terrain.web_export import (  # noqa: E402
+    decode_terrarium,
+    encode_terrarium,
+    write_heightmap,
+)
+
+
+def test_terrarium_round_trip_is_exact_to_a_256th_of_a_metre():
+    heights = np.array([[-134.0, 0.0, 0.5], [1279.51, -1344.2, 8848.86]])
+    rgb = encode_terrarium(heights)
+    assert rgb.dtype == np.uint8 and rgb.shape == (2, 3, 3)
+    assert np.max(np.abs(decode_terrarium(rgb) - heights)) <= 1 / 256
+
+
+def test_terrarium_matches_the_published_encoding():
+    """elev = R*256 + G + B/256 - 32768 (AWS Terrain Tiles terrarium)."""
+    rgb = encode_terrarium(np.array([[0.0]]))
+    assert tuple(rgb[0, 0]) == (128, 0, 0)
+
+
+def test_terrarium_refuses_nan_and_out_of_range():
+    with pytest.raises(ValueError, match="NaN"):
+        encode_terrarium(np.array([[np.nan, 1.0]]))
+    with pytest.raises(ValueError, match="range"):
+        encode_terrarium(np.array([[40000.0]]))
+
+
+def _grid(rows, cols, south_up):
+    heights = np.arange(rows * cols, dtype=np.float64).reshape(rows, cols)
+    colors = np.zeros((rows, cols, 4), dtype=np.uint8)
+    colors[..., 0] = np.arange(rows)[:, None]
+    colors[..., 3] = 255
+    if south_up:
+        tf = Affine(30, 0, 500000, 0, 30, 3600000)
+    else:
+        tf = Affine(30, 0, 500000, 0, -30, 3600000 + 30 * rows)
+    return heights, colors, tf
+
+
+@pytest.mark.parametrize("south_up", [False, True])
+def test_heightmap_images_put_north_at_the_top(tmp_path, south_up):
+    heights, colors, tf = _grid(4, 5, south_up)
+    meta = write_heightmap(heights, colors, tf, "EPSG:32611", tmp_path)
+
+    h = decode_terrarium(np.asarray(Image.open(tmp_path / meta["height_image"]).convert("RGB")))
+    c = np.asarray(Image.open(tmp_path / meta["color_image"]).convert("RGB"))
+    north_row = 0 if not south_up else 3
+    assert np.allclose(h[0], heights[north_row], atol=1 / 256)
+    assert np.all(c[0, :, 0] == colors[north_row, 0, 0])
+    assert meta["transform"][4] < 0  # image rows run north to south
+
+
+@pytest.mark.parametrize("south_up", [False, True])
+def test_heightmap_metadata_keeps_the_footprint(tmp_path, south_up):
+    heights, colors, tf = _grid(4, 5, south_up)
+    meta = write_heightmap(heights, colors, tf, "EPSG:32611", tmp_path)
+
+    assert (meta["width"], meta["height"]) == (5, 4)
+    assert meta["crs"] == "EPSG:32611"
+    assert meta["bounds"] == pytest.approx([500000, 3600000, 500150, 3600120])
+    assert meta["min_m"] == pytest.approx(0) and meta["max_m"] == pytest.approx(19)
+    on_disk = json.loads((tmp_path / "heightmap.json").read_text())
+    assert on_disk == json.loads(json.dumps(meta))
+
+
+def test_heightmap_accepts_float_colors_and_rejects_mismatched_shapes(tmp_path):
+    heights, colors, tf = _grid(4, 5, False)
+    meta = write_heightmap(heights, colors.astype(np.float64) / 255, tf, "EPSG:32611", tmp_path)
+    c = np.asarray(Image.open(tmp_path / meta["color_image"]).convert("RGB"))
+    assert np.all(c[:, 0, 0] == np.arange(4))
+    with pytest.raises(ValueError, match="shape"):
+        write_heightmap(heights, colors[:3], tf, "EPSG:32611", tmp_path)
+
+
+def test_terrain_export_heightmap_writes_metres_from_a_scaled_layer(tmp_path):
+    dem = np.linspace(-100, 900, 20 * 25, dtype=np.float32).reshape(20, 25)
+    terrain = Terrain(dem, Affine(30, 0, 320000, 0, -30, 4700000), dem_crs="EPSG:32617")
+    terrain.transforms.append(lambda data, trans: (data * 0.001, trans, None))
+    terrain.apply_transforms()
+    terrain.set_color_mapping(elevation_colormap, ["dem"])
+
+    meta = terrain.export_heightmap(tmp_path, height_layer="dem", metres_per_unit=1000.0)
+
+    h = decode_terrarium(np.asarray(Image.open(tmp_path / meta["height_image"]).convert("RGB")))
+    assert np.allclose(h, dem, atol=1 / 256 + 1e-3)
+    assert meta["min_m"] == pytest.approx(-100, abs=0.01)
+
+
+def test_terrain_export_heightmap_requires_the_unit_conversion(tmp_path):
+    terrain = Terrain(np.ones((4, 4), np.float32), Affine(30, 0, 0, 0, -30, 0), dem_crs="EPSG:32617")
+    terrain.transforms.append(lambda data, trans: (data, trans, None))
+    terrain.apply_transforms()
+    terrain.set_color_mapping(elevation_colormap, ["dem"])
+    with pytest.raises(TypeError):
+        terrain.export_heightmap(tmp_path, height_layer="dem")
