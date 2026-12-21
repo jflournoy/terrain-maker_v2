@@ -262,7 +262,7 @@ def render(dem, tf, args):
     camera = frame_camera_to_objects([mesh], width=args.width, height=args.height, padding=1.0)
     create_background_plane(camera, [mesh], color="#0B0F17", flat_color=True)
     setup_hdri_lighting(sun_elevation=args.sun_elevation, sun_rotation=args.sun_azimuth,
-                        sun_intensity=1.0, sky_strength=1.0, air_density=0.3)
+                        sun_intensity=args.sun_intensity, sky_strength=args.sky_strength, air_density=0.3)
     setup_render_settings(use_gpu=False, samples=args.samples, use_denoising=True,
                           denoiser="OPENIMAGEDENOISE")
     render_scene_to_file(output_path=args.output_dir / "roads_render.png", width=args.width,
@@ -287,6 +287,8 @@ def main():
     p.add_argument("--width", type=int, default=3200)
     p.add_argument("--height", type=int, default=1984)
     p.add_argument("--sun-elevation", type=float, default=32.0)
+    p.add_argument("--sun-intensity", type=float, default=0.2)
+    p.add_argument("--sky-strength", type=float, default=0.2)
     p.add_argument("--sun-azimuth", type=float, default=315.0)
     args = p.parse_args()
     args.target_vertices = int(args.target_vertices)
