@@ -121,22 +121,25 @@ SEA_LEVEL_CURVE = [
 ]
 LGM_SEA_LEVEL = min(sl for _, sl in SEA_LEVEL_CURVE)
 
-# Places to label: (text, lat, lon, kind). kind picks the label style.
+# Places to label: (text, lat, lon, kind, label_at). lat/lon is the feature itself;
+# kind picks the label style. label_at, when given, is where the label goes instead
+# (lat, lon), joined to the feature by a leader line, so the label does not hide a
+# feature worth seeing.
 PLACES = [
-    ("Oceanside", 33.196, -117.380, "city"),
-    ("Carlsbad", 33.158, -117.350, "city"),
-    ("Escondido", 33.119, -117.086, "city"),
-    ("Del Mar", 32.959, -117.265, "city"),
-    ("La Jolla", 32.842, -117.274, "city"),
-    ("San Diego", 32.716, -117.150, "city"),
-    ("Tijuana", 32.515, -117.030, "city"),
-    ("Point Loma", 32.672, -117.241, "feature"),
-    ("San Diego Bay", 32.660, -117.140, "water"),
-    ("Mission Bay", 32.785, -117.225, "water"),
-    ("La Jolla Canyon", 32.860, -117.300, "sea"),
-    ("Coronado Bank", 32.565, -117.350, "sea"),
-    ("Islas Coronado", 32.415, -117.255, "sea"),
-    ("Mt. Woodson", 33.009, -116.971, "feature"),
+    ("Oceanside", 33.196, -117.380, "city", None),
+    ("Carlsbad", 33.158, -117.350, "city", None),
+    ("Escondido", 33.119, -117.086, "city", None),
+    ("Del Mar", 32.959, -117.265, "city", None),
+    ("La Jolla", 32.842, -117.274, "city", None),
+    ("San Diego", 32.716, -117.150, "city", None),
+    ("Tijuana", 32.515, -117.030, "city", None),
+    ("Point Loma", 32.700, -117.243, "feature", (32.705, -117.335)),
+    ("San Diego Bay", 32.660, -117.140, "water", None),
+    ("Mission Bay", 32.785, -117.228, "water", (32.792, -117.325)),
+    ("La Jolla Canyon", 32.872, -117.278, "sea", (32.905, -117.385)),
+    ("Coronado Bank", 32.563, -117.353, "sea", (32.590, -117.470)),
+    ("Islas Coronado", 32.418, -117.252, "sea", (32.440, -117.370)),
+    ("Mt. Woodson", 33.009, -116.971, "feature", None),
 ]
 
 
@@ -360,6 +363,7 @@ ISOCHRONES_KA = (16.0, 14.0, 12.0, 10.0, 8.0)
 COAST_RGB = (1.0, 1.0, 1.0)
 CASING_RGB = (0.08, 0.07, 0.06)
 ICE_COAST_RGB = (0.99, 0.93, 0.78)
+COAST_ALPHA = 0.6  # opacity of the coastlines, so the ground shows through
 
 
 def _ocean_connected(elev_m):
@@ -389,8 +393,16 @@ def classify(seafloor_m):
     return land, lost, sea
 
 
-def drowned_coast_colors(dem_scaled, seafloor_m, deep_min_m=-1000.0):
-    """Color function for Terrain.set_color_mapping.
+def _over(under, line_rgb, alpha):
+    """Colors with a line laid over them at the given opacity."""
+    return (1 - alpha) * under + alpha * np.asarray(line_rgb)
+
+
+def ground_colors(dem_scaled, seafloor_m, deep_min_m=-1000.0):
+    """Elevation colors alone, as float RGB, with no shorelines drawn.
+
+    The web viewer uses this: its colors never change, and it draws the one moving
+    shoreline itself.
 
     dem_scaled is the mesh surface (scaled, with the sea clamped flat at the ice-age
     level); seafloor_m is today's unclamped seafloor in metres, aligned to the DEM.
@@ -408,6 +420,14 @@ def drowned_coast_colors(dem_scaled, seafloor_m, deep_min_m=-1000.0):
 
     t_sea = np.clip((elev - deep_min_m) / (LGM_SEA_LEVEL - deep_min_m), 0, 1) ** 1.5
     rgb[sea] = SEA_CMAP(t_sea[sea])[:, :3]
+    return np.clip(rgb, 0, 1)
+
+
+def drowned_coast_colors(dem_scaled, seafloor_m):
+    """ground_colors plus the poster's fixed lines: past shorelines and today's coast."""
+    rgb = ground_colors(dem_scaled, seafloor_m)
+    elev = seafloor_m
+    land, lost, sea = classify(elev)
 
     for ka in ISOCHRONES_KA:
         level = float(np.interp(ka, *zip(*sorted(SEA_LEVEL_CURVE))))
@@ -415,13 +435,13 @@ def drowned_coast_colors(dem_scaled, seafloor_m, deep_min_m=-1000.0):
         rgb[line] = 0.82 * rgb[line]
 
     ice_coast = ndimage.binary_dilation(sea) & lost
-    rgb[ice_coast] = ICE_COAST_RGB
+    rgb[ice_coast] = _over(rgb[ice_coast], ICE_COAST_RGB, COAST_ALPHA)
 
     # Today's shoreline: 3 cells of white on the land side, cased in dark on both sides.
     coast = ndimage.binary_dilation(lost | sea, iterations=3) & land
     casing = (ndimage.binary_dilation(coast, iterations=1) & ~coast)
-    rgb[casing] = 0.35 * rgb[casing] + 0.65 * np.array(CASING_RGB)
-    rgb[coast] = COAST_RGB
+    rgb[casing] = _over(rgb[casing], CASING_RGB, 0.35)
+    rgb[coast] = _over(rgb[coast], COAST_RGB, COAST_ALPHA)
 
     return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
 
@@ -431,11 +451,11 @@ def drowned_coast_colors(dem_scaled, seafloor_m, deep_min_m=-1000.0):
 # =============================================================================
 
 
-def build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea):
+def build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea, color_func):
     """Terrain whose seafloor is kept as a "seafloor" layer in metres.
 
     flat_ice_age_sea=True clamps the mesh surface at the ice-age sea level (the poster);
-    False keeps the true seafloor, for the web viewer, whose water plane moves.
+    False keeps the true seafloor, for the web viewers.
     """
     surface = np.maximum(dem, LGM_SEA_LEVEL) if flat_ice_age_sea else dem
     terrain = Terrain(surface, transform, dem_crs=crs)
@@ -447,7 +467,7 @@ def build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea):
     terrain.apply_transforms()
     terrain.add_data_layer("seafloor", dem, transform, crs=crs, target_layer="dem")
     check_alignment(terrain)
-    terrain.set_color_mapping(drowned_coast_colors, source_layers=["dem", "seafloor"])
+    terrain.set_color_mapping(color_func, source_layers=["dem", "seafloor"])
     return terrain
 
 
@@ -580,28 +600,34 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     plt.close(fig)
 
 
-def _scale_px_per_m(labels):
-    """Image pixels per metre, from label pairs' pixel and geodesic distances."""
-    from pyproj import Geod
-    geod = Geod(ellps="WGS84")
-    where = {text: (lat, lon) for text, lat, lon, _ in PLACES}
-    for lab in labels:
-        lab["lat"], lab["lon"] = where[lab["text"]]
-    ratios = []
-    for i, a in enumerate(labels):
-        for b in labels[i + 1:]:
-            _, _, d = geod.inv(a["lon"], a["lat"], b["lon"], b["lat"])
-            px = math.hypot(a["px"] - b["px"], a["py"] - b["py"])
-            if d > 20_000:
-                ratios.append(px / d)
-    return float(np.median(ratios)), float(np.std(ratios) / np.median(ratios))
+def _image_affine(anchors, max_residual_px=2.0):
+    """Least-squares affine from UTM metres to render pixels, from projected anchors.
+
+    The camera looks straight down orthographically, so the mapping is exactly affine;
+    a residual above max_residual_px means it is not, and positions would be wrong.
+    Returns a function (lat, lon) -> (x_px, y_px) and the pixels per metre.
+    """
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    utm = np.array([to_utm.transform(a["lon"], a["lat"]) for a in anchors])
+    A = np.column_stack([utm, np.ones(len(utm))])
+    B = np.array([[a["x"], a["y"]] for a in anchors])
+    M, *_ = np.linalg.lstsq(A, B, rcond=None)
+    resid = float(np.abs(A @ M - B).max())
+    if resid > max_residual_px:
+        raise RuntimeError(f"Label anchors are not an affine image of the map (max residual "
+                           f"{resid:.1f} px); is the camera still straight down?")
+
+    def to_px(lat, lon):
+        x, y = to_utm.transform(lon, lat)
+        return tuple(np.array([x, y, 1.0]) @ M)
+
+    return to_px, float(np.sqrt(abs(np.linalg.det(M[:2, :2]))))
 
 
 def compose_poster(output_dir):
     from PIL import ImageDraw
 
     render = Image.open(output_dir / "drowned_coast_render.png").convert("RGB")
-    labels = json.loads((output_dir / "labels.json").read_text())
     meta = json.loads((output_dir / "meta.json").read_text())
     rw, rh = render.size
     bg = render.getpixel((4, 4))
@@ -622,32 +648,55 @@ def compose_poster(output_dir):
               "the white line has drowned since.",
               font=_font("Inter-Regular.otf", 34), fill=INK_MUTED)
 
-    # Place labels (dot + text with a soft halo)
-    for lab in labels:
-        lab["px"], lab["py"] = margin + lab["x"] * rw, top + lab["y"] * rh
-        fname, size, fill, upper, _ = LABEL_STYLE[lab["kind"]]
+    # Place labels: features from their own coordinates, through the render's affine
+    anchors = json.loads((output_dir / "labels.json").read_text())
+    for a in anchors:
+        a["x"], a["y"] = a["x"] * rw, a["y"] * rh
+    to_px, px_per_m = _image_affine(anchors)
+
+    def poster_px(lat, lon):
+        x, y = to_px(lat, lon)
+        return margin + x, top + y
+
+    halo = (12, 14, 20)
+    placed, leaders = {}, []
+    for text, lat, lon, kind, label_at in PLACES:
+        fx, fy = poster_px(lat, lon)
+        x, y = (fx, fy) if label_at is None else poster_px(*label_at)
+        if label_at is not None:
+            leaders.append((x, y, fx, fy))
+        placed[text] = (x, y)
+
+    veil = Image.new("RGBA", poster.size, (0, 0, 0, 0))
+    vd = ImageDraw.Draw(veil)
+    for seg in leaders:
+        vd.line(seg, fill=(*halo, 70), width=6)
+    for seg in leaders:
+        vd.line(seg, fill=(236, 232, 222, 140), width=3)
+    poster.paste(veil, (0, 0), veil)
+    for _, _, fx, fy in leaders:
+        draw.ellipse([fx - 6, fy - 6, fx + 6, fy + 6], fill=(236, 232, 222), outline=halo, width=2)
+
+    for text, lat, lon, kind, label_at in PLACES:
+        fname, size, fill, upper, _ = LABEL_STYLE[kind]
         font = _font(fname, size)
-        text = lab["text"].upper() if upper else lab["text"]
-        x, y = lab["px"], lab["py"]
-        if lab["kind"] == "city":
+        x, y = placed[text]
+        if kind == "city":
             draw.ellipse([x - 7, y - 7, x + 7, y + 7], fill=(250, 248, 242), outline=(20, 20, 24), width=3)
             anchor, x = "lm", x + 16
         else:
             anchor = "mm"
-        draw.text((x, y), text, font=font, fill=fill, anchor=anchor,
-                  stroke_width=5, stroke_fill=(12, 14, 20))
+        draw.text((x, y), text.upper() if upper else text, font=font, fill=fill, anchor=anchor,
+                  stroke_width=5, stroke_fill=halo)
 
     # Callout on the most surprising thing in the frame
-    cb = next(l for l in labels if l["text"] == "Coronado Bank")
+    cbx, cby = placed["Coronado Bank"]
     note = "an island at the\nglacial maximum"
-    draw.multiline_text((cb["px"], cb["py"] + 30), note, font=_font("Inter-Italic.otf", 27),
+    draw.multiline_text((cbx, cby + 30), note, font=_font("Inter-Italic.otf", 27),
                         fill=(200, 210, 228), anchor="ma", align="center",
-                        stroke_width=4, stroke_fill=(12, 14, 20))
+                        stroke_width=4, stroke_fill=halo)
 
     # Scale bar and north arrow, bottom-left of the map
-    px_per_m, spread = _scale_px_per_m(labels)
-    if spread > 0.02:
-        raise RuntimeError(f"Label positions disagree on map scale ({spread:.1%}); check geo_to_image")
     bar_m = 10_000
     x0, y0 = margin + 70, top + rh - 110
     x1 = x0 + bar_m * px_per_m
@@ -733,7 +782,8 @@ def export_web(dem, transform, crs, out_dir, target_vertices):
     The viewer applies vertical exaggeration itself, by scaling the model's y axis.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    terrain = build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea=False)
+    terrain = build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea=False,
+                            color_func=drowned_coast_colors)
     cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)
     rows, cols = terrain.data_layers["dem"]["transformed_data"].shape
     scale_factor = max(rows, cols) / 2.0  # model spans about 2 units on its long side
@@ -782,18 +832,27 @@ def export_web(dem, transform, crs, out_dir, target_vertices):
 def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
     """Write height and color images plus viewer metadata for the GPU-meshed viewer.
 
-    The true seafloor is kept (no clamping); the viewer's sea surface moves through time.
+    The true seafloor is kept (no clamping) and no shoreline is baked into the colors; the
+    viewer draws the shoreline for the chosen time.
     """
-    terrain = build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea=False)
+    terrain = build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea=False,
+                            color_func=ground_colors)
     hm = terrain.export_heightmap(out_dir, height_layer="dem", metres_per_unit=1.0 / ELEV_SCALE)
     north_up = Affine(*hm["transform"])
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     places = []
-    for text, lat, lon, kind in PLACES:
+    def uv(text, lat, lon):
         col, row = ~north_up * to_utm.transform(lon, lat)
         if not (0 <= col < hm["width"] and 0 <= row < hm["height"]):
             raise ValueError(f"{text} ({lat}, {lon}) is outside the heightmap")
-        places.append({"text": text, "kind": kind, "u": col / hm["width"], "v": row / hm["height"]})
+        return col / hm["width"], row / hm["height"]
+
+    for text, lat, lon, kind, label_at in PLACES:
+        u, v = uv(text, lat, lon)
+        place = {"text": text, "kind": kind, "u": u, "v": v}
+        if label_at is not None:
+            place["label_u"], place["label_v"] = uv(text, *label_at)
+        places.append(place)
     meta = {
         "heightmap": hm,
         "metres_per_pixel": abs(north_up.a),
@@ -856,7 +915,8 @@ def main():
         return 0
 
     print("[2/5] Terrain pipeline")
-    terrain = build_terrain(dem, tf, dem_crs, args.target_vertices, flat_ice_age_sea=True)
+    terrain = build_terrain(dem, tf, dem_crs, args.target_vertices, flat_ice_age_sea=True,
+                            color_func=drowned_coast_colors)
     print(f"  Transformed grid {terrain.data_layers['dem']['transformed_data'].shape}")
     write_preview(terrain, args.output_dir / "preview_2d.png")
     cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)
@@ -891,11 +951,12 @@ def main():
 
     # After the render: world_to_camera_view reads the scene's output resolution, which
     # render_scene_to_file sets. Before it, Blender's default 1920x1080 frame skews y.
-    labels = []
-    for text, lat, lon, kind in PLACES:
+    # Projected anchors (fractions of the frame) that fix the map-to-image affine
+    anchors = []
+    for text, lat, lon, kind, _ in PLACES:
         x, y = geo_to_image(terrain, mesh, camera, lat, lon)
-        labels.append({"text": text, "x": x, "y": y, "kind": kind})
-    (args.output_dir / "labels.json").write_text(json.dumps(labels, indent=1))
+        anchors.append({"text": text, "lat": lat, "lon": lon, "x": x, "y": y})
+    (args.output_dir / "labels.json").write_text(json.dumps(anchors, indent=1))
     compose_poster(args.output_dir)
     return 0
 

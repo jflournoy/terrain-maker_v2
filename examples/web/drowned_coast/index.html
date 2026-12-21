@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>San Diego's drowned coast in 3D</title>
-<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a sea surface that rises as a time slider moves from 21,000 years ago to today. Drag to orbit and zoom in close: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks; a small sea-level curve tracks the moment shown.">
+<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a shoreline that moves inland as a time slider runs from 21,000 years ago to today. Drag to orbit and zoom in close: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks, and the colors stay fixed; a small sea-level curve tracks the moment shown.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@300;500&display=swap" rel="stylesheet">
@@ -31,12 +31,15 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #key{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;color:var(--mute);font-size:13px;align-items:center}
 #key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 #key i.ramp{width:56px;background:linear-gradient(90deg,#8c451f,#e69e45 36%,#d1b87a 46%,#ddcfa6 72%,#f2ede0)}
+#key i.shore{width:22px;height:5px;background:#fff;border:1px solid #0c0e14;vertical-align:3px}
 #ve{display:flex;align-items:center;gap:10px;margin-top:4px;color:var(--mute);font-size:13px}
 #ve input{max-width:160px}
 .lab{position:fixed;left:0;top:0;pointer-events:none;white-space:nowrap;font:500 13px Inter,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 6px #000;z-index:1}
 .lab.city::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#fff;border:2px solid #111;margin-right:5px;vertical-align:0}
 .lab.sea{color:#bcd6f0;font-style:italic}
 .lab.water{font-style:italic}
+#leaders line{stroke-opacity:.5}
+#leaders{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 #load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;z-index:3;background:var(--bg)}
 #bar{width:220px;height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}
 #bar b{display:block;height:100%;width:0;background:var(--amber)}
@@ -46,9 +49,10 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 </head>
 <body>
 <div id="view"></div>
+<svg id="leaders" aria-hidden="true"></svg>
 <header>
   <h1>San Diego's drowned coast</h1>
-  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the Pacific take the coastal plain back. Zoom in close: the seafloor is multibeam survey data, and detail sharpens as you approach.</p>
+  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the shoreline climb across the coastal plain. Zoom in close: the seafloor is multibeam survey data, and detail sharpens as you approach.</p>
 </header>
 <div id="load"><div>Loading elevation and color… <span id="pct"></span><div id="bar"><b></b></div></div></div>
 <div id="panel">
@@ -58,7 +62,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
     <input id="t" type="range" min="0" max="21" step="0.05" value="21" aria-label="Years ago, in thousands">
   </div>
   <svg id="curve" aria-label="Global sea level since 21,000 years ago"></svg>
-  <div id="key"><span><i class="ramp"></i>land by elevation, from the ice-age shore up</span><span><i style="background:var(--sea)"></i>sea at the chosen time</span><span><i style="background:#fff"></i>today's coastline</span></div>
+  <div id="key"><span><i class="ramp"></i>land by elevation, from the ice-age shore up</span><span><i style="background:#2b5f96"></i>never land</span><span><i class="shore"></i>shoreline at the chosen time</span></div>
   <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="5"> <span id="vev">5×</span></label>
 </div>
 <div id="hint">Drag to orbit · scroll or pinch to zoom · right-drag to pan</div>
@@ -73,6 +77,7 @@ const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_col
 const PATCH_N = 32;          // quads per patch side
 const SPLIT_K = 2.4;         // split a patch when closer than K x its size
 const MAX_PATCHES = 4096;
+const LEADER_MAX_PX = 110;   // keep an offset label near its feature when zoomed in
 
 const renderer = new THREE.WebGLRenderer({antialias: true});
 if (!renderer.capabilities.isWebGL2) throw new Error("This viewer needs WebGL 2");
@@ -100,7 +105,7 @@ sun.position.copy(sunDir);
 scene.add(sun);
 
 let meta, heights, W, H, S, extX, extZ, ve = 5, years = 21, labels = [], playing = false, last = 0;
-let terrain, water, tileAttr;
+let terrain, tileAttr;
 
 const fmtAgo = ka => ka < 0.05 ? "Today" : Math.round(ka * 1000).toLocaleString("en-US") + " years ago";
 const fmtM = m => (m < 0 ? "−" : "") + Math.abs(m).toFixed(m > -10 ? 1 : 0) + " m";
@@ -174,7 +179,7 @@ function terrainMaterial(hTex, cTex) {
     uniforms: {
       uH: {value: hTex}, uC: {value: cTex}, uSize: {value: new THREE.Vector2(W, H)},
       uExt: {value: new THREE.Vector2(extX, extZ)}, uYS: {value: S * ve}, uVE: {value: ve},
-      uMpp: {value: meta.metres_per_pixel}, uBase: {value: 0}, uSun: {value: sunDir},
+      uMpp: {value: meta.metres_per_pixel}, uBase: {value: 0}, uLevel: {value: 0}, uDpr: {value: renderer.getPixelRatio()}, uSun: {value: sunDir},
     },
     vertexShader: `
       in vec4 aTile;
@@ -195,11 +200,20 @@ function terrainMaterial(hTex, cTex) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: `
-      uniform sampler2D uC; uniform float uVE; uniform float uMpp; uniform vec3 uSun;
+      uniform sampler2D uC; uniform float uVE; uniform float uMpp; uniform vec3 uSun; uniform float uLevel; uniform float uDpr;
       in vec2 vUv; in float vSide;
       layout(location = 0) out highp vec4 outColor;
       vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
       ${SAMPLE}
+      // 0 when a circle of r screen pixels is all wet or all dry, 1 when it is half each
+      float crossing(vec2 ux, vec2 uy, float r) {
+        float wet = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float a = 0.3927 + 0.7854 * float(i);
+          wet += step(hAt(vUv + r * (cos(a) * ux + sin(a) * uy)), uLevel);
+        }
+        return smoothstep(0.0, 0.75, 1.0 - abs(wet / 4.0 - 1.0));
+      }
       void main() {
         if (vSide > 0.5) { outColor = vec4(toSRGB(vec3(0.045, 0.05, 0.06)), 1.0); return; }
         vec2 d = 1.0 / uSize;
@@ -210,7 +224,17 @@ function terrainMaterial(hTex, cTex) {
         float sun = max(dot(n, uSun), 0.0);
         float sky = 0.5 + 0.5 * n.y;
         vec3 light = vec3(0.30, 0.33, 0.38) * sky + vec3(1.0, 0.95, 0.86) * sun * 0.95;
-        outColor = vec4(toSRGB(base * light), 1.0);
+        vec3 col = toSRGB(base * light);
+        // Shoreline: drawn only where the ground crosses the current sea level inside the
+        // line's width on screen. Dividing by the height gradient instead is cheaper but
+        // draws false lines when one pixel spans several elevation cells.
+        vec2 ux = dFdx(vUv) * uDpr, uy = dFdy(vUv) * uDpr;
+        if (abs(hAt(vUv) - uLevel) < 200.0) {
+          float core = crossing(ux, uy, 1.4), casing = crossing(ux, uy, 2.6);
+          col = mix(col, vec3(0.05, 0.055, 0.08), 0.35 * casing);
+          col = mix(col, vec3(1.0), 0.65 * core);
+        }
+        outColor = vec4(col, 1.0);
       }`,
   });
 }
@@ -265,23 +289,44 @@ function update() {
   const u = terrain.material.uniforms;
   u.uYS.value = S * ve; u.uVE.value = ve;
   u.uBase.value = (meta.heightmap.min_m - 60) * S * ve;
-  water.position.y = m * S * ve;
+  u.uLevel.value = m;
   drawCurve();
 }
 
+function toScreen(x, h, z) {
+  const v = new THREE.Vector3(x, h * S * ve + 0.004, z).project(camera);
+  return {x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight,
+          seen: v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05};
+}
+
 function placeLabels() {
-  const w = innerWidth, h = innerHeight, v = new THREE.Vector3(), taken = [];
+  const taken = [];
+  let lines = "";
   for (const l of labels) {
-    v.set(l.x, l.h * S * ve + 0.004, l.z).project(camera);
-    const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
+    const f = toScreen(l.x, l.h, l.z);
+    let {x, y} = f;
+    if (l.at) {
+      const a = toScreen(l.at.x, l.at.h, l.at.z), dx = a.x - f.x, dy = a.y - f.y;
+      const k = Math.min(1, LEADER_MAX_PX / Math.max(Math.hypot(dx, dy), 1e-6));
+      x += dx * k; y += dy * k;
+    }
     const x0 = l.kind === "city" ? x - 6 : x - l.w / 2, box = [x0 - 4, y - 10, x0 + l.w + 4, y + 10];
     const clash = taken.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
-    const show = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && !clash;
+    const show = f.seen && !clash;
     l.el.style.display = show ? "" : "none";
     if (!show) continue;
     taken.push(box);
     l.el.style.transform = `translate(${x}px,${y}px) ` + (l.kind === "city" ? "translate(-6px,-50%)" : "translate(-50%,-50%)");
+    if (!l.at) continue;
+    // Start the line where it leaves the label's box, not under the text
+    const dx = f.x - x, dy = f.y - y;
+    const k = Math.min((l.w / 2 + 4) / Math.max(Math.abs(dx), 1e-6), 10 / Math.max(Math.abs(dy), 1e-6));
+    if (k >= 1) continue;
+    const seg = `x1="${x + dx * k}" y1="${y + dy * k}" x2="${f.x}" y2="${f.y}"`;
+    lines += `<line ${seg} stroke="#0c0e14" stroke-width="3.5"/><line ${seg} stroke="#ece8de" stroke-width="1.25"/>` +
+      `<circle cx="${f.x}" cy="${f.y}" r="3" fill="#ece8de" stroke="#0c0e14" stroke-width="1.25"/>`;
   }
+  $("leaders").innerHTML = lines;
 }
 
 function resize() {
@@ -372,18 +417,13 @@ async function decodeImage(blob) {
     terrain.frustumCulled = false;
     scene.add(terrain);
 
-    water = new THREE.Mesh(new THREE.PlaneGeometry(extX * 0.999, extZ * 0.999),
-      new THREE.MeshStandardMaterial({color: 0x1f5689, transparent: true, opacity: 0.84, roughness: 0.3, metalness: 0.05, depthWrite: false}));
-    water.rotation.x = -Math.PI / 2;
-    water.renderOrder = 1;
-    scene.add(water);
-
     labels = meta.places.map(p => {
       const el = document.createElement("div");
       el.className = "lab " + p.kind;
       el.textContent = p.text;
       document.body.appendChild(el);
-      return {...p, el, w: el.offsetWidth, x: (p.u - 0.5) * extX, z: (p.v - 0.5) * extZ, h: Math.max(0, heightAt(p.u, p.v))};
+      const ground = (u, v) => ({x: (u - 0.5) * extX, z: (v - 0.5) * extZ, h: heightAt(u, v)});
+      return {...p, el, w: el.offsetWidth, ...ground(p.u, p.v), at: "label_u" in p ? ground(p.label_u, p.label_v) : null};
     }).sort((a, b) => (a.kind === "city" ? 0 : 1) - (b.kind === "city" ? 0 : 1));
 
     $("load").remove();

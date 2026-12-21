@@ -1,8 +1,8 @@
 # Drowned coast WebGL viewer
 
-A three.js page that shows the San Diego topo-bathymetry in 3D with a sea surface that
-rises along the global sea-level curve as a time slider moves from 21,000 years ago to
-today.
+A three.js page that shows the San Diego topo-bathymetry in 3D with a shoreline
+that moves along the global sea-level curve as a time slider runs from 21,000 years ago to
+today. The ground colors never change.
 
 The terrain is not a fixed mesh. The page loads the elevation as an image and builds the
 mesh on the GPU every frame: a quadtree of 32×32 patches, finer near the camera, whose
