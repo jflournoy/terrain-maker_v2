@@ -278,6 +278,31 @@ class TerrainMeshMixin:
         mesh = self.build_mesh(*args, **kwargs)
         return mesh_to_glb(mesh, path, name=name, roughness=roughness)
 
+    def export_heightmap(self, out_dir, *, height_layer, metres_per_unit, name="heightmap"):
+        """
+        Write the terrain as height and color images for a WebGL viewer that builds
+        its mesh on the GPU (see terrain_maker.terrain.web_export.write_heightmap).
+
+        Works at the layer's transformed resolution, with colors from the color mapping
+        (computed here). The height layer's values times metres_per_unit must be metres:
+        pass 1 / scale_factor after scale_elevation(scale_factor), or 1.0 for a layer
+        in metres. No default, so a scaled layer is never written as if it were metres.
+
+        Returns:
+            dict: The heightmap metadata, also written as {name}.json.
+        """
+        from terrain_maker.terrain.web_export import write_heightmap
+
+        if height_layer not in self.data_layers:
+            raise KeyError(f"Height layer '{height_layer}' not found")
+        layer = self.data_layers[height_layer]
+        if not layer.get("transformed"):
+            raise ValueError(f"Layer '{height_layer}' is not transformed; call apply_transforms()")
+        colors = self.compute_colors()
+        heights = np.asarray(layer["transformed_data"], dtype=np.float64) * float(metres_per_unit)
+        return write_heightmap(heights, colors, layer["transformed_transform"],
+                               str(layer.get("transformed_crs") or layer["crs"]), out_dir, name=name)
+
     def create_mesh(self, *args, name="TerrainMesh", **kwargs):
         """
         Build the terrain mesh and create it as a Blender object.
