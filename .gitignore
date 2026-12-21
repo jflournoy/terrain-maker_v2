@@ -90,6 +90,7 @@ data/snodas/**
 data/snodas_data
 data/san_diego_dem/
 data/san_diego_topobathy/
+data/san_diego_roads/
 data/test_srtm/
 data/hydrolakes/
 !data/samples/
@@ -159,4 +160,5 @@ verify-output/
 examples/web/drowned_coast/terrain.glb
 examples/web/drowned_coast/meta.json
 data/san_diego_topobathy
+data/san_diego_roads
 examples/web/drowned_coast/heightmap*

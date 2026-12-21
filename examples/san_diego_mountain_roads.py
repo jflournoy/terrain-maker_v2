@@ -9,7 +9,7 @@ where a canyon, hillside or pass dictated the line. See terrain_maker.terrain.ro
 Data (downloaded and cached):
 - Elevation: AWS Terrain Tiles, zoom 12.
 - Roads: Overture Maps transportation theme, derived from OpenStreetMap (ODbL).
-  Needs pyarrow (``uv pip install pyarrow``).
+  Needs pyarrow (``uv pip install "pyarrow<20"`` while the project is on NumPy 1).
 
 Requires bpy. Usage:
     python examples/san_diego_mountain_roads.py
@@ -110,8 +110,7 @@ def fetch_routes():
     import pyarrow.parquet as pq
     from pyarrow import fs
 
-    net = {k: os.environ[v] for k, v in (("proxy_options", "HTTPS_PROXY"),
-                                         ("tls_ca_file_path", "SSL_CERT_FILE")) if v in os.environ}
+    net = {"proxy_options": os.environ["HTTPS_PROXY"]} if "HTTPS_PROXY" in os.environ else {}
     s3 = fs.S3FileSystem(anonymous=True, region="us-west-2", **net)
     south, west, north, east = BBOX
     limits = {"xmin": (0, east), "xmax": (1, west), "ymin": (0, north), "ymax": (1, south)}
@@ -166,6 +165,9 @@ def style_roads(dem, tf):
         if not parts:
             continue
         for line in route_centerlines(parts, merge_m=70, min_length_m=3000):
+            edge = shapely.LineString(line).distance(frame.exterior) < 200
+            if edge and len(line) * 20 < 10_000:
+                continue  # a stub that only clips the frame
             keys.append(key)
             lines.append(resample_line(line, 50))
     roads = stylize_network(lines, dem, tf)
@@ -186,12 +188,17 @@ def draw_roads(image, roads, to_xy, px_per_m, which="styled"):
 
     def layer(weights, pick):
         m = Image.new("L", (w * ss, h * ss))
-        d = ImageDraw.Draw(m)
         for road in roads:
             if not pick(road):
                 continue
-            pts = [tuple(p) for p in np.asarray(to_xy(road[which])) * ss]
-            d.line(pts, fill=255, width=max(1, round(weights(road))), joint="curve")
+            stroke = shapely.LineString(np.asarray(to_xy(road[which])) * ss).buffer(weights(road) / 2)
+            for part in getattr(stroke, "geoms", [stroke]):
+                holes = Image.new("L", m.size)
+                h_draw = ImageDraw.Draw(holes)
+                h_draw.polygon(list(part.exterior.coords), fill=255)
+                for ring in part.interiors:
+                    h_draw.polygon(list(ring.coords), fill=0)
+                m.paste(255, (0, 0), holes)
         return np.asarray(m.resize((w, h), Image.LANCZOS)).astype(np.float32)[..., None] / 255
 
     interstate = lambda r: r["key"][0] == "US:I"
@@ -252,7 +259,7 @@ def render(dem, tf, args):
     mesh = terrain.create_mesh(scale_factor=MESH_SCALE_FACTOR, height_scale=args.height_scale,
                                center_model=True, boundary_extension=False)
     apply_colormap_material(mesh.data.materials[0], terrain_material="eggshell")
-    camera = frame_camera_to_objects([mesh], width=args.width, height=args.height, padding=0.0)
+    camera = frame_camera_to_objects([mesh], width=args.width, height=args.height, padding=1.0)
     create_background_plane(camera, [mesh], color="#0B0F17", flat_color=True)
     setup_hdri_lighting(sun_elevation=args.sun_elevation, sun_rotation=args.sun_azimuth,
                         sun_intensity=1.0, sky_strength=1.0, air_density=0.3)
