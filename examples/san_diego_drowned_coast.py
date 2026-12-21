@@ -98,6 +98,13 @@ UTM_CRS = "EPSG:32611"
 TILE_ZOOM = 12  # land: ~31 m pixels at this latitude
 BATHY_ZOOM = 10  # deepest zoom whose tiles still carry seafloor depths (~120 m)
 TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+# USGS CoNED Southern California topo-bathymetric model (1 m, NAD83 / UTM 11N), from
+# NOAA's open-data bucket. Multibeam and lidar seafloor, far sharper offshore than the
+# ~120 m terrarium bathymetry. It stops near 117.05 W on land and at the Mexican border.
+CONED_VRT = ("https://noaa-nos-coastal-lidar-pds.s3.amazonaws.com/dem/"
+             "CA_Southern_CoNED_DEM_2016_8658/CA_Southern_CoNED_DEM_2016_m8658_EPSG-26911.vrt")
+HIRES_RES_M = 16.0  # merged grid spacing; CoNED is read from its 16 m overview
+FEATHER_M = 3000.0  # width of the blend from CoNED into terrarium at CoNED's edges
 DATA_DIR = project_root / "data" / "san_diego_topobathy"
 TILE_CACHE = project_root / "data" / "cache" / "terrarium"
 ELEV_SCALE = 0.0001  # scale_elevation factor used by the transform pipeline
@@ -221,17 +228,75 @@ def build_topobathy_geotiff(bbox, land_zoom, bathy_zoom, out_path):
     return out_path
 
 
-def crop_to_bbox(dem, transform, bbox):
-    """Crop an EPSG:3857 grid to a WGS84 bbox."""
+def _bbox_grid_utm(bbox, res_m):
+    """Transform and shape of a north-up UTM grid covering a WGS84 bbox."""
     south, west, north, east = bbox
-    to_merc = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
-    (mx0, mx1), (my0, my1) = to_merc.transform([west, east], [south, north])
-    inv = ~transform
-    c0, r0 = inv * (mx0, my1)
-    c1, r1 = inv * (mx1, my0)
-    r0, r1, c0, c1 = int(r0), int(math.ceil(r1)), int(c0), int(math.ceil(c1))
-    ox, oy = transform * (c0, r0)
-    return dem[r0:r1, c0:c1].copy(), Affine(transform.a, 0, ox, 0, transform.e, oy)
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    xs, ys = to_utm.transform([west, east, west, east], [south, south, north, north])
+    left, right, bottom, top = min(xs), max(xs), min(ys), max(ys)
+    shape = (int(math.ceil((top - bottom) / res_m)), int(math.ceil((right - left) / res_m)))
+    return Affine(res_m, 0, left, 0, -res_m, top), shape
+
+
+def build_hires_topobathy(bbox, base_path, out_path, res_m=HIRES_RES_M, feather_m=FEATHER_M):
+    """Merge CoNED (where it has data) over the terrarium mosaic on a UTM grid, cached.
+
+    Inside CoNED's footprint its values are used; across feather_m from its edge they
+    blend linearly into the terrarium mosaic, so there is no step at the seam.
+    """
+    from rasterio.warp import Resampling, reproject
+    from rasterio.windows import from_bounds
+    from terrain_maker.terrain._memory import EDT_DISTANCES_AND_INDICES, check_memory
+
+    if out_path.exists():
+        return out_path
+    tf, shape = _bbox_grid_utm(bbox, res_m)
+    left, top = tf.c, tf.f
+    right, bottom = left + shape[1] * res_m, top - shape[0] * res_m
+
+    base = np.full(shape, np.nan, dtype=np.float32)
+    with rasterio.open(base_path) as src:
+        reproject(rasterio.band(src, 1), base, dst_transform=tf, dst_crs=UTM_CRS,
+                  resampling=Resampling.bilinear, dst_nodata=np.nan)
+    if np.isnan(base).any():
+        raise RuntimeError(f"{base_path} does not cover the bbox {bbox}")
+
+    print(f"  Reading CoNED at {res_m:.0f} m (remote overviews)...")
+    with rasterio.open("/vsicurl/" + CONED_VRT) as ds:
+        win = from_bounds(left - 2 * res_m, bottom - 2 * res_m, right + 2 * res_m, top + 2 * res_m,
+                          ds.transform).round_offsets().round_lengths()
+        out_shape = (int(round(win.height / res_m)), int(round(win.width / res_m)))
+        src = ds.read(1, window=win, out_shape=out_shape, boundless=True,
+                      fill_value=ds.nodata, masked=True).filled(np.nan).astype(np.float32)
+        src_tf = rasterio.windows.transform(win, ds.transform) * Affine.scale(
+            win.width / out_shape[1], win.height / out_shape[0])
+        src_crs = ds.crs
+    coned = np.full(shape, np.nan, dtype=np.float32)
+    reproject(src, coned, src_transform=src_tf, src_crs=src_crs, src_nodata=np.nan,
+              dst_transform=tf, dst_crs=UTM_CRS, resampling=Resampling.bilinear, dst_nodata=np.nan)
+    valid = np.isfinite(coned)
+    if not valid.any():
+        raise RuntimeError("CoNED returned no data inside the bbox")
+
+    # Feather weight from the distance to CoNED's edge, at 1/4 resolution then upsampled
+    coarse = valid[::4, ::4]
+    check_memory(coarse.size, EDT_DISTANCES_AND_INDICES, "CoNED feather distance")
+    dist = ndimage.distance_transform_edt(coarse) * 4 * res_m
+    weight = ndimage.zoom(np.clip(dist / feather_m, 0, 1), 4, order=1, grid_mode=True,
+                          mode="nearest")[:shape[0], :shape[1]]
+    if weight.shape != shape:
+        weight = np.pad(weight, [(0, shape[0] - weight.shape[0]), (0, shape[1] - weight.shape[1])],
+                        mode="edge")
+    weight = np.where(valid, weight, 0.0).astype(np.float32)
+    merged = np.where(valid, weight * np.nan_to_num(coned) + (1 - weight) * base, base)
+    print(f"  CoNED covers {valid.mean():.0%} of the grid; merged {shape} at {res_m:.0f} m")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(out_path, "w", driver="GTiff", height=shape[0], width=shape[1], count=1,
+                       dtype="float32", crs=UTM_CRS, transform=tf, compress="deflate",
+                       predictor=3, tiled=True) as dst:
+        dst.write(merged.astype(np.float32), 1)
+    return out_path
 
 
 # =============================================================================
@@ -253,32 +318,37 @@ def flood_age_ka(elev_m):
 # COLOR
 # =============================================================================
 
-# The ice-age world as land vs sea: all land of the time, today's and the drowned
-# shelf alike, sits on one continuous earth ramp with luminance rising monotonically,
-# from deep copper at the ice-age shore to pale stone on the peaks. The drowned shelf
-# takes the dark end in flat steps by flood age; today's land continues the ramp by
-# elevation. Today's coastline is the white line between them; the sea is blue.
+# The ice-age world as land vs sea. Everything that was land at the glacial maximum,
+# today's land and the drowned shelf alike, is colored by elevation on one continuous
+# earth ramp, from deep copper at the ice-age shore (-134 m) to pale stone on the
+# peaks, with luminance rising monotonically. The sea is blue. Today's coastline is a
+# white line, and thin darker lines mark the coast at a few ages.
 EARTH_CMAP = LinearSegmentedColormap.from_list("sd_earth", [
-    (0.00, (0.55, 0.27, 0.12)),  # copper: shelf that drowned first
-    (0.36, (0.90, 0.62, 0.27)),  # amber: shelf that drowned last
-    (0.42, (0.80, 0.70, 0.46)),  # coastal mesa gold
-    (0.70, (0.86, 0.80, 0.64)),  # foothill sand
+    (0.00, (0.55, 0.27, 0.12)),  # copper: the ice-age shore
+    (0.36, (0.90, 0.62, 0.27)),  # amber: today's sea level
+    (0.46, (0.82, 0.72, 0.48)),  # coastal mesa gold
+    (0.72, (0.87, 0.81, 0.65)),  # foothill sand
     (1.00, (0.95, 0.93, 0.88)),  # granite peaks
 ])
-LOST_SPAN = (0.0, 0.36)  # EARTH_CMAP range for the drowned shelf, oldest to newest
-LAND_SPAN = (0.42, 1.0)  # EARTH_CMAP range for today's land, sea level to peaks
+SEA_LEVEL_T = 0.36  # EARTH_CMAP position of 0 m: the drowned shelf gets 0-0.36
+LAND_MAX_M = 1600.0
 
 
-def lost_rgb(band_t):
-    """Color of drowned shelf at a flood-age step (0 = drowned first, 1 = last)."""
-    lo, hi = LOST_SPAN
-    return np.asarray(EARTH_CMAP(lo + (hi - lo) * np.asarray(band_t)))[..., :3]
+def earth_t(elev_m):
+    """EARTH_CMAP position for an elevation: piecewise, continuous at 0 m.
+
+    The shelf (134 m of relief) gets as much of the ramp as land above sea level
+    stretched by a power curve, so both read; the ramp has no gap or step at 0 m.
+    """
+    e = np.asarray(elev_m, dtype=np.float64)
+    below = SEA_LEVEL_T * np.clip((e - LGM_SEA_LEVEL) / -LGM_SEA_LEVEL, 0, 1)
+    above = SEA_LEVEL_T + (1 - SEA_LEVEL_T) * np.clip(e / LAND_MAX_M, 0, 1) ** 0.6
+    return np.where(e < 0, below, above)
 
 
-def land_rgb(t):
-    """Color of today's land at relative elevation t in 0-1."""
-    lo, hi = LAND_SPAN
-    return np.asarray(EARTH_CMAP(lo + (hi - lo) * np.asarray(t)))[..., :3]
+def earth_rgb(elev_m):
+    """Color of ice-age land at an elevation in metres."""
+    return np.asarray(EARTH_CMAP(earth_t(elev_m)))[..., :3]
 
 
 # Ice-age sea: depth tint below the -134 m surface, shallow = lighter.
@@ -286,7 +356,7 @@ SEA_CMAP = LinearSegmentedColormap.from_list("sd_sea", [
     (0.0, (0.05, 0.12, 0.24)),
     (1.0, (0.16, 0.34, 0.52)),
 ])
-AGE_BANDS_KA = (21.0, 16.0, 14.0, 12.0, 10.0, 8.0, 0.0)
+ISOCHRONES_KA = (16.0, 14.0, 12.0, 10.0, 8.0)
 COAST_RGB = (1.0, 1.0, 1.0)
 CASING_RGB = (0.08, 0.07, 0.06)
 ICE_COAST_RGB = (0.99, 0.93, 0.78)
@@ -310,13 +380,6 @@ def _contour_mask(field, level, region):
     return edge & region
 
 
-def age_band_t(age_ka):
-    """Position on the lost-land steps (0-1) for a flood age: one flat step per AGE_BANDS_KA band."""
-    bands = np.array(AGE_BANDS_KA)
-    idx = np.clip(np.searchsorted(-bands, -age_ka, side="right") - 1, 0, len(bands) - 2)
-    return idx / (len(bands) - 2)
-
-
 def classify(seafloor_m):
     """Masks for today's land, lost (drowned) land and the ice-age sea."""
     ocean = _ocean_connected(seafloor_m)
@@ -326,7 +389,7 @@ def classify(seafloor_m):
     return land, lost, sea
 
 
-def drowned_coast_colors(dem_scaled, seafloor_m, land_max_m=1600.0, deep_min_m=-1000.0):
+def drowned_coast_colors(dem_scaled, seafloor_m, deep_min_m=-1000.0):
     """Color function for Terrain.set_color_mapping.
 
     dem_scaled is the mesh surface (scaled, with the sea clamped flat at the ice-age
@@ -338,19 +401,18 @@ def drowned_coast_colors(dem_scaled, seafloor_m, land_max_m=1600.0, deep_min_m=-
     land, lost, sea = classify(elev)
 
     rgb = np.zeros((*elev.shape, 3), dtype=np.float32)
-    t_land = np.clip(dem_scaled / ELEV_SCALE / land_max_m, 0, 1) ** 0.7
-    rgb[land] = land_rgb(t_land[land])
+    ever_land = land | lost
+    # Today's land takes its height from the mesh surface; the shelf from the seafloor
+    height = np.where(land, dem_scaled / ELEV_SCALE, elev)
+    rgb[ever_land] = earth_rgb(height[ever_land])
 
     t_sea = np.clip((elev - deep_min_m) / (LGM_SEA_LEVEL - deep_min_m), 0, 1) ** 1.5
     rgb[sea] = SEA_CMAP(t_sea[sea])[:, :3]
 
-    age = flood_age_ka(np.minimum(elev, -1e-3))
-    rgb[lost] = lost_rgb(age_band_t(age[lost]))
-
-    for ka in AGE_BANDS_KA[1:-1]:
+    for ka in ISOCHRONES_KA:
         level = float(np.interp(ka, *zip(*sorted(SEA_LEVEL_CURVE))))
         line = _contour_mask(elev, level, lost)
-        rgb[line] = 0.8 * rgb[line]
+        rgb[line] = 0.82 * rgb[line]
 
     ice_coast = ndimage.binary_dilation(sea) & lost
     rgb[ice_coast] = ICE_COAST_RGB
@@ -369,20 +431,21 @@ def drowned_coast_colors(dem_scaled, seafloor_m, land_max_m=1600.0, deep_min_m=-
 # =============================================================================
 
 
-def build_terrain(dem, transform, target_vertices, flat_ice_age_sea):
+def build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea):
     """Terrain whose seafloor is kept as a "seafloor" layer in metres.
 
     flat_ice_age_sea=True clamps the mesh surface at the ice-age sea level (the poster);
     False keeps the true seafloor, for the web viewer, whose water plane moves.
     """
     surface = np.maximum(dem, LGM_SEA_LEVEL) if flat_ice_age_sea else dem
-    terrain = Terrain(surface, transform, dem_crs="EPSG:3857")
+    terrain = Terrain(surface, transform, dem_crs=crs)
     terrain.configure_for_target_vertices(target_vertices, method="average")
-    terrain.add_transform(reproject_raster(src_crs="EPSG:3857", dst_crs=UTM_CRS, num_threads=4))
+    if crs != UTM_CRS:
+        terrain.add_transform(reproject_raster(src_crs=crs, dst_crs=UTM_CRS, num_threads=4))
     terrain.add_transform(flip_raster(axis="horizontal"))
     terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
     terrain.apply_transforms()
-    terrain.add_data_layer("seafloor", dem, transform, crs="EPSG:3857", target_layer="dem")
+    terrain.add_data_layer("seafloor", dem, transform, crs=crs, target_layer="dem")
     check_alignment(terrain)
     terrain.set_color_mapping(drowned_coast_colors, source_layers=["dem", "seafloor"])
     return terrain
@@ -470,7 +533,8 @@ def _font(name, size):
 
 
 def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
-    """Sea-level curve whose filled area is colored by flood age: the map's color key."""
+    """Sea-level curve filled with the map's elevation ramp: each depth drowned when the
+    curve rose past it, so the fill under the curve reads as the map's colors by age."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -484,8 +548,10 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     ax.set_facecolor(bg)
     floor = -140
     from matplotlib.patches import Polygon
-    gradient = lost_rgb(age_band_t(ages))[None, :, :]
-    img = ax.imshow(gradient, aspect="auto", extent=(21, 0, floor, 12), interpolation="nearest")
+    depths = np.linspace(floor, 12, 400)
+    gradient = earth_rgb(depths)[:, None, :]
+    img = ax.imshow(gradient, aspect="auto", extent=(21, 0, floor, 12), origin="lower",
+                    interpolation="bilinear")
     area = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[curve, floor, floor]]),
                    closed=True, transform=ax.transData, facecolor="none", edgecolor="none")
     ax.add_patch(area)
@@ -507,7 +573,7 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     ax.annotate("Meltwater Pulse 1A\n~18 m in ~400 years", xy=(14.5, -87), xytext=(12.6, -118),
                 color="#e8e4da", fontsize=9.5, ha="left",
                 arrowprops=dict(arrowstyle="-", color="#e8e4da", lw=0.6))
-    ax.set_title("Global sea level since the last ice age  ·  shading = land drowned in each interval",
+    ax.set_title("Global sea level since the last ice age  ·  fill uses the map's colors",
                  color="#e8e4da", fontsize=11.5, loc="left", pad=10)
     fig.tight_layout(pad=0.4)
     fig.savefig(path, facecolor=bg)
@@ -552,8 +618,8 @@ def compose_poster(output_dir):
     draw.text((margin, 350), "San Diego 20,000 years ago, when the sea stood 134 m lower",
               font=_font("Inter-Light.otf", 58), fill=INK)
     draw.text((margin, 440),
-              "All of this was land: the ice-age shore lay at the edge of the blue. Copper and amber mark "
-              "what the Pacific has drowned since, darker for earlier.",
+              "All of this was land: the ice-age shore lay at the edge of the blue. Everything seaward of "
+              "the white line has drowned since.",
               font=_font("Inter-Regular.otf", 34), fill=INK_MUTED)
 
     # Place labels (dot + text with a soft halo)
@@ -609,20 +675,30 @@ def compose_poster(output_dir):
         draw.rectangle([kx, y, kx + 70, y + 36], fill=tuple(int(255 * c) for c in rgb),
                        outline=(70, 76, 88), width=1)
 
-    swatch(ky, land_rgb(0.3))
-    draw.text((kx + 90, ky + 18), "land today", font=key_font, fill=INK, anchor="lm")
-    swatch(ky + 60, lost_rgb(0.5))
-    draw.text((kx + 90, ky + 78), "dry land then, seafloor now", font=key_font, fill=INK, anchor="lm")
-    swatch(ky + 120, SEA_CMAP(0.6)[:3])
-    draw.text((kx + 90, ky + 138), "ice-age sea (surface at −134 m)", font=key_font, fill=INK, anchor="lm")
-    draw.rectangle([kx - 2, ky + 190, kx + 72, ky + 206], fill=(20, 18, 16))
-    draw.line([kx, ky + 198, kx + 70, ky + 198], fill=(255, 255, 255), width=8)
-    draw.text((kx + 90, ky + 198), "today's coastline", font=key_font, fill=INK, anchor="lm")
+    bar_w = 460
+    # The bar is linear in colormap position, so 0 m sits where the map's ramp puts it
+    ramp = (np.asarray(EARTH_CMAP(np.linspace(0, 1, bar_w)))[:, :3] * 255).astype(np.uint8)
+    poster.paste(Image.fromarray(np.repeat(ramp[None], 36, axis=0)), (kx, ky))
+    small_key = _font("Inter-Regular.otf", 24)
+    for elev, anchor in ((LGM_SEA_LEVEL, "la"), (0.0, "ma"), (LAND_MAX_M, "ra")):
+        xx = kx + float(earth_t(elev)) * bar_w
+        draw.line([xx, ky + 36, xx, ky + 44], fill=INK_MUTED, width=2)
+        draw.text((xx, ky + 48), f"{elev:,.0f} m".replace("-", "−"), font=small_key,
+                  fill=INK_MUTED, anchor=anchor)
+    draw.text((kx + bar_w + 24, ky + 18), "ice-age land, by elevation", font=key_font, fill=INK, anchor="lm")
+    swatch(ky + 100, SEA_CMAP(0.6)[:3])
+    draw.text((kx + 90, ky + 118), "ice-age sea (surface at −134 m)", font=key_font, fill=INK, anchor="lm")
+    draw.rectangle([kx - 2, ky + 170, kx + 72, ky + 186], fill=(20, 18, 16))
+    draw.line([kx, ky + 178, kx + 70, ky + 178], fill=(255, 255, 255), width=8)
+    draw.text((kx + 90, ky + 178), "today's coastline", font=key_font, fill=INK, anchor="lm")
+    draw.line([kx, ky + 238, kx + 70, ky + 238], fill=(150, 90, 45), width=3)
+    draw.text((kx + 90, ky + 238), "coast 16, 14, 12, 10, 8 thousand years ago",
+              font=key_font, fill=INK, anchor="lm")
 
     notes = (
         f"3D relief, vertical exaggeration {meta['vertical_exaggeration']:.1f}×. "
-        "Elevation: AWS Terrain Tiles (USGS 3DEP on land; NOAA Coastal Relief Model / GEBCO offshore, "
-        "~120 m). Sea level: approximate global curve after Lambeck et al. 2014 and Fairbanks 1989. "
+        "Elevation: USGS CoNED Southern California topobathymetric model (multibeam and lidar, via "
+        "NOAA), elsewhere AWS Terrain Tiles (USGS 3DEP; NOAA CRM / GEBCO offshore). Sea level: approximate global curve after Lambeck et al. 2014 and Fairbanks 1989. "
         "Ages assume today's seafloor and a global curve: local isostatic rebound, tectonic uplift "
         "and post-flooding sediment are not modeled, so treat dates as approximate.  "
         "Made with terrain-maker."
@@ -651,13 +727,13 @@ def _grid_cell(terrain, lat, lon):
     return int(round(row)), int(round(col))
 
 
-def export_web(dem, transform, out_dir, target_vertices):
+def export_web(dem, transform, crs, out_dir, target_vertices):
     """Write terrain.glb (true seafloor, no clamping, true vertical scale) and meta.json.
 
     The viewer applies vertical exaggeration itself, by scaling the model's y axis.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    terrain = build_terrain(dem, transform, target_vertices, flat_ice_age_sea=False)
+    terrain = build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea=False)
     cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)
     rows, cols = terrain.data_layers["dem"]["transformed_data"].shape
     scale_factor = max(rows, cols) / 2.0  # model spans about 2 units on its long side
@@ -702,6 +778,35 @@ def export_web(dem, transform, out_dir, target_vertices):
     return glb
 
 
+
+def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
+    """Write height and color images plus viewer metadata for the GPU-meshed viewer.
+
+    The true seafloor is kept (no clamping); the viewer's sea surface moves through time.
+    """
+    terrain = build_terrain(dem, transform, crs, target_vertices, flat_ice_age_sea=False)
+    hm = terrain.export_heightmap(out_dir, height_layer="dem", metres_per_unit=1.0 / ELEV_SCALE)
+    north_up = Affine(*hm["transform"])
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    places = []
+    for text, lat, lon, kind in PLACES:
+        col, row = ~north_up * to_utm.transform(lon, lat)
+        if not (0 <= col < hm["width"] and 0 <= row < hm["height"]):
+            raise ValueError(f"{text} ({lat}, {lon}) is outside the heightmap")
+        places.append({"text": text, "kind": kind, "u": col / hm["width"], "v": row / hm["height"]})
+    meta = {
+        "heightmap": hm,
+        "metres_per_pixel": abs(north_up.a),
+        "lgm_sea_level_m": LGM_SEA_LEVEL,
+        "sea_level_curve": [{"ka": a, "m": m} for a, m in sorted(SEA_LEVEL_CURVE)],
+        "places": places,
+    }
+    (Path(out_dir) / "meta.json").write_text(json.dumps(meta, indent=1))
+    sizes = {k: (Path(out_dir) / hm[k]).stat().st_size / 1e6 for k in ("height_image", "color_image")}
+    print(f"  Heightmap {hm['width']}x{hm['height']} at {abs(north_up.a):.1f} m: "
+          f"heights {sizes['height_image']:.1f} MB, colors {sizes['color_image']:.1f} MB")
+
+
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--no-render", action="store_true", help="Data pipeline + 2D preview only")
@@ -712,6 +817,9 @@ def parse_args():
     p.add_argument("--web-dir", type=Path, default=None,
                    help="Write a glTF terrain + meta.json for the WebGL viewer here, then stop")
     p.add_argument("--web-vertices", type=int, default=200_000)
+    p.add_argument("--heightmap-dir", type=Path, default=None,
+                   help="Write height/color images + meta.json for the GPU-meshed viewer, then stop")
+    p.add_argument("--heightmap-pixels", type=int, default=6_000_000)
     p.add_argument("--height-scale", type=float, default=10.0)
     p.add_argument("--samples", type=int, default=64)
     p.add_argument("--width", type=int, default=2400)
@@ -735,18 +843,20 @@ def main():
     print("[1/5] Topo-bathymetry")
     fetch_bbox = (BBOX[0] - 0.02, BBOX[1] - 0.02, BBOX[2] + 0.02, BBOX[3] + 0.02)
     build_topobathy_geotiff(fetch_bbox, TILE_ZOOM, BATHY_ZOOM, DATA_DIR / f"topobathy_z{TILE_ZOOM}.tif")
-    dem, tf, dem_crs = load_dem_files(DATA_DIR, pattern=f"topobathy_z{TILE_ZOOM}.tif")
-    if dem_crs != "EPSG:3857":
-        raise ValueError(f"Expected the topo-bathymetry in EPSG:3857, got {dem_crs}")
-    dem, tf = crop_to_bbox(dem, tf, BBOX)
+    hires = build_hires_topobathy(BBOX, DATA_DIR / f"topobathy_z{TILE_ZOOM}.tif",
+                                  DATA_DIR / "hires" / f"topobathy_coned_{HIRES_RES_M:.0f}m.tif")
+    dem, tf, dem_crs = load_dem_files(hires.parent, pattern=hires.name)
     print(f"  DEM {dem.shape}, {np.nanmin(dem):.0f} to {np.nanmax(dem):.0f} m")
 
+    if args.heightmap_dir is not None:
+        export_heightmap_web(dem, tf, dem_crs, args.heightmap_dir, args.heightmap_pixels)
+        return 0
     if args.web_dir is not None:
-        export_web(dem, tf, args.web_dir, args.web_vertices)
+        export_web(dem, tf, dem_crs, args.web_dir, args.web_vertices)
         return 0
 
     print("[2/5] Terrain pipeline")
-    terrain = build_terrain(dem, tf, args.target_vertices, flat_ice_age_sea=True)
+    terrain = build_terrain(dem, tf, dem_crs, args.target_vertices, flat_ice_age_sea=True)
     print(f"  Transformed grid {terrain.data_layers['dem']['transformed_data'].shape}")
     write_preview(terrain, args.output_dir / "preview_2d.png")
     cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)

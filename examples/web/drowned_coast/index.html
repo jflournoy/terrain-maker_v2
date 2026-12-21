@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>San Diego's drowned coast in 3D</title>
-<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and seafloor together, with a sea surface that rises as a time slider moves from 21,000 years ago to today. Drag to orbit, scroll to zoom, press play to watch the ice-age coastal plain flood. Copper and amber mark land that was dry in the ice age and is seafloor now, on the same earth-tone scale as today's land; a small sea-level curve tracks the moment shown.">
+<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a sea surface that rises as a time slider moves from 21,000 years ago to today. Drag to orbit and zoom in close: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks; a small sea-level curve tracks the moment shown.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@300;500&display=swap" rel="stylesheet">
@@ -13,11 +13,12 @@
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden}
 #view{position:fixed;inset:0}
-canvas{display:block;outline:none}
+canvas{display:block;outline:none;touch-action:none}
 header{position:fixed;top:0;left:0;right:0;padding:18px 20px 0;pointer-events:none;z-index:1;text-shadow:0 0 8px #0b0f17,0 0 3px #0b0f17}
 h1{font:300 clamp(26px,4.4vw,46px)/1.05 "Inter Tight",Inter,sans-serif;margin:0;max-width:16em}
-header p{margin:8px 0 0;color:var(--mute);max-width:34em;font-size:15px}
-#panel{position:fixed;left:16px;right:16px;bottom:16px;max-width:560px;background:rgba(11,15,23,.86);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;backdrop-filter:blur(6px)}
+header p{margin:8px 0 0;color:var(--mute);max-width:34em;font-size:15px;transition:opacity .6s}
+header.quiet p{opacity:0}
+#panel{position:fixed;left:16px;right:16px;bottom:16px;max-width:560px;background:rgba(11,15,23,.86);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;backdrop-filter:blur(6px);z-index:2}
 #read{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
 #ago{font:500 clamp(26px,5vw,36px)/1 "Inter Tight",Inter,sans-serif}
 #lvl{color:var(--sea);font-weight:600;font-size:17px}
@@ -27,16 +28,16 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-
 input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #curve{display:block;width:100%;height:64px;margin-top:4px}
 #curve text{fill:var(--mute);font:12px Inter,sans-serif}
-#key{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;color:var(--mute);font-size:13px}
+#key{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;color:var(--mute);font-size:13px;align-items:center}
 #key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+#key i.ramp{width:56px;background:linear-gradient(90deg,#8c451f,#e69e45 36%,#d1b87a 46%,#ddcfa6 72%,#f2ede0)}
 #ve{display:flex;align-items:center;gap:10px;margin-top:4px;color:var(--mute);font-size:13px}
 #ve input{max-width:160px}
-.lab{position:fixed;left:0;top:0;pointer-events:none;white-space:nowrap;font:500 13px Inter,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 6px #000;transform:translate(-50%,-50%)}
+.lab{position:fixed;left:0;top:0;pointer-events:none;white-space:nowrap;font:500 13px Inter,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 6px #000;z-index:1}
 .lab.city::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#fff;border:2px solid #111;margin-right:5px;vertical-align:0}
-.lab.city{transform:translate(-6px,-50%)}
 .lab.sea{color:#bcd6f0;font-style:italic}
 .lab.water{font-style:italic}
-#load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px}
+#load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;z-index:3;background:var(--bg)}
 #bar{width:220px;height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}
 #bar b{display:block;height:100%;width:0;background:var(--amber)}
 #hint{position:fixed;right:16px;bottom:16px;color:var(--mute);font-size:13px;text-align:right}
@@ -47,9 +48,9 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 <div id="view"></div>
 <header>
   <h1>San Diego's drowned coast</h1>
-  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the Pacific take the coastal plain back. Copper and amber mark land that was dry then and is seafloor now.</p>
+  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the Pacific take the coastal plain back. Zoom in close: the seafloor is multibeam survey data, and detail sharpens as you approach.</p>
 </header>
-<div id="load"><div>Loading the 3D terrain… <span id="pct"></span><div id="bar"><b></b></div></div></div>
+<div id="load"><div>Loading elevation and color… <span id="pct"></span><div id="bar"><b></b></div></div></div>
 <div id="panel">
   <div id="read"><span id="ago">21,000 years ago</span><span id="lvl">sea level −134 m</span></div>
   <div id="row">
@@ -57,53 +58,49 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
     <input id="t" type="range" min="0" max="21" step="0.05" value="21" aria-label="Years ago, in thousands">
   </div>
   <svg id="curve" aria-label="Global sea level since 21,000 years ago"></svg>
-  <div id="key"><span><i style="background:#d5c292"></i>land today</span><span><i style="background:#b8702f"></i>dry then, seafloor now</span><span><i style="background:var(--sea)"></i>sea at the chosen time</span><span><i style="background:#fff"></i>today's coastline</span></div>
-  <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="6"> <span id="vev">6×</span></label>
+  <div id="key"><span><i class="ramp"></i>land by elevation, from the ice-age shore up</span><span><i style="background:var(--sea)"></i>sea at the chosen time</span><span><i style="background:#fff"></i>today's coastline</span></div>
+  <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="5"> <span id="vev">5×</span></label>
 </div>
 <div id="hint">Drag to orbit · scroll or pinch to zoom · right-drag to pan</div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png"};
+const PATCH_N = 32;          // quads per patch side
+const SPLIT_K = 2.4;         // split a patch when closer than K x its size
+const MAX_PATCHES = 4096;
 
-const view = $("view");
 const renderer = new THREE.WebGLRenderer({antialias: true});
+if (!renderer.capabilities.isWebGL2) throw new Error("This viewer needs WebGL 2");
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.outputEncoding = THREE.sRGBEncoding;
-view.appendChild(renderer.domElement);
+$("view").appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b0f17);
-const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 50);
-camera.position.set(-2.35, 1.5, 1.45);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.002, 50);
+camera.position.set(-2.2, 1.45, 1.35);
 const controls = new THREE.OrbitControls(camera, renderer.domElement);
-controls.target.set(-0.3, 0.12, 0.3);
+controls.target.set(-0.25, 0.05, 0.3);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.48;
-controls.minDistance = 0.25;
+controls.minDistance = 0.02;
 controls.maxDistance = 6;
+controls.zoomSpeed = 1.2;
+controls.addEventListener("start", () => document.querySelector("header").classList.add("quiet"));
 
-scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x1a1712, 0.55));
-const sun = new THREE.DirectionalLight(0xfff3e0, 1.15);
-sun.position.set(-1.2, 1.4, 0.9);
+scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x1a1712, 0.6));
+const sunDir = new THREE.Vector3(-0.80, 0.42, -0.46).normalize();
+const sun = new THREE.DirectionalLight(0xfff3e0, 1.0);
+sun.position.copy(sunDir);
 scene.add(sun);
 
-const model = new THREE.Group();
-scene.add(model);
-
-const water = new THREE.Mesh(
-  new THREE.PlaneGeometry(1, 1),
-  new THREE.MeshStandardMaterial({color: 0x1f5689, transparent: true, opacity: 0.84, roughness: 0.3, metalness: 0.05, depthWrite: false})
-);
-water.rotation.x = -Math.PI / 2;
-water.renderOrder = 1;
-scene.add(water);
-
-let meta = null, ve = 6, years = 21, labels = [], playing = false, last = 0;
+let meta, heights, W, H, S, extX, extZ, ve = 5, years = 21, labels = [], playing = false, last = 0;
+let terrain, water, tileAttr;
 
 const fmtAgo = ka => ka < 0.05 ? "Today" : Math.round(ka * 1000).toLocaleString("en-US") + " years ago";
 const fmtM = m => (m < 0 ? "−" : "") + Math.abs(m).toFixed(m > -10 ? 1 : 0) + " m";
@@ -120,17 +117,137 @@ function levelAt(ka) {
   return c[c.length - 1].m;
 }
 
+function heightAt(u, v) {
+  const x = Math.min(W - 1, Math.max(0, u * W - 0.5)), y = Math.min(H - 1, Math.max(0, v * H - 0.5));
+  const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1);
+  const fx = x - x0, fy = y - y0, h = (i, j) => heights[j * W + i];
+  return (h(x0, y0) * (1 - fx) + h(x1, y0) * fx) * (1 - fy) + (h(x0, y1) * (1 - fx) + h(x1, y1) * fx) * fy;
+}
+
+// ---------- terrain: one patch grid, instanced over the selected quadtree leaves ----------
+function patchGeometry() {
+  const n = PATCH_N, pos = [], idx = [];
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) pos.push(i / n, j / n, 0);
+  const at = (i, j) => j * (n + 1) + i;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
+    idx.push(a, c, b, b, c, d);
+  }
+  // skirt: a copy of the border ring flagged z = 1, joined to the border
+  const ring = [];
+  for (let i = 0; i < n; i++) ring.push([i, 0]);
+  for (let j = 0; j < n; j++) ring.push([n, j]);
+  for (let i = n; i > 0; i--) ring.push([i, n]);
+  for (let j = n; j > 0; j--) ring.push([0, j]);
+  const base = pos.length / 3;
+  ring.forEach(([i, j]) => pos.push(i / n, j / n, 1));
+  for (let k = 0; k < ring.length; k++) {
+    const k2 = (k + 1) % ring.length;
+    const t0 = at(...ring[k]), t1 = at(...ring[k2]), s0 = base + k, s1 = base + k2;
+    idx.push(t0, s0, t1, t1, s0, s1);
+  }
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  tileAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PATCHES * 4), 4);
+  tileAttr.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute("aTile", tileAttr);
+  g.instanceCount = 0;
+  return g;
+}
+
+const SAMPLE = `
+uniform sampler2D uH; uniform vec2 uSize;
+float hAt(vec2 uv) {
+  vec2 p = clamp(uv * uSize - 0.5, vec2(0.0), uSize - 1.0);
+  ivec2 i0 = ivec2(floor(p)), mx = ivec2(uSize) - 1;
+  ivec2 i1 = min(i0 + 1, mx);
+  vec2 f = p - vec2(i0);
+  float a = texelFetch(uH, i0, 0).r, b = texelFetch(uH, ivec2(i1.x, i0.y), 0).r;
+  float c = texelFetch(uH, ivec2(i0.x, i1.y), 0).r, d = texelFetch(uH, i1, 0).r;
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`;
+
+function terrainMaterial(hTex, cTex) {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    uniforms: {
+      uH: {value: hTex}, uC: {value: cTex}, uSize: {value: new THREE.Vector2(W, H)},
+      uExt: {value: new THREE.Vector2(extX, extZ)}, uYS: {value: S * ve}, uVE: {value: ve},
+      uMpp: {value: meta.metres_per_pixel}, uBase: {value: 0}, uSun: {value: sunDir},
+    },
+    vertexShader: `
+      in vec4 aTile;
+      uniform vec2 uExt; uniform float uYS; uniform float uBase;
+      out vec2 vUv; out float vSide;
+      ${SAMPLE}
+      void main() {
+        vec2 uv = aTile.xy + position.xy * aTile.z;
+        float y = hAt(uv) * uYS;
+        bool skirt = position.z > 0.5;
+        bool outer = uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0;
+        vSide = 0.0;
+        if (skirt) {
+          if (outer) { y = uBase; vSide = 1.0; } else { y -= aTile.w; }
+        }
+        vUv = uv;
+        vec3 p = vec3((uv.x - 0.5) * uExt.x, y, (uv.y - 0.5) * uExt.y);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      uniform sampler2D uC; uniform float uVE; uniform float uMpp; uniform vec3 uSun;
+      in vec2 vUv; in float vSide;
+      layout(location = 0) out highp vec4 outColor;
+      vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+      ${SAMPLE}
+      void main() {
+        if (vSide > 0.5) { outColor = vec4(toSRGB(vec3(0.045, 0.05, 0.06)), 1.0); return; }
+        vec2 d = 1.0 / uSize;
+        float dx = (hAt(vUv + vec2(d.x, 0.0)) - hAt(vUv - vec2(d.x, 0.0))) / (2.0 * uMpp);
+        float dz = (hAt(vUv + vec2(0.0, d.y)) - hAt(vUv - vec2(0.0, d.y))) / (2.0 * uMpp);
+        vec3 n = normalize(vec3(-dx * uVE, 1.0, -dz * uVE));
+        vec3 base = texture(uC, vUv).rgb;
+        float sun = max(dot(n, uSun), 0.0);
+        float sky = 0.5 + 0.5 * n.y;
+        vec3 light = vec3(0.30, 0.33, 0.38) * sky + vec3(1.0, 0.95, 0.86) * sun * 0.95;
+        outColor = vec4(toSRGB(base * light), 1.0);
+      }`,
+  });
+}
+
+function selectPatches() {
+  const cam = camera.position, longest = Math.max(extX, extZ), arr = tileAttr.array;
+  const maxLevel = Math.ceil(Math.log2(Math.max(W, H) / PATCH_N));
+  let n = 0;
+  const visit = (u, v, s, level) => {
+    const cx = (u + s / 2 - 0.5) * extX, cz = (v + s / 2 - 0.5) * extZ;
+    const size = s * longest, dist = Math.hypot(cam.x - cx, cam.y, cam.z - cz);
+    if (level < maxLevel && dist < SPLIT_K * size && n + 4 <= MAX_PATCHES) {
+      const h = s / 2;
+      visit(u, v, h, level + 1); visit(u + h, v, h, level + 1);
+      visit(u, v + h, h, level + 1); visit(u + h, v + h, h, level + 1);
+      return;
+    }
+    arr[n * 4] = u; arr[n * 4 + 1] = v; arr[n * 4 + 2] = s; arr[n * 4 + 3] = size * 0.03; n++;
+  };
+  visit(0, 0, 1, 0);
+  terrain.geometry.instanceCount = n;
+  tileAttr.needsUpdate = true;
+  return n;
+}
+
+// ---------- UI ----------
 function drawCurve() {
-  const svg = $("curve"), w = svg.clientWidth, h = svg.clientHeight, padL = 4, padB = 16;
-  const x = ka => padL + (1 - ka / 21) * (w - padL - 4);
+  const svg = $("curve"), w = svg.clientWidth, h = svg.clientHeight, padB = 16;
+  const x = ka => 4 + (1 - ka / 21) * (w - 8);
   const y = m => 4 + (-m / 140) * (h - padB - 8);
   const c = meta.sea_level_curve.filter(p => p.ka <= 21);
   const pts = c.map(p => x(p.ka) + "," + y(p.m)).join(" ");
-  const area = `${x(21)},${y(-140)} ${pts} ${x(0)},${y(-140)}`;
   const cx = x(years), cy = y(levelAt(years));
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.innerHTML =
-    `<polygon points="${area}" fill="#e0a04a" opacity=".22"/>` +
+    `<defs><linearGradient id="g" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#8c451f"/><stop offset="1" stop-color="#e69e45"/></linearGradient></defs>` +
+    `<polygon points="${x(21)},${y(-140)} ${pts} ${x(0)},${y(-140)}" fill="url(#g)" opacity=".55"/>` +
     `<polyline points="${pts}" fill="none" stroke="#ece8de" stroke-width="1.5"/>` +
     `<line x1="${cx}" x2="${cx}" y1="2" y2="${h - padB}" stroke="#5f9fd6" stroke-width="1.5"/>` +
     `<circle cx="${cx}" cy="${cy}" r="4.5" fill="#5f9fd6" stroke="#0b0f17" stroke-width="2"/>` +
@@ -144,16 +261,18 @@ function update() {
   $("ago").textContent = fmtAgo(years);
   $("lvl").textContent = "sea level " + fmtM(m);
   $("t").value = years;
-  model.scale.y = ve;
-  water.position.y = (meta.y_at_sea_level + m * meta.y_per_metre) * ve;
   $("vev").textContent = ve + "×";
+  const u = terrain.material.uniforms;
+  u.uYS.value = S * ve; u.uVE.value = ve;
+  u.uBase.value = (meta.heightmap.min_m - 60) * S * ve;
+  water.position.y = m * S * ve;
   drawCurve();
 }
 
 function placeLabels() {
   const w = innerWidth, h = innerHeight, v = new THREE.Vector3(), taken = [];
   for (const l of labels) {
-    v.set(l.pos[0], l.pos[1] * ve, l.pos[2]).project(camera);
+    v.set(l.x, l.h * S * ve + 0.004, l.z).project(camera);
     const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
     const x0 = l.kind === "city" ? x - 6 : x - l.w / 2, box = [x0 - 4, y - 10, x0 + l.w + 4, y + 10];
     const clash = taken.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
@@ -161,8 +280,7 @@ function placeLabels() {
     l.el.style.display = show ? "" : "none";
     if (!show) continue;
     taken.push(box);
-    l.el.style.transform = `translate(${x}px,${y}px) ` +
-      (l.kind === "city" ? "translate(-6px,-50%)" : "translate(-50%,-50%)");
+    l.el.style.transform = `translate(${x}px,${y}px) ` + (l.kind === "city" ? "translate(-6px,-50%)" : "translate(-50%,-50%)");
   }
 }
 
@@ -179,13 +297,13 @@ resize();
 function frame(now) {
   requestAnimationFrame(frame);
   if (playing) {
-    const dt = Math.min(0.1, (now - last) / 1000);
-    years = Math.max(0, years - dt * 1.1);
+    years = Math.max(0, years - Math.min(0.1, (now - last) / 1000) * 1.1);
     if (years === 0) { playing = false; $("play").textContent = "Replay"; }
     update();
   }
   last = now;
   controls.update();
+  selectPatches();
   renderer.render(scene, camera);
   placeLabels();
 }
@@ -199,46 +317,78 @@ $("play").addEventListener("click", () => {
 $("t").addEventListener("input", e => { playing = false; $("play").textContent = "Play"; years = +e.target.value; update(); });
 $("vex").addEventListener("input", e => { ve = +e.target.value; update(); });
 
-async function fetchWithProgress(url) {
+// ---------- loading ----------
+const got = {}, totals = {};
+function progress() {
+  const g = Object.values(got).reduce((a, b) => a + b, 0), t = Object.values(totals).reduce((a, b) => a + b, 0);
+  $("pct").textContent = (g / 1e6).toFixed(1) + (t ? " of " + (t / 1e6).toFixed(1) : "") + " MB";
+  $("bar").firstChild.style.width = t ? (100 * g / t) + "%" : "40%";
+}
+async function fetchBlob(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(url + ": HTTP " + res.status);
-  const total = +res.headers.get("Content-Length") || 0, reader = res.body.getReader(), parts = [];
-  let got = 0;
+  totals[url] = +res.headers.get("Content-Length") || 0;
+  const reader = res.body.getReader(), parts = [];
+  got[url] = 0;
   for (;;) {
     const {done, value} = await reader.read();
     if (done) break;
-    parts.push(value); got += value.length;
-    $("pct").textContent = (got / 1e6).toFixed(1) + (total ? " of " + (total / 1e6).toFixed(1) : "") + " MB";
-    $("bar").firstChild.style.width = total ? (100 * got / total) + "%" : "50%";
+    parts.push(value); got[url] += value.length; progress();
   }
-  const buf = new Uint8Array(got);
-  let o = 0;
-  for (const p of parts) { buf.set(p, o); o += p.length; }
-  return buf.buffer;
+  return new Blob(parts);
+}
+async function decodeImage(blob) {
+  return createImageBitmap(blob, {colorSpaceConversion: "none", premultiplyAlpha: "none"});
 }
 
 (async () => {
   try {
-    meta = await (await fetch("meta.json")).json();
-    const glb = await fetchWithProgress("terrain.glb");
-    new THREE.GLTFLoader().parse(glb, "", gltf => {
-      gltf.scene.traverse(o => { if (o.isMesh) o.material.side = THREE.DoubleSide; });
-      model.add(gltf.scene);
-      const box = new THREE.Box3().setFromObject(gltf.scene), size = box.getSize(new THREE.Vector3());
-      water.scale.set(size.x * 0.998, size.z * 0.998, 1);
-      water.position.x = (box.min.x + box.max.x) / 2;
-      water.position.z = (box.min.z + box.max.z) / 2;
-      labels = meta.places.map(p => {
-        const el = document.createElement("div");
-        el.className = "lab " + p.kind;
-        el.textContent = p.text;
-        document.body.appendChild(el);
-        return {...p, el, w: el.offsetWidth};
-      }).sort((a, b) => (a.kind === "city" ? 0 : 1) - (b.kind === "city" ? 0 : 1));
-      $("load").remove();
-      update();
-      requestAnimationFrame(frame);
-    }, err => { $("load").textContent = "Could not read the terrain model: " + err.message; });
+    meta = await (await fetch(FILES.meta)).json();
+    const [hb, cb] = await Promise.all([fetchBlob(FILES.height), fetchBlob(FILES.color)]);
+    const [hImg, cImg] = await Promise.all([decodeImage(hb), decodeImage(cb)]);
+    W = hImg.width; H = hImg.height;
+    if (W !== meta.heightmap.width || H !== meta.heightmap.height) throw new Error("height image size does not match meta.json");
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d", {willReadFrequently: true});
+    ctx.drawImage(hImg, 0, 0);
+    const px = ctx.getImageData(0, 0, W, H).data;
+    heights = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) heights[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+
+    const mpp = meta.metres_per_pixel, wm = W * mpp, dm = H * mpp;
+    S = 2 / Math.max(wm, dm); extX = wm * S; extZ = dm * S;
+
+    const hTex = new THREE.DataTexture(heights, W, H, THREE.RedFormat, THREE.FloatType);
+    hTex.minFilter = hTex.magFilter = THREE.NearestFilter;
+    hTex.needsUpdate = true;
+    const cTex = new THREE.Texture(cImg);
+    cTex.flipY = false;
+    cTex.encoding = THREE.sRGBEncoding;
+    cTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    cTex.needsUpdate = true;
+
+    terrain = new THREE.Mesh(patchGeometry(), terrainMaterial(hTex, cTex));
+    terrain.frustumCulled = false;
+    scene.add(terrain);
+
+    water = new THREE.Mesh(new THREE.PlaneGeometry(extX * 0.999, extZ * 0.999),
+      new THREE.MeshStandardMaterial({color: 0x1f5689, transparent: true, opacity: 0.84, roughness: 0.3, metalness: 0.05, depthWrite: false}));
+    water.rotation.x = -Math.PI / 2;
+    water.renderOrder = 1;
+    scene.add(water);
+
+    labels = meta.places.map(p => {
+      const el = document.createElement("div");
+      el.className = "lab " + p.kind;
+      el.textContent = p.text;
+      document.body.appendChild(el);
+      return {...p, el, w: el.offsetWidth, x: (p.u - 0.5) * extX, z: (p.v - 0.5) * extZ, h: Math.max(0, heightAt(p.u, p.v))};
+    }).sort((a, b) => (a.kind === "city" ? 0 : 1) - (b.kind === "city" ? 0 : 1));
+
+    $("load").remove();
+    update();
+    requestAnimationFrame(frame);
   } catch (err) {
     $("load").textContent = "Could not load the terrain: " + err.message;
   }

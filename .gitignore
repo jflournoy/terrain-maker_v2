@@ -159,3 +159,4 @@ verify-output/
 examples/web/drowned_coast/terrain.glb
 examples/web/drowned_coast/meta.json
 data/san_diego_topobathy
+examples/web/drowned_coast/heightmap*
