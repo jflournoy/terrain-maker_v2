@@ -204,8 +204,8 @@ def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0
             bends of that length keep half their amplitude, shorter ones lose more.
         round_m: Final light smoothing everywhere, so no corner is left sharp.
         exaggerate: Extra amplitude, as a fraction, for bends the terrain dictates.
-        max_shift_m: No point moves farther than this from the surveyed road. Smoothing
-            relaxes around any point that would.
+        max_shift_m: No point moves farther than this from the surveyed road (on top of any
+            shift carried from pins). Smoothing relaxes around any point that would.
         pins: Optional (mask, targets): points held at given positions, for junctions and
             shared stretches. Unset ends are pinned where they are.
 
@@ -224,7 +224,12 @@ def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0
     pinned, target = np.zeros(len(xy), dtype=bool), xy.copy()
     if pins is not None:
         pinned |= pins[0]
-        target[pinned] = pins[1][pinned]
+        # Carry each pin's displacement along the road, fading, so it is not a jump
+        idx = np.nonzero(pinned)[0]
+        if len(idx):
+            nearest = idx[np.abs(np.arange(len(xy))[:, None] - idx[None, :]).argmin(axis=1)]
+            fade = np.exp(-0.5 * ((np.arange(len(xy)) - nearest) * spacing / (open_m / 3)) ** 2)
+            target = xy + fade[:, None] * (pins[1] - xy)[nearest]
     pinned[[0, -1]] = True
     log_wave = (1 - control) * np.log(open_m) + control * np.log(dictated_m)
     trend = _whittaker(target, np.full(len(xy), open_m), spacing, pinned)
@@ -232,8 +237,7 @@ def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0
         smooth = _whittaker(target, np.exp(log_wave), spacing, pinned)
         out = smooth + exaggerate * control[:, None] * (smooth - trend)
         out = _whittaker(out, np.full(len(xy), round_m), spacing, pinned)
-        # A pinned point's shift was accepted when the road it is pinned to was styled
-        shift = np.where(pinned, 0.0, np.hypot(*(out - xy).T))
+        shift = np.hypot(*(out - target).T)
         if shift.max() <= max_shift_m:
             return out
         over = np.clip(shift / max_shift_m - 0.95, 0, 1)
@@ -245,7 +249,7 @@ def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0
                        f"(still {shift.max():.0f} m); raise max_shift_m or lower open_m")
 
 
-def stylize_network(roads, dem, transform, *, join_m=250.0, shared_m=500.0, **style):
+def stylize_network(roads, dem, transform, *, join_m=1000.0, beside_m=125.0, shared_m=500.0, **style):
     """Style several roads so that junctions still meet and shared stretches coincide.
 
     Roads are styled in the order given, most important first. Each later road is pinned to
@@ -253,33 +257,47 @@ def stylize_network(roads, dem, transform, *, join_m=250.0, shared_m=500.0, **st
 
     Args:
         roads: Evenly spaced point arrays, from resample_line.
-        join_m: Largest gap at which an end counts as meeting another road. Shared
-            stretches must be within half of this.
+        join_m: An end this close to an earlier road is extended to meet it. Mapped routes
+            often stop short of a junction because the last stretch is a ramp.
+        beside_m: Largest gap at which two roads count as running together.
+        shared_m: Shortest stretch of running together that is worth pinning.
         style: Passed to stylize_road.
 
     Returns:
-        List of dicts with "surveyed", "styled" and "control", in input order.
+        List of dicts with "surveyed" (with any extension), "styled" and "control", in
+        input order.
     """
     from scipy.spatial import cKDTree
 
     done = []
     for xy in roads:
-        control = terrain_control(xy, dem, transform)
-        mask, targets = np.zeros(len(xy), dtype=bool), xy.copy()
+        spacing = np.hypot(*np.diff(xy, axis=0).T).mean()
         if done:
             before = np.vstack([d["surveyed"] for d in done])
             after = np.vstack([d["styled"] for d in done])
-            gap, near = cKDTree(before).query(xy)
-            spacing = np.hypot(*np.diff(xy, axis=0).T).mean()
-            runs, count = ndimage.label(gap < join_m / 2)
-            for k in range(1, count + 1):
-                run = runs == k
-                if run.sum() * spacing >= shared_m:
-                    mask |= run
-            ends = np.zeros(len(xy), dtype=bool)
-            ends[[0, -1]] = gap[[0, -1]] < join_m
-            mask |= ends
-            targets[mask] = after[near[mask]]
+            tree = cKDTree(before)
+            for end in (0, -1):
+                gap, near = tree.query(xy[end])
+                if spacing < gap < join_m:
+                    bridge = resample_line([xy[end], before[near]], spacing)[1:]
+                    xy = np.vstack([bridge[::-1], xy] if end == 0 else [xy, bridge])
+        control = terrain_control(xy, dem, transform)
+        mask, targets = np.zeros(len(xy), dtype=bool), xy.copy()
+        if done:
+            for road in done:
+                # One road at a time, so a shared stretch never strays to a side road
+                gap, near = cKDTree(road["surveyed"]).query(xy)
+                runs, count = ndimage.label((gap < beside_m) & ~mask)
+                for k in range(1, count + 1):
+                    run = runs == k
+                    if run.sum() * spacing >= shared_m:
+                        mask |= run
+                        targets[run] = road["styled"][near[run]]
+            for end in (0, -1):
+                gap, near = tree.query(xy[end])
+                if not mask[end] and gap <= spacing:
+                    mask[end] = True
+                    targets[end] = after[near]
         done.append({"surveyed": xy, "control": control,
                      "styled": stylize_road(xy, control, pins=(mask, targets), **style)})
     return done
