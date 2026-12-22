@@ -92,7 +92,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 {
 const $ = id => document.getElementById(id);
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png", flow: "flow.png"};
+const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png", flow: "flow.png", barrier: "barrier.png"};
 const PATCH_N = 32;          // quads per patch side
 const SPLIT_K = 2.4;         // split a patch when closer than K x its size
 const MAX_PATCHES = 4096;
@@ -134,6 +134,8 @@ const fmtAgo = ka => ka < 0.05 ? "Today" : Math.round(ka * 1000).toLocaleString(
 const fmtM = m => (m < 0 ? "−" : m > 0 ? "+" : "") + Math.abs(m).toFixed(Math.abs(m) < 10 ? 1 : 0) + " m";
 const between = (a, b) => a === b ? a : (a + b) / 2;
 const levelNow = () => future ? future.m : levelAt(years);
+// Levels are changes from today's mean sea, which is not zero in the height data
+const seaElevation = () => levelNow() + meta.mean_sea_elevation_m;
 
 // Every moment past today that has a button: 2100 by emissions, then the long run
 function futures() {
@@ -220,11 +222,11 @@ float hAt(vec2 uv) {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }`;
 
-function terrainMaterial(hTex, cTex) {
+function terrainMaterial(hTex, cTex, bTex) {
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     uniforms: {
-      uH: {value: hTex}, uC: {value: cTex}, uSize: {value: new THREE.Vector2(W, H)},
+      uH: {value: hTex}, uC: {value: cTex}, uB: {value: bTex}, uSize: {value: new THREE.Vector2(W, H)},
       uExt: {value: new THREE.Vector2(extX, extZ)}, uYS: {value: S * ve}, uVE: {value: ve},
       uMpp: {value: meta.metres_per_pixel}, uBase: {value: 0}, uLevel: {value: 0}, uDpr: {value: renderer.getPixelRatio()}, uSun: {value: sunDir},
     },
@@ -247,17 +249,19 @@ function terrainMaterial(hTex, cTex) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: `
-      uniform sampler2D uC; uniform float uVE; uniform float uMpp; uniform vec3 uSun; uniform float uLevel; uniform float uDpr;
+      uniform sampler2D uC; uniform sampler2D uB; uniform float uVE; uniform float uMpp; uniform vec3 uSun; uniform float uLevel; uniform float uDpr;
       in vec2 vUv; in float vSide;
       layout(location = 0) out highp vec4 outColor;
       vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
       ${SAMPLE}
+      // Sea level that lets open water in here: the ground, or the barrier in front of it
+      float entryAt(vec2 uv) { return hAt(uv) + texture(uB, uv).r; }
       // 0 when a circle of r screen pixels is all wet or all dry, 1 when it is half each
       float crossing(vec2 ux, vec2 uy, float r) {
         float wet = 0.0;
         for (int i = 0; i < 8; i++) {
           float a = 0.3927 + 0.7854 * float(i);
-          wet += step(hAt(vUv + r * (cos(a) * ux + sin(a) * uy)), uLevel);
+          wet += step(entryAt(vUv + r * (cos(a) * ux + sin(a) * uy)), uLevel);
         }
         return smoothstep(0.0, 0.75, 1.0 - abs(wet / 4.0 - 1.0));
       }
@@ -357,9 +361,9 @@ function update() {
   const u = terrain.material.uniforms;
   u.uYS.value = S * ve; u.uVE.value = ve;
   u.uBase.value = (meta.heightmap.min_m - 60) * S * ve;
-  u.uLevel.value = m;
+  u.uLevel.value = seaElevation();
   for (const t of [trails, single && single.mesh]) if (t) {
-    t.material.uniforms.uLevel.value = m; t.material.uniforms.uYS.value = S * ve;
+    t.material.uniforms.uLevel.value = seaElevation(); t.material.uniforms.uYS.value = S * ve;
   }
   drawCurve();
 }
@@ -377,7 +381,7 @@ function route(i, j) {
 }
 
 function measure(drop) {
-  const c = drop.cells, sea = levelNow(), mpp = meta.metres_per_pixel;
+  const c = drop.cells, sea = seaElevation(), mpp = meta.metres_per_pixel;
   let run = 0, end = -1, dist = 0, reach = 0;
   for (let k = 0; k < c.length; k++) {
     if (k) dist += mpp * (Math.abs(c[k] - c[k - 1]) === 1 || Math.abs(c[k] - c[k - 1]) === W ? 1 : Math.SQRT2);
@@ -423,7 +427,7 @@ function ribbon(paths, width, delay) {
   g.setIndex(idx);
   const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    uniforms: {uYS: {value: S * ve}, uLevel: {value: levelNow()}, uTime: {value: reduce ? 1e4 : 0},
+    uniforms: {uYS: {value: S * ve}, uLevel: {value: seaElevation()}, uTime: {value: reduce ? 1e4 : 0},
                uView: {value: new THREE.Vector2(innerWidth, innerHeight)}, uWidth: {value: width}},
     vertexShader: `
       in vec3 aDir; in vec3 aInfo;
@@ -490,7 +494,7 @@ function dropAt(px, py) {
 
 function rain() {
   clear(trails);
-  const sea = levelNow(), paths = [];
+  const sea = seaElevation(), paths = [];
   for (let tries = 0; paths.length < RAIN_DROPS && tries < RAIN_DROPS * 40; tries++) {
     const i = Math.floor(Math.random() * W), j = Math.floor(Math.random() * H);
     if (heights[j * W + i] > sea) paths.push(route(i, j));
@@ -639,10 +643,11 @@ async function decodeImage(blob) {
 (async () => {
   try {
     meta = await (await fetch(FILES.meta)).json();
-    const [hb, cb, fb] = await Promise.all([fetchBlob(FILES.height), fetchBlob(FILES.color), fetchBlob(FILES.flow)]);
-    const [hImg, cImg, fImg] = await Promise.all([decodeImage(hb), decodeImage(cb), decodeImage(fb)]);
+    const [hb, cb, fb, bb] = await Promise.all([FILES.height, FILES.color, FILES.flow, FILES.barrier].map(fetchBlob));
+    const [hImg, cImg, fImg, bImg] = await Promise.all([hb, cb, fb, bb].map(decodeImage));
     W = hImg.width; H = hImg.height;
     if (W !== meta.heightmap.width || H !== meta.heightmap.height) throw new Error("height image size does not match meta.json");
+    if (bImg.width !== W || bImg.height !== H) throw new Error("barrier image size does not match the heights");
     if (fImg.width !== W || fImg.height !== H) throw new Error("flow image size does not match the heights");
     const cv = document.createElement("canvas");
     cv.width = W; cv.height = H;
@@ -655,6 +660,9 @@ async function decodeImage(blob) {
     const fp = ctx.getImageData(0, 0, W, H).data;
     flow = new Uint8Array(W * H);
     for (let i = 0; i < W * H; i++) flow[i] = fp[i * 4];
+    ctx.drawImage(bImg, 0, 0);
+    const bp = ctx.getImageData(0, 0, W, H).data, barrier = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) barrier[i] = (bp[i * 4] * 256 + bp[i * 4 + 1]) / 100;
 
     const mpp = meta.metres_per_pixel, wm = W * mpp, dm = H * mpp;
     S = 2 / Math.max(wm, dm); extX = wm * S; extZ = dm * S;
@@ -662,13 +670,16 @@ async function decodeImage(blob) {
     const hTex = new THREE.DataTexture(heights, W, H, THREE.RedFormat, THREE.FloatType);
     hTex.minFilter = hTex.magFilter = THREE.NearestFilter;
     hTex.needsUpdate = true;
+    const bTex = new THREE.DataTexture(barrier, W, H, THREE.RedFormat, THREE.FloatType);
+    bTex.minFilter = bTex.magFilter = THREE.NearestFilter;
+    bTex.needsUpdate = true;
     const cTex = new THREE.Texture(cImg);
     cTex.flipY = false;
     cTex.encoding = THREE.sRGBEncoding;
     cTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     cTex.needsUpdate = true;
 
-    terrain = new THREE.Mesh(patchGeometry(), terrainMaterial(hTex, cTex));
+    terrain = new THREE.Mesh(patchGeometry(), terrainMaterial(hTex, cTex, bTex));
     terrain.frustumCulled = false;
     scene.add(terrain);
 

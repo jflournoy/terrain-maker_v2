@@ -121,6 +121,10 @@ SEA_LEVEL_CURVE = [
 ]
 LGM_SEA_LEVEL = min(sl for _, sl in SEA_LEVEL_CURVE)
 
+# Heights are NAVD88, whose zero is not the sea: mean sea level at the San Diego tide gauge
+# (NOAA 9410170) is 0.896 m above MLLW and NAVD88 zero is 0.132 m above it.
+MEAN_SEA_NAVD88_M = 0.764
+
 # CO2 in the air, ppm, by thousands of years ago. Ice-core means within 250 years of each
 # millennium: Bereiter et al. 2015 (doi:10.1002/2014GL061957), as compiled at
 # github.com/datasets/co2-ice-cores. Then ~1750 from the same record.
@@ -156,6 +160,7 @@ def climate_meta():
         "sea_level_curve": [{"ka": a, "m": m} for a, m in sorted(SEA_LEVEL_CURVE)],
         "co2_curve": [{"ka": a, "ppm": c} for a, c in sorted(CO2_CURVE)],
         "co2_now": CO2_NOW,
+        "mean_sea_elevation_m": MEAN_SEA_NAVD88_M,
         "sea_2100": SEA_2100,
         "sea_2000_years": SEA_2000_YEARS,
         "pliocene": PLIOCENE,
@@ -915,6 +920,45 @@ def export_web(dem, transform, crs, out_dir, target_vertices):
 
 
 
+def _web_heights(out_dir):
+    """Heights exactly as the viewer decodes them."""
+    rgb = np.asarray(Image.open(Path(out_dir) / "heightmap.png").convert("RGB")).astype(np.float64)
+    return rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
+
+
+def sea_entry_level(z, sea_floor_m):
+    """Lowest sea level at which open water reaches each cell.
+
+    Usually the cell's own height; behind a barrier, the height of the lowest way in. The
+    open sea is every cell at or below sea_floor_m.
+    """
+    from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree
+
+    tree = drainage_tree(z, z <= sea_floor_m)
+    parent = tree.parent.reshape(-1).tolist()
+    entry = z.reshape(-1).tolist()
+    for cell in np.asarray(tree.order).tolist():
+        p = parent[cell]
+        if p >= 0 and entry[p] > entry[cell]:
+            entry[cell] = entry[p]
+    entry = np.array(entry).reshape(z.shape)
+    entry[tree.parent.reshape(z.shape) == -2] = np.inf
+    return entry
+
+
+def export_barriers(out_dir):
+    """Write barrier.png: how far above each cell the sea must stand to reach it.
+
+    Centimetres in two bytes, R*256 + G, capped at 655.35 m. Zero nearly everywhere.
+    """
+    z = _web_heights(out_dir)
+    extra = sea_entry_level(z, LGM_SEA_LEVEL - 1) - z
+    # Round up, so a cell right at the lip of its barrier stays dry
+    cm = np.ceil(np.clip(extra, 0, 655.35) * 100 - 1e-6).clip(0, 65535).astype(np.uint16)
+    rgb = np.stack([cm >> 8, cm & 255, np.zeros_like(cm)], axis=-1).astype(np.uint8)
+    Image.fromarray(rgb).save(Path(out_dir) / "barrier.png", optimize=True)
+
+
 def export_flow(out_dir):
     """Write flow.png: which neighbour rain runs to from each heightmap cell.
 
@@ -925,8 +969,7 @@ def export_flow(out_dir):
     from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree
 
     out_dir = Path(out_dir)
-    rgb = np.asarray(Image.open(out_dir / "heightmap.png").convert("RGB")).astype(np.float64)
-    z = rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
+    z = _web_heights(out_dir)
     deep = z <= LGM_SEA_LEVEL - 1
     edge = np.zeros(z.shape, bool)
     edge[[0, -1]] = True
@@ -973,10 +1016,12 @@ def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
         "lgm_sea_level_m": LGM_SEA_LEVEL,
         **climate_meta(),
         "flow_image": "flow.png",
+        "barrier_image": "barrier.png",
         "places": places,
     }
     (Path(out_dir) / "meta.json").write_text(json.dumps(meta, indent=1))
     export_flow(out_dir)
+    export_barriers(out_dir)
     sizes = {k: (Path(out_dir) / hm[k]).stat().st_size / 1e6 for k in ("height_image", "color_image")}
     print(f"  Heightmap {hm['width']}x{hm['height']} at {abs(north_up.a):.1f} m: "
           f"heights {sizes['height_image']:.1f} MB, colors {sizes['color_image']:.1f} MB")

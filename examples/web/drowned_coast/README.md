@@ -28,7 +28,7 @@ Files written by `Terrain.export_heightmap` (see `terrain_maker.terrain.web_expo
 - `heightmap_color.png`: the color mapping at the same size.
 - `heightmap.json`: size, CRS, transform and bounds.
 
-The script adds two more:
+The script adds three more:
 
 - `meta.json`: label positions (as fractions of the image), metres per pixel, the sea-level
   and CO₂ curves, and the projections with their ranges. Sources are beside the constants
@@ -36,7 +36,11 @@ The script adds two more:
 - `flow.png`: which neighbour rain runs to from each cell, from least-cost drainage on the
   same heights. Bare terrain only: no dams, pipes or soaking in.
 
-A raised sea is drawn wherever the ground is below the new level, connected to the sea or
-not, and heights are good to about a metre, so the 2100 shorelines are only a rough guide.
+- `barrier.png`: how much higher than a cell the sea must stand to get in, so low ground
+  behind a levee or dune stays dry until the water can reach it.
+
+Levels are changes from today's mean sea level, which is 0.76 m above the height data's zero
+(NAVD88) at San Diego. Heights are good to about a metre and tides and waves are not
+included, so the 2100 shorelines are only a rough guide.
 
 All these files are generated, so they are not committed.
