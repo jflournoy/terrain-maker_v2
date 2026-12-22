@@ -106,7 +106,7 @@ STRETCHES = {
     "i5s": Stretch("US:I|5", (32.80, -117.21), (32.905, -117.225), "Interstate 5", "Rose Canyon, behind Mount Soledad",
                    old=("US:US:Historic|101",), old_note="US 101, the other way round the mountain"),
     "sr163": Stretch("US:CA|163", (32.722, -117.155), (32.76, -117.163), "Highway 163", "Cabrillo Canyon, Balboa Park",
-                     old=("Park Boulevard",), old_note="US 80 and 395 on Park Boulevard, until the late 1940s"),
+                     old=("Park Boulevard",), old_note="US 80 and 395 until the late 1940s"),
     "sr75": Stretch("US:CA|75", (32.585, -117.12), (32.685, -117.175), "Highway 75",
                     "The Silver Strand, between ocean and bay"),
     "sr67": Stretch("US:CA|67", (32.87, -116.93), (33.01, -116.92), "Highway 67", "Lakeside to Ramona",
@@ -114,7 +114,7 @@ STRETCHES = {
     "sr76": Stretch("US:CA|76", (33.365, -117.07), (33.24, -116.77), "Highway 76", "Up the San Luis Rey River from Pala",
                     river="San Luis Rey River"),
     "i8a": Stretch("US:I|8", (32.836, -116.76), (32.832, -116.53), "Interstate 8", "Alpine to Pine Valley",
-                   old=("US:US:Historic|80",), old_note="US 80 by Descanso and Guatay, bypassed in the 1970s"),
+                   old=("US:US:Historic|80",), old_note="US 80 by Descanso, bypassed in the 1970s"),
     "sr94": Stretch("US:CA|94", (32.70, -116.86), (32.607, -116.61), "Campo Road, Highway 94",
                     "Jamul to the Tecate turnoff"),
     "sr78n": Stretch("US:CA|78", (33.10, -116.47), (33.135, -116.30), "Highway 78", "Sentenac Canyon and the Narrows"),
@@ -346,7 +346,7 @@ def compose(folder, stretches, names, first=1, width=4500):
         blocks.append((image, Image.fromarray((np.asarray(image).max(axis=2) > 14).astype(np.uint8) * 255)))
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
-    highlight(overview, ground, [stretches[name]["route"] for name in names], 1500.0, 0.6)
+    highlight(overview, ground, [stretches[name]["route"] for name in names], 900.0, 0.5)
     map_w = 2350
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
@@ -384,13 +384,13 @@ def compose(folder, stretches, names, first=1, width=4500):
             poster.paste(block, (x, y + height - block.height), mask)
             base = y + height + 34
             d.text((x, base), str(i + first), font=font("-Light", 66), fill=MUTED)
-            d.text((x + 100, base), s.title, font=font("-SemiBold", 58), fill=PAPER)
-            d.text((x + 100, base + 76), s.note, font=font("-Regular", 44), fill=PAPER)
-            d.text((x + 100, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
+            d.text((x + 116, base), s.title, font=font("-SemiBold", 58), fill=PAPER)
+            d.text((x + 116, base + 76), s.note, font=font("-Regular", 44), fill=PAPER)
+            d.text((x + 116, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
                    "straight line", font=font("-Light", 44), fill=MUTED)
             if s.old_note:
-                d.line([x + 102, base + 218, x + 180, base + 218], fill=OLD_KEY, width=12)
-                d.text((x + 206, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
+                d.line([x + 118, base + 218, x + 196, base + 218], fill=OLD_KEY, width=12)
+                d.text((x + 222, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
         y += height + caption
     d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "
            "wider than life. Old roads are shown where they survive. Data: Overture Maps, Terrain Tiles.", font=font("-Regular", 38), fill=MUTED)
