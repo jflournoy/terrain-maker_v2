@@ -294,23 +294,31 @@ def drops(args):
     to_geo = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
     margin, top, bottom = 200, 520, 460
     poster = Image.new("RGB", (relief.width + 2 * margin, relief.height + top + bottom), INK)
+    # The routes are on the mesh too, but canyon shadows hide them there
+    veil = Image.new("RGBA", relief.size, (0, 0, 0, 0))
+    vd = ImageDraw.Draw(veil)
+    lines = []
+    for _, path in routes:
+        lon_lat = np.column_stack(to_geo.transform(path[:, 0], path[:, 1]))
+        lines.append([tuple(geo_px(la, lo)) for lo, la in lon_lat])
+    for width, color in ((13, (*INK, 120)), (6, (255, 255, 250, 235))):
+        for line in lines:
+            vd.line(line, fill=color, width=width, joint="curve")
+    relief.paste(veil, (0, 0), veil)
     poster.paste(relief, (margin, top))
     d = ImageDraw.Draw(poster)
-
-    def spot(xy):
-        lo, la = to_geo.transform(*xy)
-        x, y = geo_px(la, lo)
-        return margin + x, top + y
 
     d.text((margin, 150), "TWO RAINDROPS", font=_font("InterDisplay-Bold.otf", 150), fill=PAPER)
     d.text((margin, 335), "They land side by side on the Laguna crest. One reaches the Pacific. The other never sees the ocean.",
            font=_font("Inter-Light.otf", 54), fill=PAPER)
     bold = _font("Inter-SemiBold.otf", 40)
-    start = spot(routes[0][1][0])
+    start = np.array(lines[0][0]) + (margin, top)
     d.ellipse([start[0] - 13, start[1] - 13, start[0] + 13, start[1] + 13], fill="white", outline=INK, width=4)
-    for (km, path), name in zip(routes, ("the Pacific", "the Salton Sea")):
-        x, y = spot(path[len(path) * 11 // 20])
-        d.text((x, y - 45), f"{km:.0f} km to {name}", font=bold, fill="white", anchor="mm",
+    # (share of the way along, offset) that keeps each label clear of its line and the frame
+    places = ((0.40, (35, 0), "lm"), (0.26, (0, -60), "lm"))
+    for (km, _), line, name, (at, off, anchor) in zip(routes, lines, ("the Pacific", "the Salton Sea"), places):
+        x, y = np.array(line[int(at * len(line))]) + (margin, top) + off
+        d.text((x, y), f"{km:.0f} km to {name}", font=bold, fill="white", anchor=anchor,
                stroke_width=6, stroke_fill=INK)
     y = top + relief.height + 80
     label = _font("Inter-Regular.otf", 36)
