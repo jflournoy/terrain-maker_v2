@@ -4,8 +4,8 @@ The Way Through: how the land around San Diego shapes its roads, old and new.
 
 Two pages. On each, a map shows the whole road system and picks out twelve stretches; each close-up is a tilted
 block of terrain along one of them, turned so that the road runs across the picture. Where a
-stretch replaced an older road, what is left of that one is laid over the picture as a
-see-through white line, fainter where a hill hides it.
+stretch replaced an older road, what is left of that one is laid over the picture as
+unbroken gray lines, moved aside where today's road took their place.
 
 Requires bpy, networkx, pyarrow and a network connection the first time. Usage:
     python examples/san_diego_the_way_through.py
@@ -51,8 +51,9 @@ DATA_DIR = project_root / "data" / "san_diego_the_way_through"
 ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
-ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.08, .08, .10), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
-WATER_KEY = (70, 164, 200)
+ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.95, .94, .92), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
+WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (42, 42, 48)
+FEATURED_M = 330.0   # width of the featured roads on the main map
 
 
 class Stretch(NamedTuple):
@@ -67,26 +68,27 @@ class Stretch(NamedTuple):
     pitch: float = 47.0           # how steeply the camera looks down
     old: Tuple[str, ...] = ()     # names or "network|number" of the road it replaced
     old_note: str = ""
+    old_branches: bool = False    # draw every part of the old road as it is, instead of one line
 
 
 STRETCHES = {
     "cp": Stretch("US:I|15", (33.390, -117.167), (33.482, -117.143), "Interstate 15",
                   "The gap that holds the Border Patrol checkpoint", flip=False,
-                  old=("US:US:Historic|395", "Rainbow Valley Boulevard", "Rainbow Canyon Road"),
+                  pitch=64.0, old=("US:US:Historic|395", "Rainbow Valley Boulevard", "Rainbow Canyon Road"),
                   old_note="US 395 through Rainbow Canyon, until the late 1940s"),
     "mv": Stretch("US:I|8", (32.757, -117.225), (32.783, -117.085), "Interstate 8",
                   "Mission Valley, beside the San Diego River", river="San Diego River",
-                  old=("US:US:Historic|80",), old_note="US 80 on the mesa, bypassed in 1953"),
+                  old=("US:US:Historic|80",), old_note="US 80 on the mesa, bypassed in 1953", old_branches=True),
     "mg": Stretch("Mission Gorge Road", (32.785, -117.095), (32.842, -117.01), "Mission Gorge Road",
                   "Through the hills with the San Diego River", river="San Diego River"),
     "tp": Stretch("North Torrey Pines Road", (32.9335, -117.2605), (32.893, -117.243), "N Torrey Pines Road",
                   "Over the lagoon and up to the mesa",
-                  old=("Torrey Pines Park Road",), old_note="the 1915 coast highway, bypassed in 1933"),
+                  pitch=60.0, old=("Torrey Pines Park Road",), old_note="the 1915 coast highway, bypassed in 1933"),
     "sp": Stretch("US:CA|78", (33.09, -117.01), (33.045, -116.875), "Highway 78", "San Pasqual Valley to Ramona"),
     "s6": Stretch("US:CA:CR|S6", (33.283, -116.905), (33.325, -116.87), "South Grade Road, S6",
                   "Up Palomar Mountain", aspect=1.0),
     "s78": Stretch("US:CA|78", (33.0785, -116.602), (33.069, -116.543), "Highway 78",
-                   "Banner Grade, Julian down to Banner", flip=True, pitch=60.0, aspect=0.9,
+                   "Banner Grade, Julian down to Banner", flip=True, pitch=66.0, aspect=0.9,
                    old=("Old Banner Toll Road Trail",), old_note="the 1870s toll road, now a trail"),
     "s22": Stretch("US:CA:CR|S22", (33.205, -116.515), (33.252, -116.375), "Montezuma Grade, S22",
                    "Ranchita to Borrego Springs"),
@@ -97,27 +99,27 @@ STRETCHES = {
                   "Box Canyon and the old stage route"),
     "i8e": Stretch("US:I|8", (32.617, -116.17), (32.742, -115.985), "Interstate 8",
                    "In-Ko-Pah Gorge, down to the desert",
-                   old=("US:US:Historic|80", "Old Highway 80", "In-Ko-Pah Park Road", "Mountain Springs Road",
+                   pitch=62.0, old=("US:US:Historic|80", "Old Highway 80", "In-Ko-Pah Park Road", "Mountain Springs Road",
                         "Abandoned US 80"), old_note="what is left of US 80"),
     "i15h": Stretch("US:I|15", (33.03, -117.075), (33.08, -117.07), "Interstate 15", "Across Lake Hodges",
                     old=("US:US:Historic|395",), old_note="US 395 by way of Poway"),
     "i15n": Stretch("US:I|15", (33.19, -117.115), (33.33, -117.16), "Interstate 15",
-                    "Escondido to the San Luis Rey River", old=("US:US:Historic|395",),
+                    "Escondido to the San Luis Rey River", pitch=60.0, old=("US:US:Historic|395",),
                     old_note="US 395, the main road before it"),
     "deld": Stretch("Del Dios Highway", (33.035, -117.175), (33.09, -117.115), "Del Dios Highway",
                     "On the canyon wall below Lake Hodges"),
     "i5s": Stretch("US:I|5", (32.80, -117.21), (32.905, -117.225), "Interstate 5", "Rose Canyon, behind Mount Soledad",
-                   old=("US:US:Historic|101",), old_note="US 101, the other way round the mountain"),
+                   pitch=56.0, old=("US:US:Historic|101",), old_note="US 101, the other way round the mountain", old_branches=True),
     "sr163": Stretch("US:CA|163", (32.722, -117.155), (32.76, -117.163), "Highway 163", "Cabrillo Canyon, Balboa Park",
                      old=("Park Boulevard",), old_note="US 80 and 395 until the late 1940s"),
     "sr75": Stretch("US:CA|75", (32.585, -117.12), (32.685, -117.175), "Highway 75",
                     "The Silver Strand, between ocean and bay"),
     "sr67": Stretch("US:CA|67", (32.87, -116.93), (33.01, -116.92), "Highway 67", "Lakeside to Ramona",
-                    old=("Mussey Grade Road",), old_note="Mussey Grade, cut off by the reservoir in the 1940s"),
+                    pitch=62.0, old=("Mussey Grade Road",), old_note="Mussey Grade, cut off by the reservoir in the 1940s"),
     "sr76": Stretch("US:CA|76", (33.365, -117.07), (33.24, -116.77), "Highway 76", "Up the San Luis Rey River from Pala",
                     river="San Luis Rey River"),
     "i8a": Stretch("US:I|8", (32.836, -116.76), (32.832, -116.53), "Interstate 8", "Alpine to Pine Valley",
-                   old=("US:US:Historic|80",), old_note="US 80 by Descanso, bypassed in the 1970s"),
+                   pitch=62.0, old=("US:US:Historic|80",), old_note="US 80 by Descanso, bypassed in the 1970s"),
     "sr94": Stretch("US:CA|94", (32.70, -116.86), (32.607, -116.61), "Campo Road, Highway 94",
                     "Jamul to the Tecate turnoff"),
     "sr78n": Stretch("US:CA|78", (33.10, -116.47), (33.135, -116.30), "Highway 78", "Sentenac Canyon and the Narrows"),
@@ -228,15 +230,79 @@ def block_dem(tf, shape, cell):
     return dem, shapely.Polygon(corners)
 
 
+def one_old_road(old, today, road_m):
+    """One unbroken line from end to end of an old road.
+
+    It takes the parts that survive, and follows today's road between them.
+    """
+    graph, points = nx.Graph(), []
+    for lines, cost in ((old, 1.0), (today, 3.0)):
+        for line in lines:
+            xy = resample_line(line, road_m / 2)
+            nodes = range(len(points), len(points) + len(xy))
+            points.extend(xy)
+            for i, j in zip(nodes[:-1], nodes[1:]):
+                graph.add_edge(i, j, weight=cost * np.hypot(*(points[j] - points[i])), old=cost == 1.0)
+    points = np.array(points)
+    survives = nx.Graph((i, j) for i, j, is_old in graph.edges(data="old") if is_old)
+    loose = {i for i in graph if graph.degree(i) == 1}
+    # Short jumps join lines that meet; longer ones, from loose ends, cross gaps in the data
+    for i, j in cKDTree(points).query_pairs(8 * road_m):
+        gap = np.hypot(*(points[j] - points[i]))
+        if not graph.has_edge(i, j) and (gap < 1.5 * road_m or i in loose or j in loose):
+            graph.add_edge(i, j, weight=5 * gap + 0.1, old=False)
+            if gap < 0.5 * road_m and i in survives and j in survives:
+                survives.add_edge(i, j)
+    ends = [i for part in nx.connected_components(survives) if len(part) > 8 for i in part]
+    if not ends:
+        return []
+    apart = cdist(points[ends], points[ends])
+    last = ends[np.unravel_index(apart.argmax(), apart.shape)[0]]
+    for _ in range(2):   # the two ends farthest apart along the road
+        first = last
+        away = nx.single_source_dijkstra_path_length(graph, first, weight="weight")
+        last = max((i for i in ends if i in away), key=away.get)
+    return [points[nx.shortest_path(graph, first, last, weight="weight")]]
+
+
 def close_gaps(lines, longest):
     """lines, and straight links from each loose end to the nearest end of another line within reach."""
-    lines = list(getattr(shapely.line_merge(shapely.union_all(lines)), "geoms", None) or lines)
-    ends = np.array([line.coords[k] for line in lines for k in (0, -1)])
+    lines = list(lines)
+    ends = np.array([line[k] for line in lines for k in (0, -1)])
     away = cdist(ends, ends)
     own = np.arange(len(ends)) // 2
     away[own[:, None] == own[None]] = np.inf
-    nearest = away.argmin(axis=1)
-    return lines + [shapely.LineString([ends[i], ends[j]]) for i, j in enumerate(nearest) if 0 < away[i, j] <= longest]
+    return lines + [ends[[i, j]] for i, j in enumerate(away.argmin(axis=1)) if 0 < away[i, j] <= longest]
+
+
+def beside_today(line, today, road_m):
+    """line, moved sideways where it would touch today's road, so that both can be seen.
+
+    It keeps to one side for as long as it can.
+    """
+    xy = resample_line(line, road_m / 2)
+    points, across = [], []
+    for road in today:
+        road = resample_line(road if road[-1, 0] >= road[0, 0] else road[::-1], road_m / 4)
+        along = np.gradient(ndimage.gaussian_filter1d(road, 4, axis=0), axis=0)
+        points.append(road)
+        across.append(np.column_stack([-along[:, 1], along[:, 0]]) / np.hypot(*along.T)[:, None])
+    points, across = np.vstack(points), np.vstack(across)
+    tree = cKDTree(points)
+    _, near = tree.query(xy)
+    offset = ((xy - points[near]) * across[near]).sum(axis=1)
+    usual = ndimage.gaussian_filter1d(np.clip(offset, -3 * road_m, 3 * road_m), 25)
+    side = np.where(np.abs(offset) > 2.5 * road_m, np.sign(offset), np.where(usual < 0, -1, 1))
+    for _ in range(3):
+        away, near = tree.query(xy)
+        offset = side * ((xy - points[near]) * across[near]).sum(axis=1)
+        push = np.where(away < 2.0 * road_m, np.maximum(2.0 * road_m - offset, 0), 0)
+        # Ease in and out instead of stepping aside
+        push = ndimage.gaussian_filter1d(ndimage.maximum_filter1d(push, 5), 2) * (away < 4 * road_m)
+        xy = xy + (push * side)[:, None] * across[near]
+    smooth = ndimage.gaussian_filter1d(xy, 2, axis=0, mode="nearest")
+    smooth[[0, -1]] = xy[[0, -1]]   # still meet the next line
+    return smooth
 
 
 def level_lakes(dem, tf, lakes):
@@ -291,12 +357,18 @@ def render_close_up(name, features, path, width, samples, cells):
     near = [i for i in features.water_index.query(outline) if features.water[i].area > (3 * road_m) ** 2]
     water = [to_local(shapely.make_valid(features.water[i])) for i in near]
     dem = level_lakes(dem, local, [body for i, body in zip(near, water) if features.still[i]])
-    # Leave out where the old road is under the new one
-    beside = shapely.LineString(route).buffer(1.2 * road_m)
-    old = [shapely.difference(shapely.LineString(xy), to_local(beside))
-           for tag in stretch.old for line in features.old[tag] for xy in clip(line)]
-    old = shapely.line_merge(shapely.union_all(close_gaps(old, 6 * road_m))) if old else shapely.LineString()
-    old = [part for part in getattr(old, "geoms", [old]) if part.length > 4 * road_m]
+    # A road can carry several of the names
+    old = {line.wkb: line for tag in stretch.old for line in features.old[tag]}.values()
+    old = [xy for line in old for xy in clip(line)]
+    if stretch.old_branches:
+        whole = shapely.union_all([shapely.LineString(xy) for xy in close_gaps(old, 8 * road_m)])
+        whole = shapely.line_merge(shapely.difference(whole, shapely.MultiLineString(main).buffer(1.2 * road_m)))
+        parts = [g for g in getattr(whole, "geoms", [whole]) if g.length > 0]
+        ends = np.array([np.round(g.coords[k], 1) for g in parts for k in (0, -1)])
+        meets = [min((ends == np.round(g.coords[k], 1)).all(axis=1).sum() for k in (0, -1)) > 1 for g in parts]
+        old = [shapely.get_coordinates(g) for g, joined in zip(parts, meets) if joined or g.length > 3 * road_m]
+    elif old:
+        old = [beside_today(xy, main, road_m) for xy in one_old_road(old, main, road_m)]
     if stretch.old and not old:
         raise RuntimeError(f"No {stretch.old} near {stretch.title}")
 
@@ -321,19 +393,22 @@ def render_close_up(name, features, path, width, samples, cells):
                        distance=2.6 * across + lift / np.sin(tilt), focal_length=74,
                        height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples, sun_elevation=34,
                        sun_azimuth=300, sun_intensity=.10, sky_strength=.17, boundary_extension=True)
-    pieces = []
-    for line in old:
-        xy = resample_line(shapely.get_coordinates(line), 2 * cell)
-        col, row = ~local * xy.T
-        height = ndimage.map_coordinates(graded, [row - 0.5, col - 0.5], order=1, mode="nearest") * ELEV_SCALE
-        seen = view.visible(*xy.T, height, graded * ELEV_SCALE, local, clearance=6 * ELEV_SCALE)
-        seen = ndimage.median_filter(seen.astype(np.uint8), 41, mode="nearest") > 0
-        pixels = view.xyz(*xy.T, height)
-        for run in np.split(np.arange(len(xy)), np.flatnonzero(np.diff(seen)) + 1):
-            run = np.append(run, min(run[-1] + 1, len(xy) - 1))   # meet the next piece
-            pieces.append({"seen": bool(seen[run[0]]), "xy": np.round(pixels[run], 1).tolist()})
+    today = shapely.line_merge(shapely.union_all([shapely.LineString(xy) for xy in close_gaps(main, 3 * road_m)]))
+    today = [shapely.get_coordinates(g) for g in getattr(today, "geoms", [today]) if g.length > 0]
+    lines = {}
+    for kind, roads in (("old", old), ("today", today)):
+        lines[kind], ground = [], []
+        for xy in roads:
+            xy = resample_line(xy, road_m / 2)
+            col, row = ~local * xy.T
+            height = ndimage.map_coordinates(graded, [row - 0.5, col - 0.5], order=1, mode="nearest") * ELEV_SCALE
+            lines[kind].append(np.round(view.xyz(*xy.T, height), 1).tolist())
+            ground.append(np.column_stack([xy, height]))
+        if ground:
+            seen = view.visible(*np.vstack(ground)[::4].T, graded * ELEV_SCALE, local, clearance=6 * ELEV_SCALE)
+            print(f"  {name}: {1 - seen.mean():.0%} of the {kind} road is behind hills", flush=True)
     middle = view.xyz([across / 2, across / 2 + road_m], [shape[0] * cell / 2] * 2, [float(np.median(dem)) * ELEV_SCALE] * 2)
-    path.with_suffix(".old.json").write_text(json.dumps({"width": float(np.hypot(*(middle[1] - middle[0]))), "pieces": pieces}))
+    path.with_suffix(".roads.json").write_text(json.dumps({"width": float(np.hypot(*(middle[1] - middle[0]))), **lines}))
 
 
 def render_overview(features, path, width, samples):
@@ -357,14 +432,16 @@ def render_overview(features, path, width, samples):
                sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
 
-def lay_bands(image, lines, width, opacity, shadow=0.0):
-    """Lay see-through white bands with square ends along lines given in pixels."""
+def lay_bands(image, lines, width, opacity, shadow=0.0, color=(255, 255, 255)):
+    """Lay see-through bands with square ends along lines given in pixels."""
     fine = 4
     mask = Image.new("L", (image.width * fine, image.height * fine))
     d = ImageDraw.Draw(mask)
     for line in lines:
         line = shapely.LineString(np.array(line) * fine).simplify(0.8 * fine)
         band = line.buffer(width * fine / 2, cap_style="flat", join_style="mitre", mitre_limit=2)
+        if band.is_empty:   # shorter than a pixel
+            continue
         for part in getattr(band, "geoms", [band]):
             d.polygon(shapely.get_coordinates(part.exterior).ravel().tolist(), fill=255)
             for hole in part.interiors:
@@ -372,23 +449,23 @@ def lay_bands(image, lines, width, opacity, shadow=0.0):
     mask = mask.resize(image.size, Image.BOX)
     if shadow:
         image.paste((30, 12, 24), mask=mask.filter(ImageFilter.GaussianBlur(0.7 * width)).point(lambda v: round(v * shadow)))
-    image.paste((255, 255, 255), mask=mask.point(lambda v: round(v * opacity)))
+    image.paste(color, mask=mask.point(lambda v: round(v * opacity)))
 
 
 def finished_close_up(folder, name):
-    """A close-up with its old roads laid over it, cropped to the block."""
+    """A close-up with its roads laid over it, cropped to the block."""
     image = Image.open(folder / f"{name}.png").convert("RGB")
     ground_cover = np.asarray(image).max(axis=2) > 14
-    old = json.loads((folder / f"{name}.old.json").read_text())
-    for seen, opacity in ((False, 0.4), (True, 0.85)):
-        lay_bands(image, [p["xy"] for p in old["pieces"] if p["seen"] == seen], 0.85 * old["width"], opacity,
-                  0.5 if seen else 0)
+    roads = json.loads((folder / f"{name}.roads.json").read_text())
+    lay_bands(image, roads["today"], roads["width"], 0.0, shadow=0.6)   # its shadow only, under the old road
+    lay_bands(image, roads["old"], 1.05 * roads["width"], 0.95, color=OLD_KEY)
+    lay_bands(image, roads["today"], 0.9 * roads["width"], 1.0, color=NEW_KEY)
     image = np.asarray(image) * ground_cover[..., None]
     rows, cols = np.nonzero(ground_cover)
     return Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])
 
 
-def compose(folder, stretches, names, first=1, width=4500):
+def compose(folder, stretches, whole_roads, names, first=1, width=4500):
     """One page: title and overview on top, then the named close-ups three to a row, numbered from first."""
     margin, gap, columns, caption = 170, 90, 3, 360
     cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
@@ -401,6 +478,10 @@ def compose(folder, stretches, names, first=1, width=4500):
     ground = MapImage.load(folder / "overview.map.json")
     lay_bands(overview, [ground.xy(*np.array(stretches[name]["route"]).T) for name in names],
               900.0 * ground.px_per_unit, 0.5)
+    # The featured roads stand out from the others along their whole length
+    roads = {STRETCHES[name].road for name in names}
+    lay_bands(overview, [ground.xy(*np.array(line).T) for road in sorted(roads) for line in whole_roads[road]],
+              FEATURED_M * ground.px_per_unit, 0.85, color=(12, 8, 16))
     map_w = 2350
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
@@ -424,9 +505,9 @@ def compose(folder, stretches, names, first=1, width=4500):
     d.text((margin, 150), "THE\nWAY\nTHROUGH", font=font("Display-Bold", 340), fill=PAPER, spacing=10)
     d.text((margin + 8, 1330), "How the land around San Diego\nshapes its roads, old and new.", font=font("-Light", 88),
            fill=PAPER, spacing=26)
-    d.line([margin + 8, 1760, margin + 208, 1760], fill=(0, 0, 0), width=22)
-    d.rectangle([margin + 2, 1743, margin + 214, 1777], outline=MUTED, width=2)
-    d.line([margin + 8, 1850, margin + 208, 1850], fill=PAPER, width=18)
+    d.line([margin + 8, 1760, margin + 208, 1760], fill=NEW_KEY, width=22)
+    d.line([margin + 8, 1850, margin + 208, 1850], fill=OLD_KEY, width=22)
+    d.rectangle([margin + 2, 1833, margin + 214, 1867], outline=MUTED, width=2)
     d.text((margin + 250, 1760), "The road today", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     d.text((margin + 250, 1850), "The road before it", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     d.line([margin + 8, 1940, margin + 208, 1940], fill=WATER_KEY, width=18)
@@ -445,11 +526,12 @@ def compose(folder, stretches, names, first=1, width=4500):
             d.text((x + 116, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
                    "straight line", font=font("-Light", 44), fill=MUTED)
             if s.old_note:
-                d.line([x + 118, base + 218, x + 196, base + 218], fill=PAPER, width=12)
+                d.line([x + 118, base + 218, x + 196, base + 218], fill=OLD_KEY, width=18)
+                d.rectangle([x + 112, base + 206, x + 202, base + 230], outline=MUTED, width=2)
                 d.text((x + 222, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
         y += height + caption
     d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "
-           "wider than life. Old roads are shown where they survive. Data: Overture Maps, Terrain Tiles.", font=font("-Regular", 38), fill=MUTED)
+           "wider than life. Where today's road replaced the old one, they are drawn side by side. Data: Overture Maps, Terrain Tiles.", font=font("-Regular", 38), fill=MUTED)
     return poster
 
 
@@ -467,8 +549,14 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     facts = folder / "stretches.json"
     stretches = json.loads(facts.read_text()) if facts.exists() else {}
+    roads_file = folder / "whole_roads.json"
+    whole_roads = json.loads(roads_file.read_text()) if roads_file.exists() else {}
     if not args.compose_only:
         features = Features()
+        whole_roads = {road: [np.round(shapely.get_coordinates(line)).tolist()
+                              for line, tags in zip(features.lines, features.tags) if road in tags]
+                       for road in sorted({s.road for s in STRETCHES.values()})}
+        roads_file.write_text(json.dumps(whole_roads))
         for name, stretch in STRETCHES.items():
             route = features.route(stretch)
             stretches[name] = {"middle": route[len(route) // 2].tolist(), "route": np.round(route).tolist(),
@@ -486,7 +574,7 @@ def main():
         if missing:
             print(f"Page {page} still needs: {missing}")
             continue
-        poster = compose(folder, stretches, names, 1 + sum(map(len, PAGES[:page - 1])))
+        poster = compose(folder, stretches, whole_roads, names, 1 + sum(map(len, PAGES[:page - 1])))
         out = folder / f"san_diego_the_way_through_{page}.png"
         poster.save(out)
         print(f"Page {page}: {out} {poster.size}")
