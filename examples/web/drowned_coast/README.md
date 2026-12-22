@@ -9,7 +9,7 @@ change. Each moment shows its CO₂, and a chart puts CO₂ and sea level side b
 Tap the land to follow a drop of rain downhill to the sea, or press Rain for 500 at once.
 With the sea lowered, the drops carry on across the exposed shelf.
 
-"Compare futures" puts four CO₂ paths side by side for 2050, 2100 or 2150: a flood map of each, the
+"Compare futures" puts four CO₂ paths side by side for 2050, 2100 or 2150: flood maps of the coast from Oceanside to the border, the
 buildings and main roads an average high tide reaches, San Diego's own rainfall and heat
 projections, and the warming at which global tipping points could be crossed.
 

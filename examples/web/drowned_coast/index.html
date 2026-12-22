@@ -76,7 +76,10 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #cards article{border-top:4px solid var(--c);padding-top:10px;min-width:0}
 #cards h4{margin:0;font:600 16px Inter,sans-serif}
 #cards .air{color:var(--mute);font-size:13px;margin-top:2px}
-#cards canvas{display:block;width:100%;height:auto;margin:10px 0;border-radius:8px}
+#cards figure{margin:12px 0 0}#cards figcaption{font-size:13px;color:var(--mute);margin-bottom:5px}
+#cards .map{position:relative}#cards canvas{display:block;width:100%;height:auto;border-radius:8px}
+#cards .map span{position:absolute;transform:translateY(-50%);font:500 12px/1 Inter,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 6px #000;white-space:nowrap}
+#cards .air+dl{margin-top:9px}#cards dl+figure{margin-top:14px}#cards figure+dl{margin-top:14px}
 #cards dl{display:grid;grid-template-columns:1fr auto;gap:5px 10px;margin:0;font-size:13px}
 #cards dt{color:var(--mute)}#cards dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 #cards dd.big{font-weight:600;font-size:16px}#cards dt.big{align-self:center}
@@ -126,7 +129,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 <div id="hint">Click the land to drop rain · drag to move · scroll to zoom · right-drag or Ctrl-drag to turn and tilt</div>
 <dialog id="sheet" aria-labelledby="sheethead"><div class="in">
   <div class="top"><h2 id="sheethead">Four futures, side by side</h2><button class="shut" type="button" aria-label="Close">✕</button></div>
-  <p>Orange is ground that is dry at an average high tide today and under it in that year, from Mission Bay to the border.</p>
+  <p>Orange is ground that is dry at an average high tide today and under it in that year, from Oceanside to the border.</p>
   <div id="when" role="group" aria-label="Year"></div>
   <div id="cards"></div>
   <h3>San Diego has its own threshold</h3>
@@ -888,15 +891,21 @@ function makeChips() {
 // ---------- four futures side by side ----------
 const TONE = ["#f2dca6", "#eba94d", "#e8703a", "#e0486a"];
 const PLAIN = ["Low emissions", "Middle emissions", "Very high emissions", "Very high, ice fails fast"];
-const CROP = {u0: 0.45, u1: 0.72, v0: 0.525, v1: 0.84};
+// Two maps at one scale, as fractions of the heightmap. Names start (or, with left, end) at u, v.
+const COASTS = [
+  {title: "North coast", u0: 0.255, u1: 0.53, v0: 0.022, v1: 0.405, names: [["Oceanside", 0.335, 0.078], ["Carlsbad", 0.372, 0.122],
+    ["Encinitas", 0.40, 0.25, "left"], ["Del Mar", 0.445, 0.351, "left"]]},
+  {title: "Central and south", u0: 0.44, u1: 0.715, v0: 0.405, v1: 0.84, names: [["La Jolla", 0.475, 0.487], ["Mission Bay", 0.565, 0.545],
+    ["Coronado", 0.565, 0.70, "left"], ["Imperial Beach", 0.638, 0.80, "left"]]},
+];
 let inlet = null, yearShown = 2100;
 function exposed(key, rise) {   // beyond what the grid already puts under today's high tide
   const e = meta.exposure, x = Math.max(0, Math.min(e.rise_m.length - 1.001, rise / 0.1)), i = Math.floor(x);
   return e[key][i] + (x - i) * (e[key][i + 1] - e[key][i]) - e[key][0];
 }
 const about = n => { const s = n < 100 ? 10 : n < 1000 ? 50 : 100; return (Math.round(n / s) * s).toLocaleString("en-US"); };
-function drawFlood(canvas, rise) {
-  const x0 = Math.round(CROP.u0 * W), y0 = Math.round(CROP.v0 * H), w = Math.round(CROP.u1 * W) - x0, h = Math.round(CROP.v1 * H) - y0;
+function drawFlood(canvas, rise, area) {
+  const x0 = Math.round(area.u0 * W), y0 = Math.round(area.v0 * H), w = Math.round(area.u1 * W) - x0, h = Math.round(area.v1 * H) - y0;
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d"), out = ctx.createImageData(w, h), px = out.data;
   const now = meta.mean_sea_elevation_m + meta.high_tide_m, then = now + rise;
@@ -913,17 +922,24 @@ function drawFlood(canvas, rise) {
   }
   ctx.putImageData(out, 0, 0);
 }
+const mapFigure = k => a => {
+  const pc = v => (100 * v).toFixed(1) + "%", names = a.names.map(([text, u, v, left]) => {
+    const x = (u - a.u0) / (a.u1 - a.u0);
+    return `<span style="top:${pc((v - a.v0) / (a.v1 - a.v0))};${left ? "right:" + pc(1 - x) : "left:" + pc(x)}">${text}</span>`;
+  }).join("");
+  return `<figure><figcaption>${a.title}</figcaption><div class="map"><canvas role="img" aria-label="${a.title}, ground below high tide in ${yearShown}: ${PLAIN[k]}"></canvas>${names}</div></figure>`;
+};
 function drawCards() {
   $("cards").innerHTML = meta.san_diego_future.map((r, k) => {
     const m = onPath(r, "m", yearShown), f = meta.warming[k], row = (a, b, c = "") => `<dt class="${c}">${a}</dt><dd class="${c}">${b}</dd>`;
     return `<article style="--c:${TONE[k]}"><h4>${PLAIN[k]}</h4><div class="air">${Math.round(onPath(r, "ppm", yearShown)).toLocaleString("en-US")} ppm CO₂ in ${yearShown}</div>
-      <canvas role="img" aria-label="Ground below high tide in ${yearShown}: ${PLAIN[k]}"></canvas><dl>` +
+      <dl>` +
       row("Sea level", `+${m.toFixed(2)} m`, "big") + row("Buildings below high tide", about(exposed("buildings", m)), "big") +
-      row("Main roads below it", `${Math.round(exposed("road_km", m))} km`, "big") +
+      row("Main roads below it", `${Math.round(exposed("road_km", m))} km`, "big") + "</dl>" + COASTS.map(mapFigure(k)).join("") + "<dl>" +
       row("Warming by 2100", `${f.best} °C (${f.low}–${f.high})`) + row("Rain in a five-year storm", f.storm) +
       row("Hottest day, coast", f.hot) + row("Sea level in 2,000 years", f.long) + `</dl></article>`;
   }).join("");
-  $("cards").querySelectorAll("canvas").forEach((c, k) => drawFlood(c, onPath(meta.san_diego_future[k], "m", yearShown)));
+  $("cards").querySelectorAll("canvas").forEach((c, i) => drawFlood(c, onPath(meta.san_diego_future[Math.floor(i / COASTS.length)], "m", yearShown), COASTS[i % COASTS.length]));
   for (const b of $("when").children) b.setAttribute("aria-pressed", +b.textContent === yearShown);
   drawCliff();
 }
