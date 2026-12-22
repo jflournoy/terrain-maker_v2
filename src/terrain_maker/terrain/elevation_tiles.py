@@ -63,7 +63,8 @@ def fetch_tile(zoom: int, x: int, y: int, cache_dir, retries: int = 3) -> np.nda
                 response = requests.get(url, timeout=60)
                 response.raise_for_status()
                 break
-            except requests.exceptions.ConnectionError as err:
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+                    requests.exceptions.ChunkedEncodingError) as err:
                 if attempt == retries:
                     raise
                 logger.warning(f"{url} failed ({type(err).__name__}), retry {attempt + 1}/{retries}")

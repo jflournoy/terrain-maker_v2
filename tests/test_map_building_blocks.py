@@ -68,6 +68,21 @@ def test_tile_dem_puts_heights_where_they_belong_and_caches(tiles, tmp_path):
         elevation_tiles.tile_dem(BBOX, 10, UTM, 300, tmp_path / "c", path=path)
 
 
+def test_a_download_that_breaks_partway_is_tried_again(tiles, tmp_path, monkeypatch):
+    working, broken = elevation_tiles.requests.get, []
+
+    def get(url, timeout):
+        if not broken:
+            broken.append(url)
+            raise elevation_tiles.requests.exceptions.ChunkedEncodingError("cut off")
+        return working(url, timeout)
+
+    monkeypatch.setattr(elevation_tiles.requests, "get", get)
+    monkeypatch.setattr(elevation_tiles.time, "sleep", lambda s: None)
+    assert elevation_tiles.fetch_tile(10, 178, 413, tmp_path / "c").shape == (256, 256)
+    assert len(broken) == len(tiles) == 1
+
+
 def test_ocean_can_be_limited_to_named_borders_and_cleared_of_specks():
     z = np.full((9, 12), 10.0)
     z[:, :4] = -1
