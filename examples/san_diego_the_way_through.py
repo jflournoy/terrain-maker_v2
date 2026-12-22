@@ -284,7 +284,7 @@ def render_close_up(name, features, path, width, samples, cells):
 
 
 def render_overview(features, path, width, samples):
-    """The map of the whole road system, with the chosen stretches picked out."""
+    """The map of the whole road system. compose highlights the chosen stretches, whose routes are saved here."""
     dem, tf, _ = tile_dem(BBOX, 12, UTM_CRS, 40.0, TILE_CACHE, resampling=Resampling.average,
                           path=DATA_DIR / "dem_40m.tif")
     sea = detect_ocean_mask(dem, 1.0, borders=("left",), min_island_cells=3000).astype(np.float32)
@@ -293,17 +293,32 @@ def render_overview(features, path, width, samples):
     drawn_m = {"motorway": 300.0, "trunk": 240.0, "primary": 170.0, "secondary": 110.0, "tertiary": 70.0}
     layers = {"system": road_coverage([shapely.get_coordinates(line) for line in features.lines],
                                       [drawn_m[c] for c in features.classes], tf, dem.shape),
-              "edge": road_coverage(routes, [1000.0] * len(routes), tf, dem.shape),
-              "roads": road_coverage(routes, [560.0] * len(routes), tf, dem.shape), "sea": sea}
+              "sea": sea}
 
-    def colors(z, system, edge, roads, sea):
+    def colors(z, system, sea):
         rgb = shoreline_colormap(z / ELEV_SCALE, sea, **roads_map.COLORS) / 255.0
-        rgb = paint(paint(rgb, system, roads_map.ROAD_RGB, 0.7), edge, OLD_RGB, 0.85)
-        return (paint(rgb, roads, (.07, .06, .09)) * 255).astype(np.uint8)
+        return (paint(rgb, system, roads_map.ROAD_RGB, 0.7) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, tf, UTM_CRS, colors, layers, target_vertices=6_000_000, elevation_scale=ELEV_SCALE)
     render_map(terrain, path, width, round(width * dem.shape[0] / dem.shape[1]), height_scale=7.5, samples=samples,
                sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
+    path.with_suffix(".routes.json").write_text(json.dumps([np.round(route).tolist() for route in routes]))
+
+
+def highlight(image, ground, routes, width_m, opacity):
+    """Lay a see-through white band with square ends along each route of a map image."""
+    fine = 4
+    mask = Image.new("L", (image.width * fine, image.height * fine))
+    d = ImageDraw.Draw(mask)
+    for route in routes:
+        line = shapely.LineString(ground.xy(*np.array(route).T) * fine).simplify(1.5 * fine)
+        band = line.buffer(width_m * ground.px_per_unit * fine / 2, cap_style="flat", join_style="mitre", mitre_limit=2)
+        for part in getattr(band, "geoms", [band]):
+            d.polygon(shapely.get_coordinates(part.exterior).ravel().tolist(), fill=255)
+            for hole in part.interiors:
+                d.polygon(shapely.get_coordinates(hole).ravel().tolist(), fill=0)
+    mask = mask.resize(image.size, Image.BOX).point(lambda v: round(v * opacity))
+    image.paste((255, 255, 255), mask=mask)
 
 
 def compose(folder, stretches, width=4500):
@@ -319,6 +334,7 @@ def compose(folder, stretches, width=4500):
         blocks.append((image, Image.fromarray((np.asarray(image).max(axis=2) > 14).astype(np.uint8) * 255)))
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
+    highlight(overview, ground, json.loads((folder / "overview.routes.json").read_text()), 1500.0, 0.6)
     map_w = 2350
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
