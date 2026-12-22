@@ -4,7 +4,7 @@ The Way Through: how the land around San Diego shapes its roads, old and new.
 
 A map shows the whole road system and picks out twelve stretches; each close-up is a tilted
 block of terrain along one of them, turned so that the road runs across the picture. Where a
-stretch replaced an older road, what is left of that one is drawn as a white dashed line.
+stretch replaced an older road, what is left of that one is drawn as a see-through white line.
 
 Requires bpy, networkx, pyarrow and a network connection the first time. Usage:
     python examples/san_diego_the_way_through.py
@@ -21,7 +21,6 @@ from typing import NamedTuple, Optional, Tuple
 import networkx as nx
 import numpy as np
 import shapely
-import shapely.ops
 from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio import Affine
@@ -50,7 +49,7 @@ ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
 ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.08, .08, .10), (.36, .76, .72), (.45, .85, .80), (.3, .3, .32)
-OLD_RGB = (1.0, 0.99, 0.95)
+OLD_RGB, OLD_KEY = (1.0, 1.0, 1.0), (176, 172, 172)
 
 
 class Stretch(NamedTuple):
@@ -200,16 +199,6 @@ def block_dem(tf, shape, cell):
     return dem, shapely.Polygon(corners)
 
 
-def dashes(lines, on_m, off_m):
-    """Pieces of lines, on_m long and off_m apart, with lines that meet joined first."""
-    merged = shapely.line_merge(shapely.union_all(lines))
-    pieces = []
-    for line in getattr(merged, "geoms", [merged]):
-        for start in np.arange(0, line.length, on_m + off_m):
-            pieces.append(shapely.get_coordinates(shapely.ops.substring(line, start, min(start + on_m, line.length))))
-    return pieces
-
-
 def paint(rgb, cover, color, opacity=1.0):
     part = opacity * np.clip(cover, 0, 1)[..., None]
     return rgb * (1 - part) + np.array(color) * part
@@ -255,7 +244,7 @@ def render_close_up(name, features, path, width, samples, cells):
     old = [part for line in old for part in getattr(line, "geoms", [line]) if part.length > 0]
     if stretch.old and not old:
         raise RuntimeError(f"No {stretch.old} near {stretch.title}")
-    old = dashes(old, 5 * road_m, 2.6 * road_m) if old else []
+    old = [shapely.get_coordinates(part) for part in old]
 
     def cover(lines, line_m):
         return road_coverage(lines, [line_m] * len(lines), local, shape)
@@ -263,12 +252,12 @@ def render_close_up(name, features, path, width, samples, cells):
     graded = grade_roads(dem, local, main, width_m=road_m, shoulder_m=road_m, max_cut_m=25)
     layers = {"water": (rasterize(water, out_shape=shape, transform=local) if water else np.zeros(shape)).astype(np.float32),
               "others": cover(others, 0.28 * road_m), "river": cover(river, 0.9 * road_m), "main": cover(main, road_m),
-              "old_edge": cover(old, 1.35 * road_m), "old": cover(old, 0.75 * road_m)}
+              "old": cover(old, 0.9 * road_m)}
 
-    def colors(z, water, others, river, main, old_edge, old):
+    def colors(z, water, others, river, main, old):
         rgb = shoreline_colormap(z / ELEV_SCALE, np.zeros(z.shape), **roads_map.COLORS) / 255.0
         rgb = paint(paint(rgb, water, WATER_RGB), others, OTHER_RGB, 0.35)
-        rgb = paint(paint(paint(rgb, river, RIVER_RGB), old_edge, ROAD_RGB, 0.45), old, OLD_RGB)
+        rgb = paint(paint(rgb, river, RIVER_RGB), old, OLD_RGB, 0.65)
         return (paint(rgb, main, ROAD_RGB) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, local, UTM_CRS, colors, layers, target_vertices=int(1.1 * dem.size),
@@ -360,8 +349,7 @@ def compose(folder, stretches, width=4500):
            fill=PAPER, spacing=26)
     d.line([margin + 8, 1760, margin + 208, 1760], fill=(0, 0, 0), width=22)
     d.rectangle([margin + 2, 1743, margin + 214, 1777], outline=MUTED, width=2)
-    for x in (0, 76, 152):
-        d.line([margin + 8 + x, 1850, margin + 56 + x, 1850], fill=PAPER, width=16)
+    d.line([margin + 8, 1850, margin + 208, 1850], fill=OLD_KEY, width=18)
     d.text((margin + 250, 1760), "The road today", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     d.text((margin + 250, 1850), "The road before it", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     y = top
@@ -377,8 +365,7 @@ def compose(folder, stretches, width=4500):
             d.text((x + 100, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
                    "straight line", font=font("-Light", 44), fill=MUTED)
             if s.old_note:
-                for k in range(3):
-                    d.line([x + 102 + 30 * k, base + 218, x + 120 + 30 * k, base + 218], fill=PAPER, width=8)
+                d.line([x + 102, base + 218, x + 180, base + 218], fill=OLD_KEY, width=12)
                 d.text((x + 206, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
         y += height + caption
     d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "
