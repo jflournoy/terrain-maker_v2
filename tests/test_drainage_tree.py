@@ -1,0 +1,102 @@
+"""Least-cost drainage trees."""
+
+import numpy as np
+import pytest
+
+from terrain_maker.terrain.hydrology.drainage_tree import (
+    downstream_path, drainage_tree, trace_channels, upstream_total)
+
+
+def edge(shape):
+    m = np.zeros(shape, bool)
+    m[0], m[-1], m[:, 0], m[:, -1] = True, True, True, True
+    return m
+
+
+def test_every_cell_drains_and_area_is_conserved():
+    z = np.random.default_rng(1).random((60, 80))
+    tree = drainage_tree(z, edge(z.shape))
+    area = upstream_total(tree)
+    assert len(tree.order) == z.size
+    assert area.ravel()[tree.parent == -1].sum() == z.size
+
+
+def test_a_tilted_valley_gathers_on_its_floor():
+    y, x = np.mgrid[0:41, 0:100]
+    z = np.abs(y - 20) + 0.1 * x
+    out = np.zeros(z.shape, bool)
+    out[20, 0] = True
+    tree = drainage_tree(z, out)
+    area = upstream_total(tree)
+    assert area[20, 0] == z.size
+    # Not the last column: it is the divide, where no cell has anything upstream
+    assert (area[:, :-1].argmax(axis=0) == 20).all()
+    _, dist = downstream_path(tree, 10.0)
+    assert dist[20, 50] == pytest.approx(500)
+
+
+def test_a_pit_is_left_by_its_lowest_way_out():
+    z = np.full((9, 15), 10.0)
+    z[4, 1:12] = [3, 4, 5, 6, 7, 6, 4, 2, 1, 2, 4]
+    out = np.zeros(z.shape, bool)
+    out[4, 0] = True
+    tree = drainage_tree(z, out)
+    i, path = 4 * 15 + 9, []
+    while i >= 0:
+        path.append(i % 15)
+        assert i // 15 == 4
+        i = tree.parent[i]
+    assert path == list(range(9, -1, -1))
+
+
+def test_ridges_run_along_the_crest_through_saddles():
+    y, x = np.mgrid[0:61, 0:200]
+    crest = 100 + 30 * np.cos(2 * np.pi * x / 60) + 0.05 * x
+    z = crest - 2.0 * np.abs(y - 30)
+    summit = np.zeros(z.shape, bool)
+    summit[np.unravel_index(z.argmax(), z.shape)] = True
+    tree = drainage_tree(-z, summit)
+    area = upstream_total(tree)
+    assert (area[:, 5:170].argmax(axis=0) == 30).all()
+
+
+def test_two_seas_and_inactive_cells():
+    x = np.tile(np.arange(21.0), (5, 1))
+    z = 10 - np.abs(x - 10)
+    out = np.zeros(z.shape, bool)
+    out[:, 0] = out[:, -1] = True
+    active = np.ones(z.shape, bool)
+    active[2, 5] = False
+    root, dist = downstream_path(drainage_tree(z, out, active), 1.0)
+    assert (root[:, 3] % 21 == 0).all() and (root[:, 17] % 21 == 20).all()
+    assert root[2, 5] == -1 and np.isnan(dist[2, 5])
+
+
+def test_channels_cover_the_network_without_repeats_and_connect():
+    z = np.random.default_rng(2).random((80, 80)) + np.linspace(0, 3, 80)
+    out = np.zeros(z.shape, bool)
+    out[:, 0] = True
+    tree = drainage_tree(z, out)
+    area = upstream_total(tree)
+    lines = trace_channels(tree, area, 20)
+    assert set(np.concatenate(lines)) >= set(np.flatnonzero((area >= 20).ravel() & (tree.parent != -1)))
+    for l in lines:
+        assert (tree.parent[l[1:]] == l[:-1]).all()
+    own = np.concatenate([l[1:] for l in lines])
+    assert len(own) == len(set(own))
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    (dict(outlets=np.zeros((4, 4), bool)), "No active outlet"),
+    (dict(outlets=np.ones((3, 4), bool)), "same 2D shape"),
+])
+def test_errors(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        drainage_tree(np.zeros((4, 4)), **kwargs)
+
+
+def test_nan_is_an_error():
+    z = np.zeros((4, 4))
+    z[1, 1] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        drainage_tree(z, np.ones((4, 4), bool))
