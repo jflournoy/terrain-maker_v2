@@ -4,7 +4,9 @@ San Diego's mountain roads, drawn the way the terrain shaped them.
 
 Surveyed road lines look jittery at map scale. This map smooths each road by an amount set
 by the ground: long calm curves across open country, true bends (slightly exaggerated)
-where a canyon, hillside or pass dictated the line. See terrain_maker.terrain.road_styling.
+where a canyon, hillside or pass dictated the line, and nearly the surveyed line where a
+road winds up a grade. Roads are graded into the terrain and colored on the mesh, so the
+render's light falls on them. See terrain_maker.terrain.road_styling.
 
 Data (downloaded and cached):
 - Elevation: AWS Terrain Tiles, zoom 12.
@@ -14,7 +16,7 @@ Data (downloaded and cached):
 Requires bpy. Usage:
     python examples/san_diego_mountain_roads.py
     python examples/san_diego_mountain_roads.py --no-render      # roads on a 2D hillshade
-    python examples/san_diego_mountain_roads.py --compose-only   # redraw roads on the last render
+    python examples/san_diego_mountain_roads.py --compose-only   # redraw the pass marks on the last render
 """
 
 import argparse
@@ -31,7 +33,6 @@ from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio import Affine
 from rasterio.warp import Resampling, reproject
-from scipy import ndimage
 
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
@@ -45,7 +46,7 @@ from terrain_maker.terrain.core import (  # noqa: E402
     setup_hdri_lighting, setup_render_settings)
 from terrain_maker.terrain.materials import apply_colormap_material  # noqa: E402
 from terrain_maker.terrain.road_styling import (  # noqa: E402
-    find_passes, resample_line, route_centerlines, stylize_network)
+    find_passes, grade_roads, resample_line, road_coverage, route_centerlines, stylize_network)
 from terrain_maker.terrain.scene_setup import (  # noqa: E402
     create_background_plane, frame_camera_to_objects)
 
@@ -59,6 +60,12 @@ OVERTURE_RELEASE = "2026-12-16.0"
 OVERTURE_ROOT = f"overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=transportation/type=segment"
 ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary")
 
+# Half the carriageway gap to close, by class. Two-lane roads need little, and a larger
+# value would fuse their switchbacks.
+MERGE_M = {"motorway": 70.0, "trunk": 70.0, "primary": 25.0, "secondary": 25.0}
+SPACING_M = 25.0
+STYLE = {"open_m": 5000.0, "round_m": 1000.0, "exaggerate": 0.25}
+
 # Most important first: later roads are pinned to earlier ones where they meet
 ROUTES = ([("US:I", r) for r in ("8", "5", "15", "805")]
           + [("US:CA", r) for r in ("78", "79", "94", "67", "52", "56", "125", "163", "54", "905",
@@ -69,9 +76,11 @@ ROUTES = ([("US:I", r) for r in ("8", "5", "15", "805")]
 LAND_CMAP = LinearSegmentedColormap.from_list("backcountry", [
     (0.00, (0.17, 0.25, 0.27)), (0.35, (0.31, 0.38, 0.35)),
     (0.70, (0.55, 0.56, 0.47)), (1.00, (0.84, 0.81, 0.71))])
-INTERSTATE_RGB = (255, 176, 74)
-ROAD_RGB = (255, 232, 184)
-CASING_RGB = (22, 18, 16)
+INTERSTATE_RGB = (0.98, 0.72, 0.38)
+ROAD_RGB = (0.97, 0.88, 0.70)
+ROAD_ALPHA = 0.72
+INTERSTATE_M, ROAD_M = 210.0, 140.0   # drawn widths on the ground
+HALO_RGB = (22, 18, 16)
 
 
 def load_dem():
@@ -98,8 +107,11 @@ def load_dem():
 
 
 def fetch_routes():
-    """Numbered-route segments from Overture as {"network|ref": [[[lon, lat], ...], ...]}, cached."""
-    path = DATA_DIR / f"routes_{OVERTURE_RELEASE}.json"
+    """Numbered-route segments from Overture, cached.
+
+    Returns {"network|ref": [{"class": str, "line": [[lon, lat], ...]}, ...]}.
+    """
+    path = DATA_DIR / f"segments_{OVERTURE_RELEASE}.json"
     if path.exists():
         return json.loads(path.read_text())
     import os
@@ -142,7 +154,7 @@ def fetch_routes():
                 continue
             for key in {(r["network"], r["ref"]) for r in row["routes"] or []} & wanted:
                 routes.setdefault("|".join(key), []).append(
-                    list(shapely.from_wkb(row["geometry"]).coords))
+                    {"class": row["class"], "line": list(shapely.from_wkb(row["geometry"]).coords)})
     missing = [r for r in ROUTES if "|".join(r) not in routes]
     if missing:
         raise RuntimeError(f"Overture {OVERTURE_RELEASE} has no segments here for {missing}")
@@ -159,102 +171,92 @@ def style_roads(dem, tf):
     frame = shapely.box(left + EDGE_M, bottom + EDGE_M, right - EDGE_M, top - EDGE_M)
     keys, lines = [], []
     for key in ROUTES:
-        segs = [np.column_stack(to_utm.transform(*np.array(g).T)) for g in routes["|".join(key)]]
-        clipped = shapely.intersection(shapely.union_all([shapely.LineString(g) for g in segs]), frame)
-        parts = [np.array(p.coords) for p in getattr(clipped, "geoms", [clipped]) if p.length > 0]
+        parts, merge = [], []
+        for seg in routes["|".join(key)]:
+            line = shapely.LineString(np.column_stack(to_utm.transform(*np.array(seg["line"]).T)))
+            clipped = shapely.intersection(line, frame)
+            for p in getattr(clipped, "geoms", [clipped]):
+                if p.length > 0:
+                    parts.append(np.array(p.coords))
+                    merge.append(MERGE_M[seg["class"]])
         if not parts:
             continue
-        for line in route_centerlines(parts, merge_m=70, min_length_m=3000):
+        for line in route_centerlines(parts, merge_m=merge, cell_m=10.0, min_length_m=3000):
             edge = shapely.LineString(line).distance(frame.exterior) < 200
-            if edge and len(line) * 20 < 10_000:
+            if edge and shapely.LineString(line).length < 10_000:
                 continue  # a stub that only clips the frame
             keys.append(key)
-            lines.append(resample_line(line, 50))
-    roads = stylize_network(lines, dem, tf)
+            lines.append(resample_line(line, SPACING_M))
+    roads = stylize_network(lines, dem, tf, **STYLE)
     for key, road in zip(keys, roads):
         road["key"] = key
         road["passes"] = find_passes(road["surveyed"], dem, tf)
     return roads
 
 
-def draw_roads(image, roads, to_xy, px_per_m, which="styled"):
-    """Roads over a relief image, shaded by it so they sit in the ground rather than on it."""
-    ss = 3
-    w, h = image.size
-    unit = 75 * px_per_m * ss   # one unit of line weight: 75 m on the ground
-    base = np.asarray(image.convert("RGB")).astype(np.float32)
-    lum = ndimage.gaussian_filter(base.mean(axis=2), 1.5)
-    local = lum / np.maximum(ndimage.gaussian_filter(lum, 60), 1)
+def road_layers(roads, dem, tf, which):
+    """The DEM with roads graded into it, and how much of each cell minor and major roads cover."""
+    lines = [r[which] for r in roads]
+    graded = grade_roads(dem, tf, lines, width_m=ROAD_M, shoulder_m=110.0, max_cut_m=15.0)
+    cover = {}
+    for name, major in (("minor", False), ("major", True)):
+        chosen = [r for r in roads if (r["key"][0] == "US:I") == major]
+        # Thinner on winding climbs, so close switchbacks stay apart
+        width = [(INTERSTATE_M if major else ROAD_M) * (1 - 0.3 * r["winding"]) for r in chosen]
+        cover[name] = road_coverage([r[which] for r in chosen], width, tf, dem.shape)
+    return graded, cover
 
-    def layer(weights, pick):
-        m = Image.new("L", (w * ss, h * ss))
-        for road in roads:
-            if not pick(road):
-                continue
-            stroke = shapely.LineString(np.asarray(to_xy(road[which])) * ss).buffer(weights(road) / 2)
-            for part in getattr(stroke, "geoms", [stroke]):
-                holes = Image.new("L", m.size)
-                h_draw = ImageDraw.Draw(holes)
-                h_draw.polygon(list(part.exterior.coords), fill=255)
-                for ring in part.interiors:
-                    h_draw.polygon(list(ring.coords), fill=0)
-                m.paste(255, (0, 0), holes)
-        return np.asarray(m.resize((w, h), Image.LANCZOS)).astype(np.float32)[..., None] / 255
 
-    interstate = lambda r: r["key"][0] == "US:I"
-    weight = lambda r: (5.2 if interstate(r) else 3.0) * unit
-    shadow = layer(lambda r: weight(r) + 3.5 * unit, lambda r: True)
-    shadow = ndimage.gaussian_filter(shadow, (2.5, 2.5, 0))
-    out = base * (1 - 0.55 * shadow)
-    casing = layer(lambda r: weight(r) + 1.8 * unit, lambda r: True)
-    out = out * (1 - 0.8 * casing) + np.array(CASING_RGB) * 0.8 * casing
-    shade = np.clip(0.55 + 0.45 * local, 0.72, 1.0)[..., None]
-    for pick, rgb in ((lambda r: not interstate(r), ROAD_RGB), (interstate, INTERSTATE_RGB)):
-        core = layer(weight, pick)
-        out = out * (1 - core) + np.array(rgb) * shade * core
-    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+def map_colors(dem_scaled, minor, major):
+    """Land by elevation, with roads as a warm tint of the ground they cross."""
+    t = np.clip(dem_scaled / ELEV_SCALE / 1900.0, 0, 1) ** 0.8
+    rgb = LAND_CMAP(t)[..., :3]
+    for cover, tint in ((minor, ROAD_RGB), (major, INTERSTATE_RGB)):
+        a = ROAD_ALPHA * np.clip(cover, 0, 1)[..., None]
+        rgb = rgb * (1 - a) + np.array(tint) * a
+    return (rgb * 255).astype(np.uint8)
 
 
 def draw_passes(image, roads, to_xy, px_per_m):
     """The mapmaker's pass mark: two arcs facing across the road, with the elevation."""
-    d = ImageDraw.Draw(image)
-    size = 700 * px_per_m
-    font = _font("Inter-Medium.otf", max(14, round(720 * px_per_m)))
+    veil = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(veil)
+    size = 480 * px_per_m
+    font = _font("Inter-Medium.otf", max(13, round(620 * px_per_m)))
     seen = []
     for road in roads:
         line = np.asarray(to_xy(road["styled"]))
         for p in road["passes"]:
             i = p["index"]
             c = line[i]
-            if any(np.hypot(*(c - s)) < 4 * size for s in seen):
+            if any(np.hypot(*(c - s)) < 6 * size for s in seen):
                 continue
             seen.append(c)
-            t = line[min(i + 8, len(line) - 1)] - line[max(i - 8, 0)]
+            t = line[min(i + 16, len(line) - 1)] - line[max(i - 16, 0)]
             t = t / np.hypot(*t)
             n = np.array([-t[1], t[0]])
             u = np.linspace(-1, 1, 15)
             for side in (1, -1):
                 arc = c + side * n * size * (0.55 + 0.5 * u[:, None] ** 2) + t * size * u[:, None]
                 pts = [tuple(q) for q in arc]
-                d.line(pts, fill=CASING_RGB, width=round(0.42 * size), joint="curve")
-                d.line(pts, fill=(255, 255, 255), width=max(2, round(0.2 * size)), joint="curve")
+                d.line(pts, fill=(*HALO_RGB, 90), width=round(0.45 * size), joint="curve")
+                d.line(pts, fill=(255, 250, 240, 200), width=max(2, round(0.18 * size)), joint="curve")
             side = n if n[0] > 0 else -n
-            d.text(tuple(c + side * size * 1.9), f"{p['elevation_m']:,.0f} m", font=font, fill="white",
-                   anchor="lm", stroke_width=3, stroke_fill=CASING_RGB)
+            d.text(tuple(c + side * size * 1.9), f"{p['elevation_m']:,.0f} m", font=font,
+                   fill=(255, 250, 240, 225), anchor="lm", stroke_width=2, stroke_fill=(*HALO_RGB, 130))
+    image.paste(veil, (0, 0), veil)
 
 
-def land_colors(dem_scaled):
-    t = np.clip(dem_scaled / ELEV_SCALE / 1900.0, 0, 1) ** 0.8
-    return (LAND_CMAP(t)[..., :3] * 255).astype(np.uint8)
-
-
-def render(dem, tf, args):
+def render(dem, cover, tf, args):
+    """dem already has the roads graded in; cover colors them on the mesh."""
     terrain = Terrain(dem, tf, dem_crs=UTM_CRS)
     terrain.configure_for_target_vertices(args.target_vertices, method="average")
     terrain.add_transform(flip_raster(axis="horizontal"))
     terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
     terrain.apply_transforms()
-    terrain.set_color_mapping(land_colors, source_layers=["dem"])
+    for name, layer in cover.items():
+        terrain.add_data_layer(name, layer, tf, crs=UTM_CRS, target_layer="dem")
+    terrain.set_color_mapping(map_colors, source_layers=["dem", "minor", "major"])
     clear_scene()
     mesh = terrain.create_mesh(scale_factor=MESH_SCALE_FACTOR, height_scale=args.height_scale,
                                center_model=True, boundary_extension=False)
@@ -280,8 +282,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_roads")
     p.add_argument("--no-render", action="store_true", help="Draw on a 2D hillshade, without Blender")
-    p.add_argument("--compose-only", action="store_true", help="Redraw the roads on the last render")
-    p.add_argument("--target-vertices", type=float, default=3e6)
+    p.add_argument("--compose-only", action="store_true", help="Redraw the pass marks on the last render")
+    p.add_argument("--target-vertices", type=float, default=6e6)
     p.add_argument("--height-scale", type=float, default=10.0)
     p.add_argument("--samples", type=int, default=48)
     p.add_argument("--width", type=int, default=3200)
@@ -298,38 +300,44 @@ def main():
     roads = style_roads(dem, tf)
     for r in roads:
         shift = np.hypot(*(r["styled"] - r["surveyed"]).T)
-        print(f"  {r['key'][1]:>4}  {50 * len(shift) / 1000:4.0f} km  dictated {r['control'].mean():4.0%}  "
+        print(f"  {r['key'][1]:>4}  {SPACING_M * len(shift) / 1000:4.0f} km  dictated {r['control'].mean():4.0%}  "
               f"moved {np.median(shift):3.0f} m median, {shift.max():3.0f} m max  "
               f"passes {[round(q['elevation_m']) for q in r['passes']]}")
 
+    def finish(relief, to_xy, px_per_m, name):
+        draw_passes(relief, roads, to_xy, px_per_m)
+        relief.save(args.output_dir / name)
+        print(f"Map: {args.output_dir / name}")
+
     if args.no_render:
-        shade = LightSource(315, 35).hillshade(dem, vert_exag=2.5, dx=CELL_M, dy=CELL_M)
-        rgb = land_colors(dem * ELEV_SCALE) * (0.35 + 0.8 * shade[..., None])
-        relief = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
         px_per_m = args.width / (dem.shape[1] * CELL_M)
-        relief = relief.resize((args.width, round(dem.shape[0] * CELL_M * px_per_m)), Image.LANCZOS)
         inverse = ~tf
 
         def to_xy(xy):
             c, r = inverse * (xy[:, 0], xy[:, 1])
             return np.column_stack([c, r]) * CELL_M * px_per_m
-    else:
-        if not args.compose_only:
-            render(dem, tf, args)
-        relief = Image.open(args.output_dir / "roads_render.png").convert("RGB")
-        geo_px, px_per_m = _image_affine(json.loads((args.output_dir / "anchors.json").read_text()))
-        to_geo = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
 
-        def to_xy(xy):
-            lon, lat = to_geo.transform(xy[:, 0], xy[:, 1])
-            return np.array([geo_px(a, o) for a, o in zip(lat, lon)])
+        for which in ("surveyed", "styled"):
+            graded, cover = road_layers(roads, dem, tf, which)
+            shade = LightSource(300, 30).hillshade(graded, vert_exag=3, dx=CELL_M, dy=CELL_M)
+            rgb = map_colors(graded * ELEV_SCALE, cover["minor"], cover["major"]) * (0.35 + 0.8 * shade[..., None])
+            relief = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
+            relief = relief.resize((args.width, round(dem.shape[0] * CELL_M * px_per_m)), Image.LANCZOS)
+            finish(relief, to_xy, px_per_m, f"preview_{which}.png")
+        return 0
 
-    before = draw_roads(relief, roads, to_xy, px_per_m, which="surveyed")
-    before.save(args.output_dir / "roads_surveyed.png")
-    after = draw_roads(relief, roads, to_xy, px_per_m)
-    draw_passes(after, roads, to_xy, px_per_m)
-    after.save(args.output_dir / "roads_styled.png")
-    print(f"Map: {args.output_dir / 'roads_styled.png'}")
+    if not args.compose_only:
+        graded, cover = road_layers(roads, dem, tf, "styled")
+        render(graded, cover, tf, args)
+    relief = Image.open(args.output_dir / "roads_render.png").convert("RGB")
+    geo_px, px_per_m = _image_affine(json.loads((args.output_dir / "anchors.json").read_text()))
+    to_geo = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
+
+    def to_xy(xy):
+        lon, lat = to_geo.transform(xy[:, 0], xy[:, 1])
+        return np.array([geo_px(a, o) for a, o in zip(lat, lon)])
+
+    finish(relief, to_xy, px_per_m, "roads_map.png")
     return 0
 
 
