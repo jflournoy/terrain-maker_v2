@@ -27,6 +27,7 @@ from pathlib import Path
 import bpy  # noqa: F401
 import numpy as np
 import rasterio
+from scipy import ndimage
 import shapely
 from matplotlib.colors import LightSource, LinearSegmentedColormap
 from PIL import Image, ImageDraw
@@ -73,12 +74,14 @@ ROUTES = ([("US:I", r) for r in ("8", "5", "15", "805")]
           + [("US:CA:CR", r) for r in ("S2", "S1", "S6", "S22", "S3")])
 
 # The landscape is the subject. Lightness rises steadily with height, while hue runs from
-# teal valleys through sage to ochre and cream peaks; the roads are a quiet gray.
+# pale sage at the shore through gold to warm cream peaks. All land is bright and only the
+# sea is dark; the roads are a quiet gray.
 LAND_CMAP = LinearSegmentedColormap.from_list("backcountry", [
-    (0.00, (0.09, 0.27, 0.34)), (0.25, (0.19, 0.42, 0.41)), (0.45, (0.47, 0.55, 0.38)),
-    (0.65, (0.78, 0.62, 0.36)), (0.82, (0.91, 0.72, 0.48)), (1.00, (0.98, 0.91, 0.78))])
-INTERSTATE_RGB = (0.52, 0.52, 0.53)
-ROAD_RGB = (0.48, 0.48, 0.49)
+    (0.00, (0.50, 0.68, 0.56)), (0.20, (0.62, 0.74, 0.54)), (0.42, (0.80, 0.78, 0.52)),
+    (0.65, (0.92, 0.78, 0.54)), (0.82, (0.96, 0.84, 0.68)), (1.00, (0.99, 0.95, 0.88))])
+SEA_RGB = (0.07, 0.20, 0.30)
+INTERSTATE_RGB = (0.36, 0.36, 0.37)
+ROAD_RGB = (0.42, 0.42, 0.43)
 ROAD_ALPHA = 0.85
 INTERSTATE_M, ROAD_M = 170.0, 105.0   # drawn widths on the ground
 HALO_RGB = (22, 18, 16)
@@ -205,13 +208,23 @@ def road_layers(roads, dem, tf, which):
         # Thinner on winding climbs, so close switchbacks stay apart
         width = [(INTERSTATE_M if major else ROAD_M) * (1 - 0.3 * r["winding"]) for r in chosen]
         cover[name] = road_coverage([r[which] for r in chosen], width, tf, dem.shape)
+    # The desert floor dips below sea level too, so the sea is what joins the west edge
+    water, _ = ndimage.label(dem <= 1.0)
+    edge = np.unique(water[:, 0])
+    sea = np.isin(water, edge[edge > 0])
+    # The surf zone in the tiles is speckled; specks of "land" under 2 km2 join the sea
+    land, _ = ndimage.label(~sea)
+    sea |= (np.bincount(land.ravel())[land] * CELL_M ** 2 < 2e6)
+    cover["sea"] = sea.astype(np.float32)
     return graded, cover
 
 
-def map_colors(dem_scaled, minor, major):
+def map_colors(dem_scaled, minor, major, sea):
     """Land by elevation, with roads as a gray tint of the ground they cross."""
     t = np.clip(dem_scaled / ELEV_SCALE / 1900.0, 0, 1) ** 0.8
     rgb = LAND_CMAP(t)[..., :3]
+    a = np.clip(sea, 0, 1)[..., None]
+    rgb = rgb * (1 - a) + np.array(SEA_RGB) * a
     for cover, tint in ((minor, ROAD_RGB), (major, INTERSTATE_RGB)):
         a = ROAD_ALPHA * np.clip(cover, 0, 1)[..., None]
         rgb = rgb * (1 - a) + np.array(tint) * a
@@ -284,8 +297,8 @@ def main():
     p.add_argument("--width", type=int, default=3200)
     p.add_argument("--height", type=int, default=1984)
     p.add_argument("--sun-elevation", type=float, default=42.0)
-    p.add_argument("--sun-intensity", type=float, default=0.14)
-    p.add_argument("--sky-strength", type=float, default=0.25)
+    p.add_argument("--sun-intensity", type=float, default=0.12)
+    p.add_argument("--sky-strength", type=float, default=0.2)
     p.add_argument("--sun-azimuth", type=float, default=315.0)
     args = p.parse_args()
     args.target_vertices = int(args.target_vertices)
@@ -315,7 +328,7 @@ def main():
         for which in ("surveyed", "styled"):
             graded, cover = road_layers(roads, dem, tf, which)
             shade = LightSource(300, 30).hillshade(graded, vert_exag=3, dx=CELL_M, dy=CELL_M)
-            rgb = map_colors(graded * ELEV_SCALE, cover["minor"], cover["major"]) * (0.35 + 0.8 * shade[..., None])
+            rgb = map_colors(graded * ELEV_SCALE, cover["minor"], cover["major"], cover["sea"]) * (0.35 + 0.8 * shade[..., None])
             relief = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
             relief = relief.resize((args.width, round(dem.shape[0] * CELL_M * px_per_m)), Image.LANCZOS)
             finish(relief, to_xy, px_per_m, f"preview_{which}.png")
