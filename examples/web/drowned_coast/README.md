@@ -2,7 +2,8 @@
 
 A three.js page that shows the San Diego topo-bathymetry in 3D with a shoreline
 that moves along the global sea-level curve as a time slider runs from 21,000 years ago to
-today, then on to projections for 2100 and the next 2,000 years. The ground colors never
+today, then on to 2150 along San Diego's own IPCC projections, with buttons for the next
+2,000 years. The ground colors never
 change. Each moment shows its CO₂, and a chart puts CO₂ and sea level side by side.
 
 Tap the land to follow a drop of rain downhill to the sea, or press Rain for 500 at once.
@@ -40,7 +41,7 @@ The script adds three more:
   behind a levee or dune stays dry until the water can reach it.
 
 Levels are changes from today's mean sea level, which is 0.76 m above the height data's zero
-(NAVD88) at San Diego. Heights are good to about a metre and tides and waves are not
-included, so the 2100 shorelines are only a rough guide.
+(NAVD88) at San Diego. From today on, shorelines are drawn at daily high tide unless you
+untick it. Heights are good to about a metre and storms and waves are not included, so the 2100 shorelines are only a rough guide.
 
 All these files are generated, so they are not committed.
