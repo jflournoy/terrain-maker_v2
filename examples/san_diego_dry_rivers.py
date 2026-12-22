@@ -57,7 +57,7 @@ SEA_RGB = (0.010, 0.032, 0.075)
 WATER = LinearSegmentedColormap.from_list("water", ["#1487d4", "#2fc0f2", "#a5f3ff"])
 PAPER, MUTED, BLUE = (243, 236, 221), (150, 162, 176), (125, 222, 250)
 # Where each river meets the sea or a bay, and how many rows down its name sits
-MOUTHS = [("San Dieguito River", 32.975, -117.270, 0), ("San Diego River", 32.757, -117.247, 1), ("Sweetwater River", 32.645, -117.110, 0),
+MOUTHS = [("San Dieguito River", 32.975, -117.270, 0), ("San Diego River", 32.757, -117.247, 1), ("Sweetwater", 32.645, -117.110, 0),
           ("Otay River", 32.612, -117.112, 1), ("Tijuana River", 32.555, -117.125, 0)]
 PLACES = [("La Jolla", 32.847, -117.273), ("San Diego", 32.716, -117.161),
           ("El Cajon", 32.795, -116.963), ("Escondido", 33.119, -117.086), ("Ramona", 33.042, -116.868),
