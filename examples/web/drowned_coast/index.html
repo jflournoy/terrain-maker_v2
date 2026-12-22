@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>San Diego's drowned coast in 3D</title>
-<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a shoreline that moves inland as a time slider runs from 21,000 years ago to today. Drag to orbit and zoom in close: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks, and the colors stay fixed; a chart tracks carbon dioxide and sea level from the ice age to projections for 2100 and beyond. Tap the land to follow a drop of rain to the sea.">
+<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a shoreline that moves inland as a time slider runs from 21,000 years ago to today. Drag to move, scroll to zoom, right-drag to turn and tilt: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks, and the colors stay fixed; a chart tracks carbon dioxide and sea level from the ice age to projections for 2100 and beyond. Tap the land to follow a drop of rain to the sea.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@300;500&display=swap" rel="stylesheet">
@@ -62,9 +62,13 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;z-index:3;background:var(--bg)}
 #bar{width:220px;height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}
 #bar b{display:block;height:100%;width:0;background:var(--amber)}
+#nav{position:fixed;right:16px;top:16px;width:46px;display:flex;flex-direction:column;gap:1px;z-index:2;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+#nav button{width:44px;min-width:0;height:44px;padding:0;margin:0;border-radius:0;border:0;background:rgba(11,15,23,.86);color:var(--ink);font:400 24px/1 Inter,sans-serif;display:grid;place-items:center;cursor:pointer}
+#nav button:hover{background:#1b2433}
+#nav button:focus-visible{outline:2px solid var(--sea);outline-offset:-3px}
 #hint{position:fixed;right:16px;bottom:16px;color:var(--mute);font-size:13px;text-align:right}
 @media(max-height:760px){#key,#ve{display:none}#curve{height:100px}}
-@media(max-width:760px){#hint{display:none}header p{display:none}#ve,#key{display:none}#curve{height:96px}#panel{max-width:none;padding:10px 12px 8px;left:8px;right:8px;bottom:8px}#row{margin-top:4px}#curve{height:84px}}
+@media(max-width:760px){#nav{top:72px;right:8px}#hint{display:none}header p{display:none}#ve,#key{display:none}#curve{height:96px}#panel{max-width:none;padding:10px 12px 8px;left:8px;right:8px;bottom:8px}#row{margin-top:4px}#curve{height:84px}}
 </style>
 </head>
 <body>
@@ -92,10 +96,10 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
   <div id="key"><span><i class="ramp"></i>land by elevation, from the ice-age shore up</span><span><i style="background:#2b5f96"></i>never land</span><span><i class="shore"></i>shoreline at the chosen time</span></div>
   <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="5"> <span id="vev">5×</span></label>
 </div>
-<div id="hint">Tap the land to drop rain · drag to orbit · scroll or pinch to zoom</div>
+<div id="hint">Click the land to drop rain · drag to move · scroll to zoom · right-drag or Ctrl-drag to turn and tilt</div>
+<div id="nav"><button id="north" type="button" aria-label="Face north; again for straight down"><svg id="needle" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 2l4 10H8z" fill="#e5484d"/><path d="M12 22l4-10H8z" fill="#c9ced8"/></svg></button><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button></div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -118,15 +122,25 @@ $("view").appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b0f17);
 const camera = new THREE.PerspectiveCamera(35, 1, 0.002, 50);
-camera.position.set(-2.2, 1.45, 1.35);
-const controls = new THREE.OrbitControls(camera, renderer.domElement);
-controls.target.set(-0.25, 0.05, 0.3);
-controls.enableDamping = true;
-controls.maxPolarAngle = Math.PI * 0.48;
-controls.minDistance = 0.02;
-controls.maxDistance = 6;
-controls.zoomSpeed = 1.2;
-controls.addEventListener("start", () => document.querySelector("header").classList.add("quiet"));
+// The camera looks at a point on the ground from a distance, a compass heading and a tilt
+const look = {at: new THREE.Vector3(-0.25, 0.05, 0.3), dist: 2.6, heading: 62 * Math.PI / 180, tilt: 57 * Math.PI / 180};
+const HOME = {...look, at: look.at.clone()};
+const MIN_DIST = 0.02, MAX_DIST = 6, MAX_TILT = 86 * Math.PI / 180;
+function aim() {
+  look.tilt = Math.min(MAX_TILT, Math.max(0.001, look.tilt));
+  const flat = Math.sin(look.tilt) * look.dist;
+  camera.position.set(look.at.x - Math.sin(look.heading) * flat, look.at.y + Math.cos(look.tilt) * look.dist,
+                      look.at.z + Math.cos(look.heading) * flat);
+  if (heights) {   // stay above the ground
+    const p = camera.position, u = p.x / extX + 0.5, v = p.z / extZ + 0.5;
+    if (u > 0 && u < 1 && v > 0 && v < 1) p.y = Math.max(p.y, heightAt(u, v) * S * ve + 0.006);
+  }
+  camera.up.set(0, 1, 0);
+  camera.lookAt(look.at);
+  if (look.tilt < 0.01) camera.rotation.set(-Math.PI / 2, 0, -look.heading, "XYZ");
+  camera.updateMatrixWorld();
+  $("needle").style.transform = `rotate(${-look.heading}rad)`;
+}
 
 scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x1a1712, 0.6));
 const sunDir = new THREE.Vector3(-0.80, 0.42, -0.46).normalize();
@@ -629,7 +643,7 @@ function frame(now) {
   const flood = terrain.material.uniforms.uStorm, dt = Math.min(0.1, (now - last) / 1000);
   flood.value = storming ? Math.min(1, flood.value + dt / 7) : Math.max(0, flood.value - dt / 1.5);
   last = now;
-  controls.update();
+  moveCamera(dt);
   selectPatches();
   renderer.render(scene, camera);
   placeLabels();
@@ -665,15 +679,153 @@ $("rain").addEventListener("click", () => {
   $("rain").textContent = trails ? "Clear" : "Rain";
   update();
 });
-let press = null;
-renderer.domElement.addEventListener("pointerdown", e => { press = e.isPrimary ? {x: e.clientX, y: e.clientY, t: e.timeStamp} : null; });
-renderer.domElement.addEventListener("pointerup", e => {
-  if (!press || e.button !== 0 || !terrain) return;
-  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6 && e.timeStamp - press.t < 500) {
-    dropAt(e.clientX, e.clientY);
-    if (single) $("rain").textContent = "Clear";
+// ---------- map controls: drag moves the ground, the wheel zooms to the cursor, right-drag turns and tilts ----------
+const view3d = renderer.domElement, fingers = new Map();
+let grab = null, glide = null, zoom = null, turn = null, two = null, press = null, tapTimer = 0;
+const plane = new THREE.Plane(), rayAt = new THREE.Raycaster(), hit = new THREE.Vector3();
+function onPlane(x, y, height) {
+  rayAt.setFromCamera(new THREE.Vector2(x / innerWidth * 2 - 1, 1 - y / innerHeight * 2), camera);
+  plane.set(new THREE.Vector3(0, 1, 0), -height);
+  const p = rayAt.ray.intersectPlane(plane, hit);
+  return p && p.distanceTo(camera.position) < 8 * look.dist ? p.clone() : null;
+}
+function groundAt(x, y) {
+  const p = pickGround(x, y);
+  return p ? new THREE.Vector3((p.u - 0.5) * extX, heightAt(p.u, p.v) * S * ve, (p.v - 0.5) * extZ) : onPlane(x, y, look.at.y);
+}
+function shift(dx, dz) {
+  look.at.x = Math.max(-extX / 2, Math.min(extX / 2, look.at.x + dx));
+  look.at.z = Math.max(-extZ / 2, Math.min(extZ / 2, look.at.z + dz));
+}
+function dragTo(x, y) {
+  const p = grab && onPlane(x, y, grab.y);
+  if (!p) return;
+  const dx = grab.x - p.x, dz = grab.z - p.z;
+  shift(dx, dz); aim();
+  return {dx, dz};
+}
+function zoomBy(k, about) {   // k < 1 moves in; the point about stays where it is on screen
+  k = Math.max(MIN_DIST, Math.min(MAX_DIST, look.dist * k)) / look.dist;
+  look.dist *= k;
+  if (about) { look.at.y += (about.y - look.at.y) * (1 - k); shift((about.x - look.at.x) * (1 - k), (about.z - look.at.z) * (1 - k)); }
+  aim();
+}
+function zoomTo(steps, about) {   // eased; steps are doublings
+  zoom = {left: Math.max(-6, Math.min(6, (zoom ? zoom.left : 0) + steps)), about};
+  if (reduce) { zoomBy(2 ** -zoom.left, about); zoom = null; }
+}
+function turnTo(heading, tilt) {
+  const d = Math.atan2(Math.sin(heading - look.heading), Math.cos(heading - look.heading));
+  turn = {heading: look.heading + d, tilt};
+  if (reduce) { Object.assign(look, turn); turn = null; aim(); }
+}
+function moveCamera(dt) {
+  if (zoom) {
+    const part = zoom.left * Math.min(1, dt * 12);
+    zoomBy(2 ** -part, zoom.about); zoom.left -= part;
+    if (Math.abs(zoom.left) < 0.004) zoom = null;
   }
-  press = null;
+  if (turn) {
+    const k = Math.min(1, dt * 9);
+    look.heading += (turn.heading - look.heading) * k; look.tilt += (turn.tilt - look.tilt) * k;
+    if (Math.abs(turn.heading - look.heading) + Math.abs(turn.tilt - look.tilt) < 0.002) turn = null;
+  }
+  if (glide) {
+    shift(glide.dx * dt, glide.dz * dt);
+    const k = Math.exp(-dt * 6); glide.dx *= k; glide.dz *= k;
+    if (Math.hypot(glide.dx, glide.dz) < 0.002 * look.dist) glide = null;
+  }
+  aim();
+}
+const middle = () => { const [a, b] = fingers.values(); return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.hypot(a.x - b.x, a.y - b.y), angle: Math.atan2(b.y - a.y, b.x - a.x)}; };
+view3d.style.touchAction = "none"; view3d.style.cursor = "grab";
+view3d.addEventListener("contextmenu", e => e.preventDefault());
+view3d.addEventListener("pointerdown", e => {
+  if (!terrain) return;
+  view3d.setPointerCapture(e.pointerId);
+  document.querySelector("header").classList.add("quiet");
+  glide = zoom = turn = null;
+  fingers.set(e.pointerId, {x: e.clientX, y: e.clientY, y0: e.clientY});
+  press = fingers.size === 1 && e.button === 0 ? {x: e.clientX, y: e.clientY, t: e.timeStamp} : null;
+  if (fingers.size === 2) { two = {...middle(), mode: null}; for (const f of fingers.values()) f.y0 = f.y; two.gap0 = two.gap; two.angle0 = two.angle; grab = groundAt(two.x, two.y); return; }
+  const f = fingers.get(e.pointerId);
+  f.rotate = e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey;
+  f.t = e.timeStamp; f.vx = f.vz = 0;
+  grab = f.rotate ? null : groundAt(e.clientX, e.clientY);
+  view3d.style.cursor = f.rotate ? "move" : "grabbing";
+});
+view3d.addEventListener("pointermove", e => {
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  const dx = e.clientX - f.x, dy = e.clientY - f.y;
+  f.x = e.clientX; f.y = e.clientY;
+  if (fingers.size === 1) {
+    if (f.rotate) { look.heading += dx * 0.005; look.tilt -= dy * 0.005; aim(); return; }
+    if (press && Math.hypot(f.x - press.x, f.y - press.y) < 6) return;
+    const moved = dragTo(f.x, f.y), dt = Math.max(1, e.timeStamp - f.t) / 1000;
+    if (moved) { f.vx = 0.7 * f.vx + 0.3 * moved.dx / dt; f.vz = 0.7 * f.vz + 0.3 * moved.dz / dt; }
+    f.t = e.timeStamp;
+  } else if (fingers.size === 2 && two) {
+    const m = middle(), [a, b] = fingers.values(), da = a.y - a.y0, db = b.y - b.y0;
+    // Both fingers sliding the same way up or down tilts; anything else pinches, twists and pans
+    if (!two.mode) {
+      if (da * db > 0 && Math.min(Math.abs(da), Math.abs(db)) > 8 && Math.abs(m.gap - two.gap0) < 14) two.mode = "tilt";
+      else if (Math.abs(m.gap - two.gap0) > 14 || Math.abs(m.angle - two.angle0) > 0.12 || Math.hypot(m.x - two.x, 0) > 14) two.mode = "pinch";
+      else return;
+      Object.assign(two, m);
+    }
+    if (two.mode === "tilt") { look.tilt -= (m.y - two.y) * 0.006; aim(); }
+    else {
+      const spin = Math.atan2(Math.sin(m.angle - two.angle), Math.cos(m.angle - two.angle));
+      look.heading -= spin;
+      zoomBy(two.gap / Math.max(20, m.gap), grab);
+      dragTo(m.x, m.y);
+    }
+    Object.assign(two, {x: m.x, y: m.y, gap: m.gap, angle: m.angle});
+  }
+});
+function release(e) {
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  fingers.delete(e.pointerId);
+  view3d.style.cursor = "grab";
+  const tap = press && e.type === "pointerup" && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6 && e.timeStamp - press.t < 500;
+  press = null; two = null;
+  if (fingers.size) { const [g] = fingers.values(); g.vx = g.vz = 0; g.t = e.timeStamp; g.rotate = false; grab = groundAt(g.x, g.y); return; }
+  if (tap) {   // wait to see whether it is the first half of a double tap
+    const {clientX: x, clientY: y} = e;
+    if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; zoomTo(1, groundAt(x, y)); }
+    else tapTimer = setTimeout(() => { tapTimer = 0; dropAt(x, y); if (single) $("rain").textContent = "Clear"; }, 280);
+  } else if (!f.rotate && grab && !reduce && e.timeStamp - f.t < 60) {
+    const speed = Math.hypot(f.vx, f.vz), most = 3 * look.dist, k = speed > most ? most / speed : 1;
+    glide = {dx: f.vx * k, dz: f.vz * k};
+  }
+  grab = null;
+}
+view3d.addEventListener("pointerup", release);
+view3d.addEventListener("pointercancel", release);
+view3d.addEventListener("wheel", e => {
+  e.preventDefault();
+  if (!terrain) return;
+  document.querySelector("header").classList.add("quiet");
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? innerHeight : 1);
+  glide = null;
+  zoomTo(-Math.max(-1, Math.min(1, px * (e.ctrlKey ? 0.012 : 0.0035))), groundAt(e.clientX, e.clientY));
+}, {passive: false});
+$("zin").addEventListener("click", () => zoomTo(1, null));
+$("zout").addEventListener("click", () => zoomTo(-1, null));
+$("north").addEventListener("click", () => turnTo(0, Math.abs(Math.sin(look.heading)) < 0.02 && Math.cos(look.heading) > 0 ? (look.tilt > 0.05 ? 0.001 : HOME.tilt) : look.tilt));
+addEventListener("keydown", e => {
+  if (/INPUT|BUTTON/.test(document.activeElement.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+  const step = 0.12 * look.dist, c = Math.cos(look.heading), n = Math.sin(look.heading);
+  if (e.key === "+" || e.key === "=") zoomTo(1, null);
+  else if (e.key === "-") zoomTo(-1, null);
+  else if (e.key === "ArrowUp") shift(n * step, -c * step);
+  else if (e.key === "ArrowDown") shift(-n * step, c * step);
+  else if (e.key === "ArrowLeft") shift(-c * step, -n * step);
+  else if (e.key === "ArrowRight") shift(c * step, n * step);
+  else return;
+  e.preventDefault();
 });
 function makeChips() {
   const all = futures();
