@@ -39,9 +39,10 @@ import san_diego_mountain_roads as roads_map  # noqa: E402
 from san_diego_drowned_coast import ELEV_SCALE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
+from terrain_maker.terrain.hydrology.accumulation import accumulate  # noqa: E402
 from terrain_maker.terrain.hydrology.drainage_tree import (  # noqa: E402
-    downstream_path, drainage_tree, upstream_total)
-from terrain_maker.terrain.map_render import MapImage, render_map  # noqa: E402
+    downstream_path, drainage_tree)
+from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines  # noqa: E402
 
 FLOW_BBOX = (31.95, -117.65, 33.70, -115.30)   # south, west, north, east
@@ -115,11 +116,11 @@ def trees(args):
     land = ~(pacific | salton)
     km2 = land * (CELL_M ** 2 / 1e6)
     rivers = river_tree(dem, pacific, salton)
-    river_area = upstream_total(rivers, km2)
+    river_area = accumulate(rivers.flow_direction(), km2)
     summit = np.zeros(dem.shape, bool)
     summit[np.unravel_index(np.where(land, dem, -np.inf).argmax(), dem.shape)] = True
     ridges = drainage_tree(-dem, summit, land)
-    ridge_area = upstream_total(ridges, km2)
+    ridge_area = accumulate(ridges.flow_direction(), km2)
 
     rows, cols = view_window(tf)
     hill = LightSource(315, 40).hillshade(dem, vert_exag=2.5, dx=CELL_M, dy=CELL_M)
@@ -251,12 +252,13 @@ def drops(args):
     if args.compose_only:
         ground = MapImage.load(render.with_suffix(".map.json"))
     else:
-        terrain = roads_map.map_terrain(surface, layers, vtf, relief_colors, args.target_vertices)
+        terrain = terrain_from_grid(surface, vtf, UTM_CRS, relief_colors, layers,
+                                    target_vertices=args.target_vertices, elevation_scale=roads_map.ELEV_SCALE)
         ground = render_map(terrain, render, args.width, args.height, **roads_map.light(args))
     relief = Image.open(render).convert("RGB")
     margin, top, bottom = 200, 520, 460
     poster = Image.new("RGB", (relief.width + 2 * margin, relief.height + top + bottom), INK)
-    area = upstream_total(tree, ~sea * (CELL_M ** 2 / 1e6))
+    area = accumulate(tree.flow_direction(), ~sea * (CELL_M ** 2 / 1e6))
     streams = flow_lines(tree, area, args.min_km2, dem)
     far = np.clip(dist.ravel()[streams.cell] / 1000 / FAR_KM, 0, 1)
     colors = np.where(desert.ravel()[streams.cell][:, None], DESERT_CMAP(far)[:, :3], PACIFIC_CMAP(far)[:, :3])

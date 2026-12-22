@@ -37,10 +37,11 @@ import san_diego_mountain_roads as roads_map  # noqa: E402
 import san_diego_runoff as runoff  # noqa: E402
 from san_diego_drowned_coast import UTM_CRS, _font  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import bbox_grid  # noqa: E402
-from terrain_maker.terrain.hydrology.drainage_tree import downstream_path, upstream_total  # noqa: E402
+from terrain_maker.terrain.hydrology.accumulation import accumulate  # noqa: E402
+from terrain_maker.terrain.hydrology.drainage_tree import downstream_path  # noqa: E402
 from terrain_maker.terrain.hydrology.peak_flow import (  # noqa: E402
     CALIFORNIA_DESERT, CALIFORNIA_SOUTH_COAST, peak_flow)
-from terrain_maker.terrain.map_render import MapImage, ViewImage, render_view  # noqa: E402
+from terrain_maker.terrain.map_render import MapImage, ViewImage, render_perspective, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.precipitation_downloader import annual_precip_on_grid  # noqa: E402
 from terrain_maker.terrain.visualization.flow_lines import (  # noqa: E402
     flow_lines, nearest_line)
@@ -70,9 +71,10 @@ def storm_flow():
     pacific, salton = runoff.water_bodies(dem)
     tree = runoff.river_tree(dem, pacific, salton)
     cell_km2 = ~(pacific | salton) * (CELL_M ** 2 / 1e6)
-    area = upstream_total(tree, cell_km2)
+    down = tree.flow_direction()
+    area = accumulate(down, cell_km2)
     rain = annual_precip_on_grid(tf, dem.shape, UTM_CRS, runoff.DATA_DIR / "rain")
-    basin_rain = upstream_total(tree, rain * cell_km2) / np.maximum(area, 1e-9)
+    basin_rain = accumulate(down, rain * cell_km2) / np.maximum(area, 1e-9)
     desert = runoff.drains_to_desert(dem, tf, tree, pacific, salton)
     flow = np.where(desert, peak_flow(area, YEARS, CALIFORNIA_DESERT),
                     peak_flow(area, YEARS, CALIFORNIA_SOUTH_COAST, basin_rain))
@@ -128,7 +130,8 @@ def storm_terrain(dem, tf, sea, flow, lines, target_vertices):
     distance, k = nearest_line(seg[near], half, place.size)
     wet = np.clip(half[k] - distance + 0.5, 0, 1) * (1 - cover)
     layers = {"sea": cover, "wet": wet.astype(np.float32), "size": strength(q[near])[k].astype(np.float32)}
-    return roads_map.map_terrain(ground, layers, vtf, storm_colors, target_vertices)
+    return terrain_from_grid(ground, vtf, UTM_CRS, storm_colors, layers, target_vertices=target_vertices,
+                             elevation_scale=roads_map.ELEV_SCALE)
 
 
 def storm_colors(dem_scaled, sea, wet, size):
@@ -238,7 +241,7 @@ def main():
         x, y = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(*args.look_at[::-1])
         cell_m = terrain.data_layers["dem"]["transformed_transform"].a
         args.height_scale = args.exaggeration / (abs(cell_m) * 100 * roads_map.ELEV_SCALE)
-        view = render_view(terrain, render, args.width, args.height, look_at=(x, y), heading=args.heading,
+        view = render_perspective(terrain, render, args.width, args.height, look_at=(x, y), heading=args.heading,
                            pitch=args.pitch, distance=args.distance_km * 1000,
                            focal_length=args.focal_length, scale_factor=100, **roads_map.light(args))
     poster = letter(glow(Image.open(render).convert("RGB"), view.size[0] / 900), view, dem, tf, flow)

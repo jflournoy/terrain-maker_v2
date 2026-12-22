@@ -278,13 +278,10 @@ def write_flow_directions(tree, path) -> Path:
     """
     from PIL import Image
 
-    w = tree.shape[1]
     code = np.where(tree.parent == -1, 8, 9).astype(np.uint8)
-    step = tree.parent - np.arange(tree.parent.size)
-    for k, d in enumerate((1, w + 1, w, w - 1, -1, -w - 1, -w, -w + 1)):
-        code[(tree.parent >= 0) & (step == d)] = k
-    if (code[tree.parent >= 0] > 7).any():
-        raise ValueError("A flow step does not lead to a neighbouring cell")
+    d8 = tree.flow_direction().ravel()
+    for k, esri in enumerate((1, 128, 64, 32, 16, 8, 4, 2)):
+        code[d8 == esri] = k
     Image.fromarray(code.reshape(tree.shape)).save(path, optimize=True)
     return Path(path)
 

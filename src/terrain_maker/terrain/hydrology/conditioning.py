@@ -193,7 +193,7 @@ def condition_dem_spec(
     edge_mode: Literal["all", "local_minima", "outward_slope", "none"] = "all",
     max_breach_depth: float = 50.0,
     max_breach_length: int = 100,
-    epsilon: Optional[float] = None,
+    epsilon: float = 1e-4,
     masked_basin_outlets: Optional[np.ndarray] = None,
     parallel_method: str = "checkerboard",
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:

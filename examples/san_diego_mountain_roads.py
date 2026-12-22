@@ -20,7 +20,6 @@ Requires bpy. Usage:
 """
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -39,10 +38,10 @@ sys.path.insert(0, str(project_root / "examples"))
 from san_diego_drowned_coast import (  # noqa: E402
     ELEV_SCALE, TILE_CACHE, UTM_CRS, _font, topobathy_grid)
 from terrain_maker.terrain.color_mapping import shoreline_colormap  # noqa: E402
-from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
-from terrain_maker.terrain.map_render import MapImage, render_map  # noqa: E402
+from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import (  # noqa: E402
     find_passes, grade_roads, resample_line, road_coverage, route_centerlines, stylize_network)
 
@@ -53,7 +52,6 @@ EDGE_M = 1300.0   # roads stop this far inside the DEM, so their side profiles s
 DATA_DIR = project_root / "data" / "san_diego_roads"
 
 OVERTURE_RELEASE = "2026-12-16.0"
-OVERTURE_ROOT = f"overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=transportation/type=segment"
 ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary")
 
 # Half the carriageway gap to close, by class. Two-lane roads need little, and a larger
@@ -98,58 +96,20 @@ def load_dem():
 
 
 def fetch_routes():
-    """Numbered-route segments from Overture, cached.
-
-    Returns {"network|ref": [{"class": str, "line": [[lon, lat], ...]}, ...]}.
-    """
-    path = DATA_DIR / f"segments_{OVERTURE_RELEASE}.json"
-    if path.exists():
-        return json.loads(path.read_text())
-    import os
-    from concurrent.futures import ThreadPoolExecutor
-
-    import pyarrow as pa
-    import pyarrow.compute as pc
-    import pyarrow.parquet as pq
-    from pyarrow import fs
-
-    net = {"proxy_options": os.environ["HTTPS_PROXY"]} if "HTTPS_PROXY" in os.environ else {}
-    s3 = fs.S3FileSystem(anonymous=True, region="us-west-2", **net)
-    south, west, north, east = BBOX
-    limits = {"xmin": (0, east), "xmax": (1, west), "ymin": (0, north), "ymax": (1, south)}
-
-    def hits(info):
-        md = pq.ParquetFile(s3.open_input_file(info.path)).metadata
-        keep = []
-        for g in range(md.num_row_groups):
-            col = {md.row_group(g).column(i).path_in_schema: md.row_group(g).column(i).statistics
-                   for i in range(md.num_columns)}
-            if all(col[f"bbox.{k}"].max > v if low else col[f"bbox.{k}"].min < v
-                   for k, (low, v) in limits.items()):
-                keep.append(g)
-        return info.path, keep
-
-    print(f"  Reading Overture {OVERTURE_RELEASE} roads...")
-    with ThreadPoolExecutor(16) as pool:
-        found = [h for h in pool.map(hits, s3.get_file_info(fs.FileSelector(OVERTURE_ROOT))) if h[1]]
+    """Numbered-route segments: {"network|ref": [{"class": str, "line": (n, 2) lon/lat}, ...]}."""
+    table = download_overture(BBOX, "transportation", "segment",
+                              ["geometry", "class", "subclass", "routes"], OVERTURE_RELEASE,
+                              DATA_DIR / f"segments_{OVERTURE_RELEASE}.parquet")
     wanted, routes = set(ROUTES), {}
-    for file, groups in found:
-        tb = pq.ParquetFile(s3.open_input_file(file)).read_row_groups(
-            groups, columns=["geometry", "bbox", "class", "subclass", "routes"])
-        keep = pc.is_in(tb["class"], pa.array(ROAD_CLASSES))
-        for k, (low, v) in limits.items():
-            f = pc.struct_field(tb["bbox"], k)
-            keep = pc.and_(keep, pc.greater(f, v) if low else pc.less(f, v))
-        for row in tb.filter(keep).to_pylist():
-            if row["subclass"] == "link":
-                continue
-            for key in {(r["network"], r["ref"]) for r in row["routes"] or []} & wanted:
-                routes.setdefault("|".join(key), []).append(
-                    {"class": row["class"], "line": list(shapely.from_wkb(row["geometry"]).coords)})
+    for row in table.to_pylist():
+        if row["class"] not in ROAD_CLASSES or row["subclass"] == "link":
+            continue
+        for key in {(r["network"], r["ref"]) for r in row["routes"] or []} & wanted:
+            routes.setdefault("|".join(key), []).append(
+                {"class": row["class"], "line": list(shapely.from_wkb(row["geometry"]).coords)})
     missing = [r for r in ROUTES if "|".join(r) not in routes]
     if missing:
         raise RuntimeError(f"Overture {OVERTURE_RELEASE} has no segments here for {missing}")
-    path.write_text(json.dumps(routes))
     return routes
 
 
@@ -206,19 +166,6 @@ def map_colors(dem_scaled, minor, major, sea):
         a = ROAD_ALPHA * np.clip(cover, 0, 1)[..., None]
         rgb = rgb * (1 - a) + np.array(tint) * a
     return (rgb * 255).astype(np.uint8)
-
-
-def map_terrain(dem, layers, tf, color_func, target_vertices):
-    """Terrain ready for render_map, colored by color_func(dem, *layers)."""
-    terrain = Terrain(dem, tf, dem_crs=UTM_CRS)
-    terrain.configure_for_target_vertices(target_vertices, method="average")
-    terrain.add_transform(flip_raster(axis="horizontal"))
-    terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
-    terrain.apply_transforms()
-    for key, layer in layers.items():
-        terrain.add_data_layer(key, layer, tf, crs=UTM_CRS, target_layer="dem")
-    terrain.set_color_mapping(color_func, source_layers=["dem", *layers])
-    return terrain
 
 
 def light(args):
@@ -295,7 +242,8 @@ def main():
         ground = MapImage.load(render.with_suffix(".map.json"))
     else:
         graded, cover = road_layers(roads, dem, tf, sea, "styled")
-        terrain = map_terrain(graded, cover, tf, map_colors, args.target_vertices)
+        terrain = terrain_from_grid(graded, tf, UTM_CRS, map_colors, cover, target_vertices=args.target_vertices,
+                                    elevation_scale=ELEV_SCALE)
         ground = render_map(terrain, render, args.width, args.height, **light(args))
     relief = Image.open(render).convert("RGB")
     draw_summits(relief, roads, ground)

@@ -59,6 +59,32 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 .lab.water{font-style:italic}
 #leaders line{stroke-opacity:.5}
 #leaders{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#next #compare{height:40px;padding:0 16px;border-radius:22px;border:1px solid var(--amber);background:transparent;color:var(--ink);font:500 14px Inter,sans-serif;white-space:nowrap}
+#nexthead{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px}
+#sheet{width:min(1240px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--ink);overflow:auto}
+#sheet::backdrop{background:rgba(4,6,10,.72)}
+#sheet .in{padding:22px 24px 26px}
+#sheet h2{font:300 clamp(24px,3.4vw,36px)/1.1 "Inter Tight",Inter,sans-serif;margin:0}
+#sheet h3{font:500 20px/1.25 "Inter Tight",Inter,sans-serif;margin:34px 0 4px}
+#sheet p{margin:4px 0 0;color:var(--mute);font-size:14px;line-height:1.5;max-width:74ch}
+#sheet .top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+#sheet .shut{min-width:0;width:44px;padding:0;background:transparent;border:1px solid var(--line);color:var(--ink);flex:none}
+#when{display:flex;gap:6px;margin:14px 0}
+#when button{min-width:72px;background:transparent;border:1px solid var(--line);color:var(--ink)}
+#when button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+#cards article{border-top:4px solid var(--c);padding-top:10px;min-width:0}
+#cards h4{margin:0;font:600 16px Inter,sans-serif}
+#cards .air{color:var(--mute);font-size:13px;margin-top:2px}
+#cards canvas{display:block;width:100%;height:auto;margin:10px 0;border-radius:8px}
+#cards dl{display:grid;grid-template-columns:1fr auto;gap:5px 10px;margin:0;font-size:13px}
+#cards dt{color:var(--mute)}#cards dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+#cards dd.big{font-weight:600;font-size:16px}#cards dt.big{align-self:center}
+#sheet svg{display:block;width:100%;height:auto;margin-top:8px}
+#sheet svg text{paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round;fill:var(--ink);font:13px Inter,sans-serif}#sheet svg .m{fill:var(--mute)}
+#sheet .src{margin-top:24px;font-size:12px}#sheet a{color:var(--sea)}
+@media(max-width:860px){#cards{grid-template-columns:repeat(2,minmax(0,1fr))}#sheet .in{padding:16px}}
+@media(max-width:560px){#cards dl{grid-template-columns:1fr;gap:0}#cards dd{text-align:left;margin-bottom:8px}}
 #load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;z-index:3;background:var(--bg)}
 #bar{width:220px;height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}
 #bar b{display:block;height:100%;width:0;background:var(--amber)}
@@ -67,6 +93,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #nav button:hover{background:#1b2433}
 #nav button:focus-visible{outline:2px solid var(--sea);outline-offset:-3px}
 #hint{position:fixed;right:16px;bottom:16px;color:var(--mute);font-size:13px;text-align:right}
+@media(max-height:860px){header p{display:none}}
 @media(max-height:760px){#key,#ve{display:none}#curve{height:100px}}
 @media(max-width:760px){#nav{top:72px;right:8px}#hint{display:none}header p{display:none}#ve,#key{display:none}#curve{height:96px}#panel{max-width:none;padding:10px 12px 8px;left:8px;right:8px;bottom:8px}#row{margin-top:4px}#curve{height:84px}}
 </style>
@@ -89,7 +116,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
   <div id="sky"><label id="tide"><input id="hi" type="checkbox" checked> High tide from today on</label><button id="storm" type="button" aria-pressed="false">Hundred-year storm</button></div>
   <p id="note" aria-live="polite"></p>
   <div id="next">
-    <span style="grid-column:1/-1">San Diego by 2100, if CO₂ is</span><div id="soon" style="grid-column:1/-1"></div>
+    <div id="nexthead"><span>San Diego by 2100, if CO₂ is</span><button id="compare" type="button">Compare futures</button></div><div id="soon" style="grid-column:1/-1"></div>
     <span style="grid-column:1/-1">Where the sea settled last time CO₂ was near today's</span><div id="ago3" style="grid-column:1/-1"></div>
   </div>
   <svg id="curve" role="img" aria-label="Carbon dioxide and global sea level: three million years ago, the last 21,000 years, and to 2150"></svg>
@@ -97,6 +124,19 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
   <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="5"> <span id="vev">5×</span></label>
 </div>
 <div id="hint">Click the land to drop rain · drag to move · scroll to zoom · right-drag or Ctrl-drag to turn and tilt</div>
+<dialog id="sheet" aria-labelledby="sheethead"><div class="in">
+  <div class="top"><h2 id="sheethead">Four futures, side by side</h2><button class="shut" type="button" aria-label="Close">✕</button></div>
+  <p>Orange is ground that is dry at an average high tide today and under it in that year, from Mission Bay to the border.</p>
+  <div id="when" role="group" aria-label="Year"></div>
+  <div id="cards"></div>
+  <h3>San Diego has its own threshold</h3>
+  <p id="cliffnote"></p>
+  <div id="cliff"></div>
+  <h3>Which global tipping points each future reaches</h3>
+  <p>Each bar runs from the lowest warming that might set off a lasting change to the highest, with a tick at the best estimate. A ring means that future could cross it by 2100; a filled dot means it likely would. Crossing is only the start: the ice sheets would then take centuries to thousands of years to go.</p>
+  <div id="tips"></div>
+  <p class="src">Flooded ground compares average high tide with a 34 m elevation grid, without waves, storms or new sea walls. Building and road counts are rough and cover the US side only. Warming is the 2081–2100 average over 1850–1900, <a href="https://www.ipcc.ch/report/ar6/wg1/downloads/report/IPCC_AR6_WGI_SPM.pdf" target="_blank" rel="noopener">IPCC AR6</a>, which also gives the 2,000-year sea level. Storm rain and hottest day are for 2070–2100, <a href="https://www.energy.ca.gov/sites/default/files/2019-11/Reg_Report-SUM-CCCA4-2018-009_SanDiego_ADA.pdf" target="_blank" rel="noopener">California's Fourth Climate Assessment</a>, whose RCP 4.5 and 8.5 pathways stand in for the middle and very high futures. Tipping thresholds are from <a href="https://doi.org/10.1126/science.abn7950" target="_blank" rel="noopener">Armstrong McKay and others, 2022</a>.</p>
+</div></dialog>
 <div id="nav"><button id="north" type="button" aria-label="Face north; again for straight down"><svg id="needle" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 2l4 10H8z" fill="#e5484d"/><path d="M12 22l4-10H8z" fill="#c9ced8"/></svg></button><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button></div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
@@ -845,6 +885,96 @@ function makeChips() {
   }
   return all;
 }
+// ---------- four futures side by side ----------
+const TONE = ["#f2dca6", "#eba94d", "#e8703a", "#e0486a"];
+const PLAIN = ["Low emissions", "Middle emissions", "Very high emissions", "Very high, ice fails fast"];
+const CROP = {u0: 0.45, u1: 0.72, v0: 0.525, v1: 0.84};
+let inlet = null, yearShown = 2100;
+function exposed(key, rise) {   // beyond what the grid already puts under today's high tide
+  const e = meta.exposure, x = Math.max(0, Math.min(e.rise_m.length - 1.001, rise / 0.1)), i = Math.floor(x);
+  return e[key][i] + (x - i) * (e[key][i + 1] - e[key][i]) - e[key][0];
+}
+const about = n => { const s = n < 100 ? 10 : n < 1000 ? 50 : 100; return (Math.round(n / s) * s).toLocaleString("en-US"); };
+function drawFlood(canvas, rise) {
+  const x0 = Math.round(CROP.u0 * W), y0 = Math.round(CROP.v0 * H), w = Math.round(CROP.u1 * W) - x0, h = Math.round(CROP.v1 * H) - y0;
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d"), out = ctx.createImageData(w, h), px = out.data;
+  const now = meta.mean_sea_elevation_m + meta.high_tide_m, then = now + rise;
+  for (let j = 0, k = 0; j < h; j++) for (let i = 0; i < w; i++, k += 4) {
+    const c = (y0 + j) * W + x0 + i, need = heights[c] + inlet[c];
+    let r, g, b;
+    if (need <= now) { r = 20; g = 44; b = 74; }
+    else if (need <= then) { r = 255; g = 132; b = 48; }
+    else {
+      const l = Math.max(0, Math.min(1, 0.5 + (heights[c + 1] - heights[c - 1] + heights[c + W] - heights[c - W]) * 0.012));
+      r = 46 + 92 * l; g = 43 + 84 * l; b = 42 + 72 * l;
+    }
+    px[k] = r; px[k + 1] = g; px[k + 2] = b; px[k + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+}
+function drawCards() {
+  $("cards").innerHTML = meta.san_diego_future.map((r, k) => {
+    const m = onPath(r, "m", yearShown), f = meta.warming[k], row = (a, b, c = "") => `<dt class="${c}">${a}</dt><dd class="${c}">${b}</dd>`;
+    return `<article style="--c:${TONE[k]}"><h4>${PLAIN[k]}</h4><div class="air">${Math.round(onPath(r, "ppm", yearShown)).toLocaleString("en-US")} ppm CO₂ in ${yearShown}</div>
+      <canvas role="img" aria-label="Ground below high tide in ${yearShown}: ${PLAIN[k]}"></canvas><dl>` +
+      row("Sea level", `+${m.toFixed(2)} m`, "big") + row("Buildings below high tide", about(exposed("buildings", m)), "big") +
+      row("Main roads below it", `${Math.round(exposed("road_km", m))} km`, "big") +
+      row("Warming by 2100", `${f.best} °C (${f.low}–${f.high})`) + row("Rain in a five-year storm", f.storm) +
+      row("Hottest day, coast", f.hot) + row("Sea level in 2,000 years", f.long) + `</dl></article>`;
+  }).join("");
+  $("cards").querySelectorAll("canvas").forEach((c, k) => drawFlood(c, onPath(meta.san_diego_future[k], "m", yearShown)));
+  for (const b of $("when").children) b.setAttribute("aria-pressed", +b.textContent === yearShown);
+  drawCliff();
+}
+const wideSheet = () => $("sheet").clientWidth > 760;
+function drawCliff() {
+  const w = wideSheet() ? 1180 : 420, h = 300, l = 56, r = w - 20, t = 26, b = h - 44, top = 3, most = 14000;
+  const x = m => l + m / top * (r - l), y = n => b - n / most * (b - t);
+  const e = meta.exposure, pts = e.rise_m.filter(m => m <= top + 1e-9).map(m => `${x(m).toFixed(1)},${y(exposed("buildings", m)).toFixed(1)}`);
+  let g = `<polygon points="${l},${b} ${pts.join(" ")} ${r},${b}" fill="#ff8430" fill-opacity=".16"/><polyline points="${pts.join(" ")}" fill="none" stroke="#ff8430" stroke-width="2"/>`;
+  for (const n of [0, 5000, 10000]) g += `<line x1="${l}" x2="${r}" y1="${y(n)}" y2="${y(n)}" stroke="#fff" stroke-opacity=".1"/><text class="m" x="${l - 8}" y="${y(n) + 4}" text-anchor="end">${n.toLocaleString("en-US")}</text>`;
+  for (const m of [0, 1, 2, 3]) g += `<text class="m" x="${x(m)}" y="${b + 20}" text-anchor="${m === 3 ? "end" : "middle"}">${m ? "+" + m + " m" : "today"}</text>`;
+  g += `<text class="m" x="${l}" y="14">Buildings below high tide</text><text class="m" x="${(l + r) / 2}" y="${h - 6}" text-anchor="middle">Sea level rise</text>`;
+  const at = meta.san_diego_future.map((q, k) => ({k, m: onPath(q, "m", yearShown)})).sort((p, q) => p.m - q.m);
+  at.forEach((d, i) => {
+    if (d.m > top) { g += `<text x="${r}" y="${t + 14}" text-anchor="end" style="fill:${TONE[d.k]}">${PLAIN[d.k]}: +${d.m.toFixed(1)} m, off this chart →</text>`; return; }
+    const cx = x(d.m), cy = y(exposed("buildings", d.m)), ty = Math.max(t + 8, cy - 30 - 26 * (at.length - 1 - i));
+    g += `<line x1="${cx}" x2="${cx}" y1="${cy}" y2="${ty + 5}" stroke="${TONE[d.k]}" stroke-opacity=".7"/><circle cx="${cx}" cy="${cy}" r="6" fill="${TONE[d.k]}" stroke="#0b0f17" stroke-width="2"/><text x="${cx}" y="${ty}" text-anchor="${cx > w * 0.5 ? "end" : "start"}">${PLAIN[d.k]}</text>`;
+  });
+  $("cliff").innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Buildings below high tide against sea level rise">${g}</svg>`;
+}
+function drawTips() {
+  const wide = wideSheet(), w = wide ? 1180 : 420, l = wide ? 330 : 14, r = w - 24, rowH = wide ? 34 : 50, t = 66, a = 0.6, z = 8;
+  const x = c => l + (Math.min(c, z) - a) / (z - a) * (r - l), n = meta.tipping.length, h = t + n * rowH + 34;
+  const marks = [0, 1, 2].map(k => ({c: meta.warming[k].best, tone: TONE[k], name: ["Low", "Middle", "Very high"][k]}));
+  let g = `<defs><linearGradient id="heat"><stop offset="0" stop-color="#5b4a6e" stop-opacity=".35"/><stop offset="1" stop-color="#d0587a" stop-opacity=".75"/></linearGradient></defs>`;
+  g += `<line x1="${x(1.4)}" x2="${x(1.4)}" y1="${t - 12}" y2="${h - 30}" stroke="#ece8de" stroke-dasharray="3 4"/><text x="${x(1.4)}" y="${t - 18}" text-anchor="middle">now</text>`;
+  marks.forEach((q, i) => { g += `<line x1="${x(q.c)}" x2="${x(q.c)}" y1="${t - 32}" y2="${h - 30}" stroke="${q.tone}" stroke-opacity=".55"/><text x="${x(q.c)}" y="${t - 38}" text-anchor="middle">${q.name}</text>`; });
+  meta.tipping.forEach((q, i) => {
+    const cy = t + i * rowH + (wide ? rowH / 2 : 34), tall = 12;
+    g += wide ? `<text x="${l - 14}" y="${cy + 4}" text-anchor="end">${q.name}</text>` : `<text x="${l}" y="${cy - 14}">${q.name}</text>`;
+    g += `<rect x="${x(q.low)}" y="${cy - tall / 2}" width="${x(q.high) - x(q.low)}" height="${tall}" rx="4" fill="url(#heat)"/><line x1="${x(q.best)}" x2="${x(q.best)}" y1="${cy - 9}" y2="${cy + 9}" stroke="#ece8de" stroke-width="2"/>`;
+    for (const m of marks) if (m.c >= q.low) g += `<circle cx="${x(m.c)}" cy="${cy}" r="6" fill="${m.c >= q.best ? m.tone : "#0b0f17"}" stroke="${m.c >= q.best ? "#0b0f17" : m.tone}" stroke-width="2"/>`;
+  });
+  for (let c = 1; c <= z; c++) g += `<text class="m" x="${x(c)}" y="${h - 10}" text-anchor="middle">${c} °C</text>`;
+  $("tips").innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Warming that might trigger each tipping point, against each future's warming">${g}</svg>`;
+}
+function openSheet() {
+  if (!$("when").children.length) for (const v of [2050, 2100, 2150]) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = v;
+    b.addEventListener("click", () => { yearShown = v; drawCards(); });
+    $("when").appendChild(b);
+  }
+  const e = m => about(exposed("buildings", m)), k = m => Math.round(exposed("road_km", m));
+  $("cliffnote").textContent = `The first half metre of rise reaches about ${e(0.5)} buildings. From 1.3 to 2 m the number goes from about ${e(1.3)} to ${e(2)}, and flooded main road from ${k(1.3)} to ${k(2)} km. No climate system has to tip for that: it is the height at which the sea tops the low ground around the bays.`;
+  $("sheet").showModal();
+  drawCards(); drawTips();
+}
+$("compare").addEventListener("click", openSheet);
+$("sheet").addEventListener("click", e => { if (e.target === $("sheet") || e.target.closest(".shut")) $("sheet").close(); });
+addEventListener("resize", () => { if ($("sheet").open) { drawCliff(); drawTips(); } });
 $("vex").addEventListener("input", e => { ve = +e.target.value; update(); });
 
 // ---------- loading ----------
@@ -895,6 +1025,7 @@ async function decodeImage(blob) {
     ctx.drawImage(bImg, 0, 0);
     const bp = ctx.getImageData(0, 0, W, H).data, barrier = new Float32Array(W * H);
     for (let i = 0; i < W * H; i++) barrier[i] = (bp[i * 4] * 256 + bp[i * 4 + 1]) / 100;
+    inlet = barrier;
 
     const mpp = meta.metres_per_pixel, wm = W * mpp, dm = H * mpp;
     S = 2 / Math.max(wm, dm); extX = wm * S; extZ = dm * S;

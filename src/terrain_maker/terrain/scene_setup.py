@@ -811,6 +811,12 @@ def setup_camera_and_light(
     return camera, light
 
 
+def look_rotation(location, target):
+    """Rotation (a quaternion) that points a camera at location toward target, world up on top."""
+    # Blender cameras look along their local -Z, with +Y up
+    return Vector(np.subtract(target, location)).normalized().to_track_quat("-Z", "Y")
+
+
 def position_camera_relative(
     mesh_obj,
     direction="south",
@@ -1040,12 +1046,8 @@ def position_camera_relative(
     if direction == "above":
         camera_angle = Euler((0, 0, 0), "XYZ")
     else:
-        # In Blender, camera's local -Z axis is forward, +Y is up
+        track_quat = look_rotation(camera_pos, target_pos)
         cam_to_target = Vector(target_pos - camera_pos).normalized()
-
-        # Use to_track_quat to calculate rotation
-        # Arguments: (forward_axis, up_axis) where -Z is camera forward, Y is world up
-        track_quat = cam_to_target.to_track_quat("-Z", "Y")
 
         # For 'above-tilted', add roll compensation to keep terrain edges parallel to frame
         # Tilting toward NE causes the image to rotate; counterclockwise roll fixes this

@@ -510,6 +510,12 @@ except (AttributeError, TypeError):
     plt.register_cmap(cmap=warm_gray_cmap)
 
 
+def _ramp(values, low, high, gamma, cmap_name, part=(0.0, 1.0)):
+    """Values from low to high as RGB floats, along the slice part of a colormap."""
+    t = np.clip((values - low) / (high - low), 0, 1) ** gamma if high > low else np.zeros(np.shape(values))
+    return matplotlib.colormaps[cmap_name](part[0] + (part[1] - part[0]) * t)[..., :3]
+
+
 def elevation_colormap(dem_data, cmap_name="viridis", min_elev=None, max_elev=None, gamma=1.0):
     """
     Create a colormap based on elevation values.
@@ -544,32 +550,7 @@ def elevation_colormap(dem_data, cmap_name="viridis", min_elev=None, max_elev=No
 
     logger.info(f"Elevation range: {min_elev:.1f} to {max_elev:.1f} meters")
 
-    # Normalize elevation to 0-1 range
-    if min_elev == max_elev:
-        normalized = np.zeros_like(dem_data, dtype=np.float32)
-    else:
-        normalized = np.zeros_like(dem_data, dtype=np.float32)
-        normalized[valid_mask] = (dem_data[valid_mask] - min_elev) / (max_elev - min_elev + 1e-8)
-
-    # Apply gamma correction if specified
-    if gamma != 1.0:
-        normalized[valid_mask] = np.power(normalized[valid_mask], gamma)
-
-    # Get colormap from matplotlib
-    try:
-        # Try new API (matplotlib >= 3.7)
-        import matplotlib
-
-        cmap = matplotlib.colormaps.get_cmap(cmap_name)
-    except (AttributeError, TypeError):
-        # Fall back to old API for older matplotlib versions
-        cmap = plt.cm.get_cmap(cmap_name)
-
-    # Apply colormap (returns RGBA with shape (H, W, 4))
-    rgba_array = cmap(normalized)
-
-    # Extract RGB channels only (drop alpha)
-    rgb = rgba_array[:, :, :3]
+    rgb = _ramp(np.where(valid_mask, dem_data, min_elev), min_elev, max_elev, gamma, cmap_name)
 
     # Set invalid (NaN) areas to dark gray
     rgb[~valid_mask] = [0.2, 0.2, 0.2]
@@ -613,16 +594,12 @@ def shoreline_colormap(elevation_m, water, *, land_cmap="rocket", land_part=(0.5
         if not (len(part) == 2 and 0 <= min(part) and max(part) <= 1):
             raise ValueError(f"{name} must be two numbers within 0-1, got {part}")
 
-    def ramp(values, end, gamma, cmap, first, last):
-        if end is None:
-            end = np.nanmax(values, initial=0)
-        t = np.clip(values / end, 0, 1) ** gamma if end > 0 else np.zeros_like(values)
-        return matplotlib.colormaps[cmap](first + (last - first) * t)[..., :3]
-
     on_land = np.where(cover < 1, np.maximum(z, 0), 0)
     depth = np.where(cover > 0, np.maximum(-z, 0), 0)
-    land = ramp(on_land, land_max_m, land_gamma, land_cmap, *land_part)
-    sea = ramp(depth, water_max_depth_m, water_gamma, water_cmap, *water_part[::-1])
+    top = np.nanmax(on_land, initial=0) if land_max_m is None else land_max_m
+    bottom = np.nanmax(depth, initial=0) if water_max_depth_m is None else water_max_depth_m
+    land = _ramp(on_land, 0, top, land_gamma, land_cmap, land_part)
+    sea = _ramp(depth, 0, bottom, water_gamma, water_cmap, water_part[::-1])
     rgb = land * (1 - cover[..., None]) + sea * cover[..., None]
     return np.round(rgb * 255).astype(np.uint8)
 

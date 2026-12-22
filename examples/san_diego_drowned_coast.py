@@ -68,6 +68,7 @@ from terrain_maker.terrain.elevation_tiles import (  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
 from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree, flood_level  # noqa: E402
 from terrain_maker.terrain.map_render import MapImage, render_map  # noqa: E402
+from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.web_export import (  # noqa: E402
     decode_terrarium, mesh_to_glb, write_flood_barriers, write_flow_directions)
 
@@ -154,6 +155,36 @@ HIGH_TIDE_M = 1.745 - 0.896
 PLIOCENE = {"ppm_low": 360, "ppm_high": 420, "low": 5.0, "high": 25.0}
 
 
+# One entry per row of SAN_DIEGO_FUTURE. Warming in 2081-2100 over 1850-1900 (best, very likely
+# range) and sea level after 2,000 years: IPCC AR6 WGI, SPM.1 and B.5.4. Storm (change in the
+# five-year wettest day) and hottest coastal day, 2070-2100: California's Fourth Climate Change
+# Assessment, San Diego region.
+WARMING = [
+    {'best': 1.8, 'low': 1.3, 'high': 2.4, 'storm': 'no estimate', 'hot': 'no estimate', 'long': '2–6 m at 2 °C'},
+    {'best': 2.7, 'low': 2.1, 'high': 3.5, 'storm': '+10–25%', 'hot': 'no estimate', 'long': 'no estimate'},
+    {'best': 4.4, 'low': 3.3, 'high': 5.7, 'storm': '+15–30%', 'hot': '100–110 °F', 'long': '19–22 m at 5 °C'},
+    {'best': 4.4, 'low': 3.3, 'high': 5.7, 'storm': '+15–30%', 'hot': '100–110 °F', 'long': '19–22 m at 5 °C'},
+]
+
+# Warming (C) that could set off lasting change: lowest, best and highest estimate, read from the
+# figure in Armstrong McKay et al. (2022), https://doi.org/10.1126/science.abn7950
+TIPPING = [
+    {'name': 'Greenland ice sheet collapses', 'low': 0.8, 'best': 1.5, 'high': 3},
+    {'name': 'West Antarctic ice sheet collapses', 'low': 1, 'best': 1.5, 'high': 3},
+    {'name': 'East Antarctic basins collapse', 'low': 2, 'best': 3, 'high': 6},
+    {'name': 'Tropical coral reefs die off', 'low': 1, 'best': 1.5, 'high': 2},
+    {'name': 'Permafrost thaws abruptly', 'low': 1, 'best': 1.5, 'high': 2.3},
+    {'name': 'Labrador Sea current collapses', 'low': 1.1, 'best': 1.8, 'high': 3.8},
+    {'name': 'Mountain glaciers disappear', 'low': 1.5, 'best': 2, 'high': 3},
+    {'name': 'Amazon rainforest dies back', 'low': 2, 'best': 3.5, 'high': 6},
+    {'name': 'Atlantic overturning (AMOC) collapses', 'low': 1.4, 'best': 4, 'high': 8},
+]
+
+OVERTURE_RELEASE = "2026-12-16.0"
+MAIN_ROADS = ("motorway", "trunk", "primary", "secondary", "tertiary")
+BORDER = ((-117.1235, 32.5343), (-114.7196, 32.7187))   # US-Mexico line, lon/lat
+
+
 def climate_meta():
     """The sea-level and CO2 record and projections, for the viewer's meta.json."""
     return {
@@ -165,6 +196,8 @@ def climate_meta():
         "san_diego_future": SAN_DIEGO_FUTURE,
         "high_tide_m": round(HIGH_TIDE_M, 3),
         "pliocene": PLIOCENE,
+        "warming": WARMING,
+        "tipping": TIPPING,
     }
 
 # Places to label: (text, lat, lon, kind, label_at). lat/lon is the feature itself;
@@ -856,6 +889,68 @@ def export_water(out_dir):
     write_flood_barriers(z, flood_level(z, drainage_tree(z, deep)), out_dir / "barrier.png")
 
 
+def count_exposure(out_dir, hm):
+    """Buildings, km of main road and land (km2) that an average high tide reaches, US side only.
+
+    Counted for each 0.1 m of sea level rise up to 6 m, from Overture Maps and the flood
+    barriers written by export_water. Bridges and tunnels do not count. The entry at 0 is what
+    this grid already puts under today's high tide, so report differences from it.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import shapely
+
+    out_dir, tf = Path(out_dir), Affine(*hm["transform"])
+    heights = decode_terrarium(np.asarray(Image.open(out_dir / "heightmap.png").convert("RGB")))
+    barrier = np.asarray(Image.open(out_dir / "barrier.png").convert("RGB")).astype(float)
+    reached = heights + (barrier[..., 0] * 256 + barrier[..., 1]) / 100 - MEAN_SEA_NAVD88_M - HIGH_TIDE_M
+    to_utm = Transformer.from_crs("EPSG:4326", hm["crs"], always_xy=True)
+    (bx0, by0), (bx1, by1) = (to_utm.transform(*p) for p in BORDER)
+
+    def in_us(x, y):
+        return y > by0 + (by1 - by0) * (x - bx0) / (bx1 - bx0)
+
+    def rise_reaching(x, y):
+        c, r = (np.floor(v).astype(int) for v in ~tf * (x, y))
+        ok = (c >= 0) & (r >= 0) & (c < hm["width"]) & (r < hm["height"]) & in_us(x, y)
+        return reached[r[ok], c[ok]], ok
+
+    data = project_root / "data" / "san_diego_drowned_coast"
+    box = download_overture(BBOX, "buildings", "building", ["id"], OVERTURE_RELEASE,
+                            data / f"buildings_{OVERTURE_RELEASE}.parquet")["bbox"]
+    west, east, south, north = (pc.struct_field(box, k).to_numpy() for k in ("xmin", "xmax", "ymin", "ymax"))
+    buildings, _ = rise_reaching(*to_utm.transform((west + east) / 2, (south + north) / 2))
+
+    table = download_overture(BBOX, "transportation", "segment", ["geometry", "class", "road_flags"],
+                              OVERTURE_RELEASE, data / f"segments_{OVERTURE_RELEASE}.parquet")
+    points, km = [], []
+    for road in table.filter(pc.is_in(table["class"], pa.array(MAIN_ROADS))).to_pylist():
+        line = shapely.transform(shapely.from_wkb(road["geometry"]),
+                                 lambda a: np.column_stack(to_utm.transform(a[:, 0], a[:, 1])))
+        n = max(2, int(line.length / 20))
+        at = (np.arange(n) + 0.5) / n
+        raised = np.zeros(n, bool)
+        for flag in road["road_flags"] or []:
+            if {"is_bridge", "is_tunnel"} & set(flag["values"]):
+                start, end = flag["between"] or (0, 1)
+                raised |= (at >= start) & (at <= end)
+        points.append(shapely.get_coordinates(shapely.line_interpolate_point(line, at[~raised], normalized=True)))
+        km.append(np.full(len(points[-1]), line.length / n / 1000))
+    roads, ok = rise_reaching(*np.vstack(points).T)
+    order, km = np.argsort(roads), np.concatenate(km)[ok]
+    km_so_far = np.r_[0, np.cumsum(km[order])]
+
+    row, col = np.mgrid[:hm["height"], :hm["width"]]
+    land = np.sort(reached[in_us(tf.c + (col + 0.5) * tf.a, tf.f + (row + 0.5) * tf.e)])
+    rise = np.round(np.arange(0, 6.01, 0.1), 1)
+    return {
+        "rise_m": rise.tolist(),
+        "buildings": np.searchsorted(np.sort(buildings), rise, side="right").tolist(),
+        "road_km": np.round(km_so_far[np.searchsorted(roads[order], rise, side="right")], 1).tolist(),
+        "km2": np.round(np.searchsorted(land, rise, side="right") * abs(tf.a * tf.e) / 1e6, 2).tolist(),
+    }
+
+
 def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
     """Write height and color images plus viewer metadata for the GPU-meshed viewer.
 
@@ -880,17 +975,18 @@ def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
         if label_at is not None:
             place["label_u"], place["label_v"] = uv(text, *label_at)
         places.append(place)
+    export_water(out_dir)
     meta = {
         "heightmap": hm,
         "metres_per_pixel": abs(north_up.a),
         "lgm_sea_level_m": LGM_SEA_LEVEL,
         **climate_meta(),
+        "exposure": count_exposure(out_dir, hm),
         "flow_image": "flow.png",
         "barrier_image": "barrier.png",
         "places": places,
     }
     (Path(out_dir) / "meta.json").write_text(json.dumps(meta, indent=1))
-    export_water(out_dir)
     sizes = {k: (Path(out_dir) / hm[k]).stat().st_size / 1e6 for k in ("height_image", "color_image")}
     print(f"  Heightmap {hm['width']}x{hm['height']} at {abs(north_up.a):.1f} m: "
           f"heights {sizes['height_image']:.1f} MB, colors {sizes['color_image']:.1f} MB")

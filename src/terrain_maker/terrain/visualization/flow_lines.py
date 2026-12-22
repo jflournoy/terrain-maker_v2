@@ -32,7 +32,7 @@ def flow_lines(tree: DrainageTree, area, min_area: float, dem=None, *, smooth_ce
     for more area there.
 
     Args:
-        tree, area: A drainage tree and its upstream_total.
+        tree, area: A drainage tree and accumulate(tree.flow_direction()).
         dem: Heights in metres, or None to treat all ground alike.
         smooth_cells: Gaussian smoothing along each line, which hides the grid's staircase.
         min_cells: Leave out lines shorter than this.
@@ -62,41 +62,6 @@ def flow_lines(tree: DrainageTree, area, min_area: float, dem=None, *, smooth_ce
     if not segments:
         raise ValueError(f"No channel reaches an area of {min_area}")
     return FlowLines(np.concatenate(segments), np.concatenate(cells))
-
-
-def line_crossings(lines: FlowLines, path, size, min_gap: float) -> np.ndarray:
-    """Where a path, such as a road, crosses flow lines.
-
-    A road beside a winding stream can cross it many times; within min_gap along the path only
-    the crossing with the largest size is kept.
-
-    Args:
-        lines: Result of flow_lines.
-        path: (N, 2) points as (column, row), cell centers at +0.5 like lines.segments.
-        size: Array over the grid, e.g. peak flow, that ranks crossings.
-        min_gap: Smallest distance along the path between kept crossings, in cells.
-
-    Returns:
-        Indices into lines.segments, in order along the path.
-    """
-    import shapely
-
-    path = np.asarray(path, dtype=float)
-    streams = shapely.linestrings(lines.segments)
-    road = shapely.linestrings(np.stack([path[:-1], path[1:]], axis=1))
-    at, hit = shapely.STRtree(streams).query(road, predicate="intersects")
-    if len(hit) == 0:
-        return np.empty(0, dtype=np.int64)
-    start = np.r_[0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
-    point = shapely.centroid(shapely.intersection(road[at], streams[hit]))
-    along = start[at] + np.hypot(shapely.get_x(point) - path[at, 0], shapely.get_y(point) - path[at, 1])
-    rank = np.asarray(size).ravel()[lines.cell[hit]]
-    kept = []
-    for k in np.argsort(-rank, kind="stable"):
-        if all(abs(along[k] - along[m]) >= min_gap for m in kept):
-            kept.append(k)
-    kept = np.array(kept)
-    return hit[kept[np.argsort(along[kept])]]
 
 
 def nearest_line(segments_px, half_widths_px, size, reach_px: float = 1.5):

@@ -2,7 +2,7 @@
 Map renders, and where any point on the ground lands in the image.
 
 render_map looks straight down (one terrain, orthographic camera, sky and sun, flat background)
-and returns a MapImage. render_view looks across the terrain in perspective and returns a
+and returns a MapImage. render_perspective looks across the terrain in perspective and returns a
 ViewImage. Both place labels and lines drawn on top of the render.
 """
 
@@ -13,13 +13,13 @@ from pathlib import Path
 import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
 from pyproj import Transformer
 
+from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation
 from terrain_maker.terrain.materials import apply_colormap_material
 from terrain_maker.terrain.rendering import render_scene_to_file, setup_render_settings
 from terrain_maker.terrain.scene_setup import (
-    clear_scene, create_background_plane, frame_camera_to_objects, setup_camera, setup_hdri_lighting)
+    clear_scene, create_background_plane, frame_camera_to_objects, look_rotation, setup_camera, setup_hdri_lighting)
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,30 @@ def _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_
         raise RuntimeError(f"Rendering {path} failed; see the log")
 
 
+def terrain_from_grid(dem, transform, crs: str, color_func, layers=None, *, target_vertices: int,
+                      elevation_scale: float = 1e-4):
+    """Terrain ready to render from a north-up projected grid that needs no reprojection.
+
+    Args:
+        dem: Heights in metres.
+        color_func: Called with the heights (times elevation_scale) and then each layer, on the
+            mesh's grid; returns RGB colors.
+        layers: {name: array on dem's grid}, passed to color_func in this order.
+        elevation_scale: Heights are multiplied by this. For a chosen vertical exaggeration,
+            render with height_scale = exaggeration / (mesh cell in metres * 100 * elevation_scale).
+    """
+    layers = layers or {}
+    terrain = Terrain(dem, transform, dem_crs=crs)
+    terrain.configure_for_target_vertices(target_vertices, method="average")
+    terrain.add_transform(flip_raster(axis="horizontal"))
+    terrain.add_transform(scale_elevation(scale_factor=elevation_scale))
+    terrain.apply_transforms()
+    for name, layer in layers.items():
+        terrain.add_data_layer(name, layer, transform, crs=crs, target_layer="dem")
+    terrain.set_color_mapping(color_func, source_layers=["dem", *layers])
+    return terrain
+
+
 def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 100.0,
                height_scale: float = 10.0, sun_elevation: float = 35.0, sun_azimuth: float = 315.0,
                sun_intensity: float = 0.14, sky_strength: float = 0.25, samples: int = 48,
@@ -208,12 +232,12 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
     return image
 
 
-def render_view(terrain, path, width: int, height: int, *, look_at, heading: float = 0.0,
-                pitch: float = 35.0, distance: float, focal_length: float = 50.0,
-                scale_factor: float = 100.0, height_scale: float = 10.0,
-                sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
-                sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell",
-                use_gpu: bool = False, **mesh_options) -> ViewImage:
+def render_perspective(terrain, path, width: int, height: int, *, look_at, heading: float = 0.0,
+                       pitch: float = 35.0, distance: float, focal_length: float = 50.0,
+                       scale_factor: float = 100.0, height_scale: float = 10.0,
+                       sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
+                       sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell",
+                       use_gpu: bool = False, **mesh_options) -> ViewImage:
     """Render a perspective view across a terrain, replacing whatever is in the Blender scene.
 
     Nothing is drawn behind the terrain, so the background is black.
@@ -241,8 +265,8 @@ def render_view(terrain, path, width: int, height: int, *, look_at, heading: flo
     facing = world[:3, :2] @ [np.sin(h), np.cos(h)]
     scale = np.linalg.norm(facing)
     facing = facing / scale * np.cos(p) - np.array([0, 0, np.sin(p)])
-    turn = Vector(facing).to_track_quat("-Z", "Y").to_euler()
-    camera = setup_camera(turn, target - facing * distance * scale, 1.0, focal_length=focal_length)
+    eye = target - facing * distance * scale
+    camera = setup_camera(look_rotation(eye, target).to_euler(), eye, 1.0, focal_length=focal_length)
     _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
                       sun_intensity, sky_strength)
     bpy.context.view_layer.update()

@@ -585,42 +585,93 @@ def download_nhd_water_bodies(
     flowlines : dict
         GeoJSON of stream lines
     """
-    import requests
-
     base_url = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer"
-
-    # NHD layer IDs (from service metadata)
     # Layer 12: Waterbody - Large Scale (detailed polygons)
     # Layer 6: Flowline - Large Scale (stream lines)
-    waterbody_layer = 12
-    flowline_layer = 6
+    return query_arcgis_layer(f"{base_url}/12", bbox), query_arcgis_layer(f"{base_url}/6", bbox)
+
+
+def download_flood_zones(
+    bbox: Tuple[float, float, float, float], where: str = "SFHA_TF='T'", fields: str = "FLD_ZONE,ZONE_SUBTY"
+) -> Dict:
+    """
+    FEMA flood zones (National Flood Hazard Layer) as GeoJSON polygons. USA only.
+
+    Parameters
+    ----------
+    bbox : tuple
+        Bounding box (south, west, north, east)
+    where : str
+        Which zones: "SFHA_TF='T'" is the 1%-a-year ("100-year") zone;
+        "ZONE_SUBTY LIKE '0.2 PCT%'" is what the 0.2%-a-year ("500-year") zone adds to it
+    fields : str
+        Attributes to keep
+    """
+    url = "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28"
+    return query_arcgis_layer(url, bbox, where=where, fields=fields, page=200)
+
+
+def query_arcgis_layer(
+    url: str, bbox: Tuple[float, float, float, float], where: str = "1=1", fields: str = "*",
+    page: int = 1000, attempts: int = 5,
+) -> Dict:
+    """
+    Every feature of an ArcGIS REST layer that touches bbox, as GeoJSON in WGS84.
+
+    Servers cap each reply (2,000 features for NHD) without raising an error, so this asks for
+    the ids first and then fetches them page by page.
+
+    Parameters
+    ----------
+    url : str
+        Layer URL, ending in the layer number
+    bbox : tuple
+        Bounding box (south, west, north, east)
+    where, fields : str
+        SQL filter and comma-separated attributes
+    page : int
+        Features per request; use fewer for heavy polygons
+    attempts : int
+        Tries per request, with growing pauses
+
+    Raises
+    ------
+    RuntimeError
+        If the server keeps failing, or returns fewer features than it listed
+    """
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    def ask(params):
+        for attempt in range(attempts):
+            try:
+                response = requests.post(f"{url}/query", data=params, timeout=120)
+                response.raise_for_status()
+                reply = response.json()
+                if "error" not in reply:
+                    return reply
+                problem = reply["error"]
+            except (requests.RequestException, ValueError) as err:
+                problem = err
+            if attempt < attempts - 1:
+                time.sleep(3 * (attempt + 1))
+        raise RuntimeError(f"{url} failed {attempts} times: {problem}")
 
     south, west, north, east = bbox
-    geometry = f"{west},{south},{east},{north}"
-
-    params = {
-        "geometry": geometry,
-        "geometryType": "esriGeometryEnvelope",
-        "inSR": "4326",
-        "outSR": "4326",
-        "spatialRel": "esriSpatialRelIntersects",
-        "outFields": "*",
-        "f": "geojson",
-    }
-
-    # Download waterbodies
-    wb_url = f"{base_url}/{waterbody_layer}/query"
-    response = requests.get(wb_url, params=params, timeout=60)
-    response.raise_for_status()
-    waterbodies = response.json()
-
-    # Download flowlines
-    fl_url = f"{base_url}/{flowline_layer}/query"
-    response = requests.get(fl_url, params=params, timeout=60)
-    response.raise_for_status()
-    flowlines = response.json()
-
-    return waterbodies, flowlines
+    listed = ask({"where": where, "geometry": f"{west},{south},{east},{north}",
+                  "geometryType": "esriGeometryEnvelope", "inSR": 4326,
+                  "spatialRel": "esriSpatialRelIntersects", "returnIdsOnly": "true", "f": "json"})
+    ids = sorted(listed.get("objectIds") or [])
+    pages = [ids[k:k + page] for k in range(0, len(ids), page)]
+    with ThreadPoolExecutor(4) as pool:
+        replies = pool.map(lambda some: ask({"objectIds": ",".join(map(str, some)), "outFields": fields,
+                                             "outSR": 4326, "f": "geojson"}), pages)
+        features = [feature for reply in replies for feature in reply["features"]]
+    if len(features) != len(ids):
+        raise RuntimeError(f"{url} listed {len(ids)} features but returned {len(features)}")
+    return {"type": "FeatureCollection", "features": features}
 
 
 def download_hydrolakes(

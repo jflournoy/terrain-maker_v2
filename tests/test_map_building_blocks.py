@@ -9,13 +9,14 @@ from terrain_maker.terrain import elevation_tiles
 from terrain_maker.terrain.color_mapping import shoreline_colormap
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
 from terrain_maker.terrain.hydrology.drainage_tree import (
-    DrainageTree, drainage_tree, flood_level, upstream_total)
+    DrainageTree, drainage_tree, flood_level)
+from terrain_maker.terrain.hydrology.accumulation import accumulate
 from terrain_maker.terrain.hydrology.peak_flow import (
     CALIFORNIA_DESERT, CALIFORNIA_SOUTH_COAST, KM2_PER_MI2, M3_PER_FT3, MM_PER_INCH, peak_flow,
     within_range)
 from terrain_maker.terrain.map_render import MapImage
 from terrain_maker.terrain.visualization.flow_lines import (
-    FlowLines, draw_segments, flow_lines, line_crossings, nearest_line)
+    FlowLines, draw_segments, flow_lines, nearest_line)
 from terrain_maker.terrain.web_export import (
     encode_terrarium, write_flood_barriers, write_flow_directions)
 
@@ -109,7 +110,7 @@ def test_flow_lines_run_down_the_valley_and_skip_flats():
     out = np.zeros(z.shape, bool)
     out[20, 0] = True
     tree = drainage_tree(z, out)
-    area = upstream_total(tree)
+    area = accumulate(tree.flow_direction())
     lines = flow_lines(tree, area, 200, z)
     assert np.allclose(lines.segments[..., 1], 20.5)
     assert (lines.segments[:, 1, 0] > lines.segments[:, 0, 0]).all()
@@ -117,15 +118,6 @@ def test_flow_lines_run_down_the_valley_and_skip_flats():
         flow_lines(tree, area, z.size + 1)
     flat = flow_lines(tree, area, 200, z * 0.01, flat_relief_m=((10.0, 10.0),))
     assert len(flat.cell) < len(lines.cell)
-
-
-def test_crossings_keep_the_largest_of_close_ones():
-    down = [[[x, 0], [x, 10]] for x in (5, 6, 30)]
-    lines = FlowLines(np.array(down, float), np.array([0, 1, 2]))
-    road = np.array([[0, 5], [20, 5], [40, 5]], float)
-    assert line_crossings(lines, road, np.array([1, 9, 4]), 3).tolist() == [1, 2]
-    assert line_crossings(lines, road, np.array([1, 9, 4]), 0).tolist() == [0, 1, 2]
-    assert len(line_crossings(lines, road + [0, 50], np.array([1, 9, 4]), 3)) == 0
 
 
 def test_a_wide_river_keeps_its_width_beside_a_stream():
@@ -227,12 +219,12 @@ def test_render_map_places_a_landmark_where_it_is_drawn(tmp_path):
     assert (tmp_path / "map.map.json").exists()
 
 
-def test_render_view_places_a_landmark_where_it_is_drawn(tmp_path):
-    from terrain_maker.terrain.map_render import ViewImage, render_view
+def test_render_perspective_places_a_landmark_where_it_is_drawn(tmp_path):
+    from terrain_maker.terrain.map_render import ViewImage, render_perspective
 
     tf = Affine(100, 0, 480000, 0, -100, 3650000)
     path = tmp_path / "view.png"
-    view = render_view(_landmark_terrain(tf), path, 320, 240, samples=4, height_scale=0.1,
+    view = render_perspective(_landmark_terrain(tf), path, 320, 240, samples=4, height_scale=0.1,
                        look_at=tf * (40, 30), heading=60, pitch=40, distance=9000, focal_length=40)
     corners = [tf * (c, r) for c in (50.5, 55.5) for r in (10.5, 15.5)]
     top, foot = (np.array([view.xyz(x, y, h) for x, y in corners]) for h in (1.0, 0.0))

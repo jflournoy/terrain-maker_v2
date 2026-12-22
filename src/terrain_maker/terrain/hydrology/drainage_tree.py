@@ -21,6 +21,7 @@ import numpy as np
 
 from terrain_maker.terrain._memory import check_memory
 from terrain_maker.terrain._numba_compat import jit
+from terrain_maker.terrain.hydrology.routing import D8_DIRECTIONS
 
 
 class DrainageTree(NamedTuple):
@@ -34,6 +35,20 @@ class DrainageTree(NamedTuple):
     parent: np.ndarray
     order: np.ndarray
     shape: Tuple[int, int]
+
+    def flow_direction(self) -> np.ndarray:
+        """The tree as a D8 grid, for accumulation.accumulate and the rest of the D8 pipeline.
+
+        Outlets and inactive cells are 0, so pass zero weights where cells are inactive.
+        """
+        width = self.shape[1]
+        step = self.parent - np.arange(self.parent.size)
+        code = np.zeros(self.parent.size, dtype=np.uint8)
+        for (dr, dc), d8 in D8_DIRECTIONS.items():
+            code[(self.parent >= 0) & (step == dr * width + dc)] = d8
+        if (code[self.parent >= 0] == 0).any():
+            raise ValueError("A flow step does not lead to a neighbouring cell")
+        return code.reshape(self.shape)
 
 
 @jit(nopython=True, cache=True)
@@ -64,14 +79,6 @@ def _flood(z, seeds, active, w, h):  # pragma: no cover - compiled
             heapq.heappush(heap, (z[j], count, np.int64(j)))
             count += 1
     return parent, order[:n]
-
-
-@jit(nopython=True, cache=True)
-def _sum_upstream(parent, order, total):  # pragma: no cover - compiled
-    for k in range(len(order) - 1, -1, -1):
-        i = order[k]
-        if parent[i] >= 0:
-            total[parent[i]] += total[i]
 
 
 @jit(nopython=True, cache=True)
@@ -135,20 +142,6 @@ def drainage_tree(surface, outlets, active=None) -> DrainageTree:
     return DrainageTree(parent, order, (h, w))
 
 
-def upstream_total(tree: DrainageTree, weights=None) -> np.ndarray:
-    """Sum of weights (default 1 per cell) over each cell and everything draining through it."""
-    size = tree.shape[0] * tree.shape[1]
-    total = np.zeros(size)
-    if weights is None:
-        total[tree.order] = 1.0
-    else:
-        if np.shape(weights) != tree.shape:
-            raise ValueError(f"weights {np.shape(weights)} must match the grid {tree.shape}")
-        total[tree.order] = np.asarray(weights, dtype=float).ravel()[tree.order]
-    _sum_upstream(tree.parent, tree.order, total)
-    return total.reshape(tree.shape)
-
-
 def downstream_path(tree: DrainageTree, cell_m: float) -> Tuple[np.ndarray, np.ndarray]:
     """The outlet cell each cell drains to (-1 if none), and the path length to it in metres."""
     size = tree.shape[0] * tree.shape[1]
@@ -181,7 +174,7 @@ def trace_channels(tree: DrainageTree, area, min_area: float, min_cells: int = 1
     cell where it joins, so lines connect when drawn.
 
     Args:
-        area: Result of upstream_total.
+        area: Result of accumulate(tree.flow_direction()).
         min_area: Smallest area that counts as a channel.
         min_cells: Leave out lines shorter than this.
 

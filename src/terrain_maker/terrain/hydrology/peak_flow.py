@@ -62,11 +62,11 @@ def peak_flow(area_km2, years: int, region: PeakFlowRegion, precip_mm=None) -> n
     """Peak flow in m3/s that is reached or passed about once in `years` years on average.
 
     Args:
-        area_km2: Drainage area above each point (upstream_total with cell areas).
+        area_km2: Drainage area above each point (accumulate with cell areas).
         years: One of the region's return periods.
         region: E.g. CALIFORNIA_SOUTH_COAST.
         precip_mm: Mean annual precipitation averaged over each point's basin, not at the
-            point: upstream_total(tree, precip * cell_area) / area. Required if the region uses it.
+            point: accumulate(directions, precip * cell_area) / area. Required if the region uses it.
     """
     if years not in region.equations:
         raise ValueError(f"{region.name} has no {years}-year equation; choose from {sorted(region.equations)}")

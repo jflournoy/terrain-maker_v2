@@ -4,17 +4,15 @@ import logging
 
 import numpy as np
 
-from terrain_maker.terrain._numba_compat import NUMBA_AVAILABLE, jit
-
-from terrain_maker.terrain.hydrology.routing import D8_OFFSETS
+from terrain_maker.terrain._numba_compat import jit
 
 logger = logging.getLogger(__name__)
 
 
 @jit(nopython=True, cache=True)
-def _compute_drainage_area_jit(flow_dir: np.ndarray, drainage_area: np.ndarray) -> np.bool_:
+def _accumulate_jit(flow_dir: np.ndarray, total: np.ndarray) -> np.bool_:
     """
-    JIT-compiled drainage area computation (numba accelerated).
+    Add each cell's total to every cell downstream of it, in place.
 
     Uses array-based topological sorting (Kahn's algorithm) for massive speedup
     over dict/set approach. Implements Stage 4 of flow-spec.md with cycle detection.
@@ -23,8 +21,8 @@ def _compute_drainage_area_jit(flow_dir: np.ndarray, drainage_area: np.ndarray) 
     ----------
     flow_dir : np.ndarray
         D8 flow direction grid (ESRI codes: 0,1,2,4,8,16,32,64,128)
-    drainage_area : np.ndarray
-        Output array (modified in-place), initialized to 1.0
+    total : np.ndarray
+        Each cell's own contribution on entry; its upstream sum on return
 
     Returns
     -------
@@ -104,8 +102,8 @@ def _compute_drainage_area_jit(flow_dir: np.ndarray, drainage_area: np.ndarray) 
                     ni, nj = i + di, j + dj
 
                     if 0 <= ni < rows and 0 <= nj < cols:
-                        # Accumulate drainage area
-                        drainage_area[ni, nj] += drainage_area[i, j]
+                        # Pass everything gathered so far downstream
+                        total[ni, nj] += total[i, j]
 
                         # Decrement contributor count
                         contributor_count[ni, nj] -= 1
@@ -132,6 +130,45 @@ def _compute_drainage_area_jit(flow_dir: np.ndarray, drainage_area: np.ndarray) 
     cycle_detected = cells_processed < total_cells_with_flow
 
     return cycle_detected
+
+
+def accumulate(flow_dir: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    """
+    Sum of weights over each cell and everything draining through it.
+
+    Works on any D8 grid: from compute_flow_direction, or from DrainageTree.flow_direction.
+
+    Parameters
+    ----------
+    flow_dir : np.ndarray
+        D8 flow direction grid (ESRI codes; 0 where nothing flows on)
+    weights : np.ndarray, optional
+        Each cell's own contribution, such as its area or rainfall. Default 1.
+
+    Returns
+    -------
+    np.ndarray
+        Upstream totals in float64. In float32, sums over more than about 16 million cells
+        stop growing.
+
+    Raises
+    ------
+    RuntimeError
+        If the directions contain a cycle.
+    """
+    if weights is None:
+        total = np.ones(flow_dir.shape, dtype=np.float64)
+    else:
+        total = np.array(weights, dtype=np.float64)
+        if total.shape != flow_dir.shape:
+            raise ValueError(f"weights {total.shape} must match the grid {flow_dir.shape}")
+    if _accumulate_jit(flow_dir, total):
+        raise RuntimeError(
+            "Cycle detected in flow network! DEM conditioning failed. "
+            "Check that outlets are properly identified (Stage 1) and "
+            "DEM is properly conditioned (Stage 2a: breach, 2b: fill)."
+        )
+    return total
 
 
 def compute_drainage_area(flow_dir: np.ndarray) -> np.ndarray:
@@ -169,173 +206,7 @@ def compute_drainage_area(flow_dir: np.ndarray) -> np.ndarray:
     - All outlets are properly identified (Stage 1)
     - No invalid flow directions exist (Stage 3)
     """
-    rows, cols = flow_dir.shape
-    drainage_area = np.ones((rows, cols), dtype=np.float32)
-
-    # Use JIT-compiled version if available (50-100x faster)
-    if NUMBA_AVAILABLE:
-        cycle_detected = _compute_drainage_area_jit(flow_dir, drainage_area)
-        if cycle_detected:
-            raise RuntimeError(
-                "Cycle detected in flow network! DEM conditioning failed. "
-                "Check that outlets are properly identified (Stage 1) and "
-                "DEM is properly conditioned (Stage 2a: breach, 2b: fill)."
-            )
-        return drainage_area
-
-    # Fallback: Pure Python implementation with dict/set
-    # Build flow network: for each cell, track which cells flow INTO it
-    contributors = {}  # contributors[cell] = list of cells that flow to it
-    receivers = {}  # receivers[cell] = cell it flows to
-
-    for i in range(rows):
-        for j in range(cols):
-            direction = flow_dir[i, j]
-            if direction > 0 and direction in D8_OFFSETS:
-                di, dj = D8_OFFSETS[direction]
-                receiver = (i + di, j + dj)
-                if 0 <= receiver[0] < rows and 0 <= receiver[1] < cols:
-                    receivers[(i, j)] = receiver
-                    # Track that (i,j) contributes to receiver
-                    if receiver not in contributors:
-                        contributors[receiver] = []
-                    contributors[receiver].append((i, j))
-
-    # Process cells using topological sort (Kahn's algorithm)
-    # Cells with no contributors (in_degree=0) are processed first
-    processed = set()
-    to_process = []
-
-    # Find all cells with no contributors (ridgelines/peaks/outlets)
-    for i in range(rows):
-        for j in range(cols):
-            if (i, j) not in contributors:
-                to_process.append((i, j))
-
-    # Process in topological order
-    while to_process:
-        cell = to_process.pop(0)
-        if cell in processed:
-            continue
-
-        i, j = cell
-        processed.add(cell)
-
-        # Add this cell's drainage area to its receiver
-        receiver = receivers.get(cell)
-        if receiver is not None:
-            ri, rj = receiver
-            drainage_area[ri, rj] += drainage_area[i, j]
-
-            # Check if all contributors to receiver are now processed
-            receiver_contributors = contributors.get(receiver, [])
-            if all(c in processed for c in receiver_contributors):
-                to_process.append(receiver)
-
-    # Cycle detection: ensure all land cells were processed
-    total_land_cells = np.sum((flow_dir >= 0).astype(int))  # cells with valid flow or outlet
-    if len(processed) < total_land_cells:
-        unprocessed = total_land_cells - len(processed)
-        raise RuntimeError(
-            f"Cycle detected in flow network! {unprocessed} cells never reached in_degree 0. "
-            "This indicates a bug in DEM conditioning (Stage 2). "
-            "Check outlets (Stage 1) and breaching/filling (Stage 2a/2b)."
-        )
-
-    return drainage_area
-
-
-@jit(nopython=True, cache=True)
-def _compute_upstream_rainfall_jit(
-    flow_dir: np.ndarray, precipitation: np.ndarray, upstream_rainfall: np.ndarray
-) -> None:
-    """
-    JIT-compiled upstream rainfall computation (numba accelerated).
-
-    Uses array-based topological sorting for massive speedup over dict/set approach.
-
-    Parameters
-    ----------
-    flow_dir : np.ndarray
-        D8 flow direction grid
-    precipitation : np.ndarray
-        Annual precipitation (mm/year)
-    upstream_rainfall : np.ndarray
-        Output array (modified in-place), initialized to precipitation values
-    """
-    rows, cols = flow_dir.shape
-
-    # D8 direction offsets
-    offsets = np.array(
-        [
-            (0, 1),  # 1: East
-            (-1, 1),  # 2: Northeast
-            (-1, 0),  # 4: North
-            (-1, -1),  # 8: Northwest
-            (0, -1),  # 16: West
-            (1, -1),  # 32: Southwest
-            (1, 0),  # 64: South
-            (1, 1),  # 128: Southeast
-        ],
-        dtype=np.int32,
-    )
-
-    codes = np.array([1, 2, 4, 8, 16, 32, 64, 128], dtype=np.uint8)
-
-    # Count contributors
-    contributor_count = np.zeros((rows, cols), dtype=np.int32)
-
-    for i in range(rows):
-        for j in range(cols):
-            direction = flow_dir[i, j]
-            if direction > 0:
-                for k in range(8):
-                    if codes[k] == direction:
-                        di, dj = offsets[k]
-                        ni, nj = i + di, j + dj
-                        if 0 <= ni < rows and 0 <= nj < cols:
-                            contributor_count[ni, nj] += 1
-                        break
-
-    # Initialize queue with ridgelines (cells with 0 contributors)
-    queue_size = 0
-    queue = np.zeros(rows * cols, dtype=np.int32)
-
-    for i in range(rows):
-        for j in range(cols):
-            if contributor_count[i, j] == 0:
-                queue[queue_size] = i * cols + j
-                queue_size += 1
-
-    # Process in topological order
-    queue_pos = 0
-    while queue_pos < queue_size:
-        flat_idx = queue[queue_pos]
-        queue_pos += 1
-
-        i = flat_idx // cols
-        j = flat_idx % cols
-
-        # Get receiver
-        direction = flow_dir[i, j]
-        if direction > 0:
-            for k in range(8):
-                if codes[k] == direction:
-                    di, dj = offsets[k]
-                    ni, nj = i + di, j + dj
-
-                    if 0 <= ni < rows and 0 <= nj < cols:
-                        # Accumulate upstream rainfall
-                        upstream_rainfall[ni, nj] += upstream_rainfall[i, j]
-
-                        # Decrement contributor count
-                        contributor_count[ni, nj] -= 1
-
-                        # If ready, add to queue
-                        if contributor_count[ni, nj] == 0:
-                            queue[queue_size] = ni * cols + nj
-                            queue_size += 1
-                    break
+    return accumulate(flow_dir)
 
 
 def compute_upstream_rainfall(flow_dir: np.ndarray, precipitation: np.ndarray) -> np.ndarray:
@@ -355,62 +226,7 @@ def compute_upstream_rainfall(flow_dir: np.ndarray, precipitation: np.ndarray) -
         Total upstream precipitation (mm·m²) at each pixel
         Represents cumulative rainfall from entire upstream area
     """
-    rows, cols = flow_dir.shape
-    upstream_rainfall = precipitation.copy().astype(np.float32)
-
-    # Use JIT-compiled version if available (50-100x faster)
-    if NUMBA_AVAILABLE:
-        _compute_upstream_rainfall_jit(flow_dir, precipitation, upstream_rainfall)
-        return upstream_rainfall
-
-    # Fallback: Pure Python implementation with dict/set
-    # Build flow network
-    contributors = {}
-    receivers = {}
-
-    for i in range(rows):
-        for j in range(cols):
-            direction = flow_dir[i, j]
-            if direction > 0 and direction in D8_OFFSETS:
-                di, dj = D8_OFFSETS[direction]
-                receiver = (i + di, j + dj)
-                if 0 <= receiver[0] < rows and 0 <= receiver[1] < cols:
-                    receivers[(i, j)] = receiver
-                    if receiver not in contributors:
-                        contributors[receiver] = []
-                    contributors[receiver].append((i, j))
-
-    # Topological sort: process from ridgelines to outlets
-    processed = set()
-    to_process = []
-
-    # Find cells with no contributors (ridgelines)
-    for i in range(rows):
-        for j in range(cols):
-            if (i, j) not in contributors:
-                to_process.append((i, j))
-
-    # Process in topological order
-    while to_process:
-        cell = to_process.pop(0)
-        if cell in processed:
-            continue
-
-        i, j = cell
-        processed.add(cell)
-
-        # Add this cell's upstream rainfall to its receiver
-        receiver = receivers.get(cell)
-        if receiver is not None:
-            ri, rj = receiver
-            upstream_rainfall[ri, rj] += upstream_rainfall[i, j]
-
-            # Check if receiver is ready to process
-            receiver_contributors = contributors.get(receiver, [])
-            if all(c in processed for c in receiver_contributors):
-                to_process.append(receiver)
-
-    return upstream_rainfall
+    return accumulate(flow_dir, precipitation)
 
 
 def compute_discharge_potential(

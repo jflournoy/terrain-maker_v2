@@ -30,8 +30,7 @@ from terrain_maker.terrain.hydrology.routing import (  # noqa: F401
     identify_outlets,
 )
 from terrain_maker.terrain.hydrology.accumulation import (  # noqa: F401
-    _compute_drainage_area_jit,
-    _compute_upstream_rainfall_jit,
+    accumulate,
     compute_discharge_potential,
     compute_drainage_area,
     compute_upstream_rainfall,
