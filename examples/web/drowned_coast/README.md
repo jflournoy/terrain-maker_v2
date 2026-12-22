@@ -2,7 +2,11 @@
 
 A three.js page that shows the San Diego topo-bathymetry in 3D with a shoreline
 that moves along the global sea-level curve as a time slider runs from 21,000 years ago to
-today. The ground colors never change.
+today, then on to projections for 2100 and the next 2,000 years. The ground colors never
+change. Each moment shows its CO₂, and a chart puts CO₂ and sea level side by side.
+
+Tap the land to follow a drop of rain downhill to the sea, or press Rain for 500 at once.
+With the sea lowered, the drops carry on across the exposed shelf.
 
 The terrain is not a fixed mesh. The page loads the elevation as an image and builds the
 mesh on the GPU every frame: a quadtree of 32×32 patches, finer near the camera, whose
@@ -24,5 +28,15 @@ Files written by `Terrain.export_heightmap` (see `terrain_maker.terrain.web_expo
 - `heightmap_color.png`: the color mapping at the same size.
 - `heightmap.json`: size, CRS, transform and bounds.
 
-The script adds `meta.json` with label positions (as fractions of the image), the sea-level
-curve and the metres per pixel. All four files are generated, so they are not committed.
+The script adds two more:
+
+- `meta.json`: label positions (as fractions of the image), metres per pixel, the sea-level
+  and CO₂ curves, and the projections with their ranges. Sources are beside the constants
+  in the script.
+- `flow.png`: which neighbour rain runs to from each cell, from least-cost drainage on the
+  same heights. Bare terrain only: no dams, pipes or soaking in.
+
+A raised sea is drawn wherever the ground is below the new level, connected to the sea or
+not, and heights are good to about a metre, so the 2100 shorelines are only a rough guide.
+
+All these files are generated, so they are not committed.

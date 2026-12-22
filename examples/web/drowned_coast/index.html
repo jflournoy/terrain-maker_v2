@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>San Diego's drowned coast in 3D</title>
-<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a shoreline that moves inland as a time slider runs from 21,000 years ago to today. Drag to orbit and zoom in close: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks, and the colors stay fixed; a small sea-level curve tracks the moment shown.">
+<meta name="claude:search" content="An interactive 3D relief model of the San Diego coast, land and multibeam seafloor together, with a shoreline that moves inland as a time slider runs from 21,000 years ago to today. Drag to orbit and zoom in close: the mesh refines near the camera and every pixel is shaded from full-resolution elevation. Land is colored by elevation on one earth-tone scale from the ice-age shore to the peaks, and the colors stay fixed; a chart tracks carbon dioxide and sea level from the ice age to projections for 2100 and beyond. Tap the land to follow a drop of rain to the sea.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@300;500&display=swap" rel="stylesheet">
@@ -16,17 +16,28 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-u
 canvas{display:block;outline:none;touch-action:none}
 header{position:fixed;top:0;left:0;right:0;padding:18px 20px 0;pointer-events:none;z-index:1;text-shadow:0 0 8px #0b0f17,0 0 3px #0b0f17}
 h1{font:300 clamp(26px,4.4vw,46px)/1.05 "Inter Tight",Inter,sans-serif;margin:0;max-width:16em}
+@media(min-width:761px){header p{max-width:none}}
 header p{margin:8px 0 0;color:var(--mute);max-width:34em;font-size:15px;transition:opacity .6s}
 header.quiet p{opacity:0}
-#panel{position:fixed;left:16px;right:16px;bottom:16px;max-width:560px;background:rgba(11,15,23,.86);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;backdrop-filter:blur(6px);z-index:2}
-#read{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-#ago{font:500 clamp(26px,5vw,36px)/1 "Inter Tight",Inter,sans-serif}
-#lvl{color:var(--sea);font-weight:600;font-size:17px}
+#panel{position:fixed;left:16px;right:16px;bottom:16px;width:auto;max-width:430px;max-height:calc(100vh - 32px);overflow-y:auto;background:rgba(11,15,23,.86);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;backdrop-filter:blur(6px);z-index:2}
+#read{display:flex;align-items:baseline;gap:4px 14px;flex-wrap:wrap}
+#ago{flex-basis:100%}
+#ago{font:500 clamp(22px,5vw,28px)/1 "Inter Tight",Inter,sans-serif}
+#lvl{color:var(--sea);font-weight:600;font-size:15px}
+#co2{font-weight:600;font-size:15px}
+#note{margin:6px 0 0;color:var(--mute);font-size:13px;min-height:3em}
+#next{display:grid;grid-template-columns:repeat(12,1fr);gap:4px 6px;margin-top:6px;font-size:13px;color:var(--mute)}
+#next span{white-space:nowrap}
+#soon,#later,#ago3{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
+#next button{min-width:0;height:44px;padding:2px;border-radius:8px;background:transparent;border:1px solid var(--line);color:var(--ink);font:500 13px/1.3 Inter,sans-serif;white-space:nowrap}
+#next button small{display:block;color:var(--mute);font-size:12px;font-weight:400}
+#next button[aria-pressed=true]{border-color:var(--sea);background:rgba(95,159,214,.2)}
+#rain{background:var(--sea)}
 #row{display:flex;align-items:center;gap:12px;margin-top:10px}
 button{font:600 15px Inter,sans-serif;color:var(--bg);background:var(--ink);border:0;border-radius:22px;min-width:88px;height:44px;padding:0 16px;cursor:pointer}
 button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
 input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
-#curve{display:block;width:100%;height:64px;margin-top:4px}
+#curve{display:block;width:100%;height:124px;margin-top:2px}
 #curve text{fill:var(--mute);font:12px Inter,sans-serif}
 #key{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;color:var(--mute);font-size:13px;align-items:center}
 #key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
@@ -44,7 +55,8 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #bar{width:220px;height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}
 #bar b{display:block;height:100%;width:0;background:var(--amber)}
 #hint{position:fixed;right:16px;bottom:16px;color:var(--mute);font-size:13px;text-align:right}
-@media(max-width:760px){#hint{display:none}header p{display:none}#ve{display:none}#panel{padding:12px 14px 10px}}
+@media(max-height:760px){#key,#ve{display:none}#curve{height:100px}}
+@media(max-width:760px){#hint{display:none}header p{display:none}#ve,#key{display:none}#curve{height:96px}#panel{max-width:none;padding:10px 12px 8px;left:8px;right:8px;bottom:8px}#row{margin-top:4px}#curve{height:84px}}
 </style>
 </head>
 <body>
@@ -52,20 +64,27 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 <svg id="leaders" aria-hidden="true"></svg>
 <header>
   <h1>San Diego's drowned coast</h1>
-  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the shoreline climb across the coastal plain. Zoom in close: the seafloor is multibeam survey data, and detail sharpens as you approach.</p>
+  <p>Land and seafloor as one surface. Slide back to the ice age, when the sea stood 134 m lower, and watch the shoreline climb across the coastal plain, then keep going into the future. Tap anywhere on land to follow a drop of rain to the sea.</p>
 </header>
 <div id="load"><div>Loading elevation and color… <span id="pct"></span><div id="bar"><b></b></div></div></div>
 <div id="panel">
-  <div id="read"><span id="ago">21,000 years ago</span><span id="lvl">sea level −134 m</span></div>
+  <div id="read"><span id="ago">21,000 years ago</span><span id="lvl">sea level −134 m</span><span id="co2"></span></div>
   <div id="row">
     <button id="play" type="button">Play</button>
     <input id="t" type="range" min="0" max="21" step="0.05" value="21" aria-label="Years ago, in thousands">
+    <button id="rain" type="button">Rain</button>
   </div>
-  <svg id="curve" aria-label="Global sea level since 21,000 years ago"></svg>
+  <p id="note" aria-live="polite"></p>
+  <div id="next">
+    <span style="grid-column:1/-1">In 2100, if CO₂ is</span><div id="soon" style="grid-column:1/-1"></div>
+    <span style="grid-column:1/9">In 2,000 years, if warming stops at</span><span style="grid-column:9/-1">3M years ago</span>
+    <div id="later" style="grid-column:1/9"></div><div id="ago3" style="grid-column:9/-1"></div>
+  </div>
+  <svg id="curve" role="img" aria-label="Carbon dioxide and global sea level: three million years ago, the last 21,000 years, 2100, and 2,000 years from now"></svg>
   <div id="key"><span><i class="ramp"></i>land by elevation, from the ice-age shore up</span><span><i style="background:#2b5f96"></i>never land</span><span><i class="shore"></i>shoreline at the chosen time</span></div>
   <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="5"> <span id="vev">5×</span></label>
 </div>
-<div id="hint">Drag to orbit · scroll or pinch to zoom · right-drag to pan</div>
+<div id="hint">Tap the land to drop rain · drag to orbit · scroll or pinch to zoom</div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
@@ -73,10 +92,13 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 {
 const $ = id => document.getElementById(id);
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png"};
+const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png", flow: "flow.png"};
 const PATCH_N = 32;          // quads per patch side
 const SPLIT_K = 2.4;         // split a patch when closer than K x its size
 const MAX_PATCHES = 4096;
+const RAIN_DROPS = 500;
+const ARRIVE_CELLS = 10;     // this many cells in a row under water means the drop has reached the sea
+const STEP = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];   // flow.png codes
 const LEADER_MAX_PX = 110;   // keep an offset label near its feature when zoomed in
 
 const renderer = new THREE.WebGLRenderer({antialias: true});
@@ -105,10 +127,35 @@ sun.position.copy(sunDir);
 scene.add(sun);
 
 let meta, heights, W, H, S, extX, extZ, ve = 5, years = 21, labels = [], playing = false, last = 0;
+let chips, flow, future = null, trails = null, single = null;
 let terrain, tileAttr;
 
 const fmtAgo = ka => ka < 0.05 ? "Today" : Math.round(ka * 1000).toLocaleString("en-US") + " years ago";
-const fmtM = m => (m < 0 ? "−" : "") + Math.abs(m).toFixed(m > -10 ? 1 : 0) + " m";
+const fmtM = m => (m < 0 ? "−" : m > 0 ? "+" : "") + Math.abs(m).toFixed(Math.abs(m) < 10 ? 1 : 0) + " m";
+const between = (a, b) => a === b ? a : (a + b) / 2;
+const levelNow = () => future ? future.m : levelAt(years);
+
+// Every moment past today that has a button: 2100 by emissions, then the long run
+function futures() {
+  const soon = meta.sea_2100.map(r => ({
+    m: r.m, tag: `${r.ppm.toLocaleString("en-US")} ppm`, sub: `${r.name.split(" ")[0].toLowerCase().replace("very", "very high")}, +${r.m.toFixed(1)} m`, when: "2100", co2: `CO₂ ${r.ppm.toLocaleString("en-US")} ppm`,
+    note: `${r.name === "Middle" ? "Middle-of-the-road emissions" : r.name + (r.name.endsWith("emissions") ? "" : " emissions")}: likely ${r.low}–${r.high} m of rise. At this scale the shore barely moves yet.`}));
+  const later = meta.sea_2000_years.map(r => ({
+    m: between(r.low, r.high), tag: r.name, sub: `+${r.low}–${r.high} m`, when: "Over 2,000 years", co2: `${r.name} of warming`,
+    note: `If warming peaks at ${r.name}, the sea rises ${r.low}–${r.high} m over 2,000 years. Drawn at the middle of that range.`}));
+  const p = meta.pliocene;
+  later.push({m: between(p.low, p.high), tag: `${p.ppm_low}–${p.ppm_high} ppm`, sub: `+${p.low}–${p.high} m`, when: "3 million years ago", co2: `CO₂ ${p.ppm_low}–${p.ppm_high} ppm`,
+    note: `The last time the air held about as much CO₂ as now, the sea stood ${p.low}–${p.high} m higher. Drawn at the middle of that range, on today's land.`});
+  return {soon, later};
+}
+
+function co2At(ka) {
+  const c = [{ka: 0, ppm: meta.co2_now.ppm}, ...meta.co2_curve];
+  for (let i = 1; i < c.length; i++) {
+    if (ka <= c[i].ka) return c[i - 1].ppm + (ka - c[i - 1].ka) / (c[i].ka - c[i - 1].ka) * (c[i].ppm - c[i - 1].ppm);
+  }
+  return c[c.length - 1].ppm;
+}
 
 function levelAt(ka) {
   const c = meta.sea_level_curve;
@@ -262,35 +309,199 @@ function selectPatches() {
 
 // ---------- UI ----------
 function drawCurve() {
-  const svg = $("curve"), w = svg.clientWidth, h = svg.clientHeight, padB = 16;
-  const x = ka => 4 + (1 - ka / 21) * (w - 8);
-  const y = m => 4 + (-m / 140) * (h - padB - 8);
-  const c = meta.sea_level_curve.filter(p => p.ka <= 21);
-  const pts = c.map(p => x(p.ka) + "," + y(p.m)).join(" ");
-  const cx = x(years), cy = y(levelAt(years));
+  const svg = $("curve"), w = svg.clientWidth, h = svg.clientHeight, narrow = w < 460;
+  const airTop = 13, airH = (h - 44) * 0.42, seaTop = airTop + airH + 15, seaH = h - seaTop - 15;
+  const x0 = w * 0.19, x1 = w * 0.66;                       // the last 21,000 years
+  const soonX = k => w * (0.735 + 0.05 * k), laterX = k => w * (0.90 + 0.04 * k), plioX = w * 0.07;
+  const x = ka => x0 + (1 - ka / 21) * (x1 - x0);
+  const air = p => airTop + (1 - p / 1200) * airH, y = m => seaTop + (28 - m) / 168 * seaH;
+  const line = (c, get, at) => c.filter(p => p.ka <= 21).map(p => x(p.ka) + "," + at(p[get])).join(" ");
+  const pts = line(meta.sea_level_curve, "m", y);
+  const co2 = line([{ka: 0, ppm: meta.co2_now.ppm}, ...meta.co2_curve], "ppm", air);
+  const {soon, later, plio} = {soon: meta.sea_2100, later: meta.sea_2000_years, plio: meta.pliocene};
+  const bar = (cx, a, b, color) => `<line x1="${cx}" x2="${cx}" y1="${a}" y2="${Math.min(b, a - 2)}" stroke="${color}" stroke-width="5"/>`;
+  const dot = (cx, cy, color) => `<circle cx="${cx}" cy="${cy}" r="3" fill="${color}"/>`;
+  let cx = x(years);
+  if (future) {
+    const a = chips.soon.indexOf(future), b = chips.later.indexOf(future);
+    cx = a >= 0 ? soonX(a) : b < later.length ? laterX(b) : plioX;
+  }
+  const label = (tx, ty, text, anchor = "middle") => `<text x="${tx}" y="${ty}" text-anchor="${anchor}">${text}</text>`;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.innerHTML =
     `<defs><linearGradient id="g" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#8c451f"/><stop offset="1" stop-color="#e69e45"/></linearGradient></defs>` +
-    `<polygon points="${x(21)},${y(-140)} ${pts} ${x(0)},${y(-140)}" fill="url(#g)" opacity=".55"/>` +
+    `<line x1="${cx}" x2="${cx}" y1="${airTop - 4}" y2="${seaTop + seaH}" stroke="#5f9fd6" stroke-width="1.5"/>` +
+    `<polygon points="${x(0)},${y(-140)} ${pts} ${x(21)},${y(-140)}" fill="url(#g)" opacity=".55"/>` +
     `<polyline points="${pts}" fill="none" stroke="#ece8de" stroke-width="1.5"/>` +
-    `<line x1="${cx}" x2="${cx}" y1="2" y2="${h - padB}" stroke="#5f9fd6" stroke-width="1.5"/>` +
-    `<circle cx="${cx}" cy="${cy}" r="4.5" fill="#5f9fd6" stroke="#0b0f17" stroke-width="2"/>` +
-    `<text x="${x(21)}" y="${h - 2}">21,000 yr ago</text>` +
-    (w > 420 ? `<text x="${x(14.5)}" y="${h - 2}" text-anchor="middle">meltwater pulse</text>` : "") +
-    `<text x="${x(0)}" y="${h - 2}" text-anchor="end">today</text>`;
+    `<polyline points="${co2}" fill="none" stroke="#ece8de" stroke-width="1.5"/>` + dot(x(0), air(meta.co2_now.ppm), "#ece8de") +
+    bar(plioX, air(plio.ppm_low), air(plio.ppm_high), "#ece8de") + bar(plioX, y(plio.low), y(plio.high), "#5f9fd6") +
+    soon.map((r, k) => dot(soonX(k), air(r.ppm), "#ece8de") + dot(soonX(k), y(r.m), "#5f9fd6")).join("") +
+    later.map((r, k) => bar(laterX(k), y(r.low), y(r.high), "#5f9fd6")).join("") +
+    (future ? "" : `<circle cx="${cx}" cy="${y(levelNow())}" r="4.5" fill="#5f9fd6" stroke="#0b0f17" stroke-width="2"/>`) +
+    label(x0, 10, narrow ? "CO₂" : "CO₂ in the air", "start") + label(x1 - 6, air(meta.co2_now.ppm) - 5, "now " + meta.co2_now.ppm + " ppm", "end") +
+    label(x0, seaTop + 6, "Sea level", "start") +
+    label(0, h - 3, "3M yr ago", "start") + label(x0, h - 3, "21,000 yr", "start") + label(x(0), h - 3, "today", "end") +
+    label(soonX(1), h - 3, "2100") + label(w, h - 3, "+2,000 yr", "end");
 }
 
 function update() {
-  const m = levelAt(years);
-  $("ago").textContent = fmtAgo(years);
+  const m = levelNow();
+  $("ago").textContent = future ? future.when : fmtAgo(years);
   $("lvl").textContent = "sea level " + fmtM(m);
+  $("co2").textContent = future ? future.co2 : `CO₂ ${Math.round(co2At(years))} ppm`;
+  for (const f of [...chips.soon, ...chips.later]) f.el.setAttribute("aria-pressed", f === future);
+  if (single) measure(single);
+  $("note").textContent = single ? single.text : future ? future.note : years < 0.05 ? `Today's air: ${meta.co2_now.year} average at Mauna Loa.` : "";
   $("t").value = years;
   $("vev").textContent = ve + "×";
   const u = terrain.material.uniforms;
   u.uYS.value = S * ve; u.uVE.value = ve;
   u.uBase.value = (meta.heightmap.min_m - 60) * S * ve;
   u.uLevel.value = m;
+  for (const t of [trails, single && single.mesh]) if (t) {
+    t.material.uniforms.uLevel.value = m; t.material.uniforms.uYS.value = S * ve;
+  }
   drawCurve();
+}
+
+// ---------- rain: follow flow.png downhill and draw the way as a ribbon on the ground ----------
+function route(i, j) {
+  const cells = [];
+  for (let k = j * W + i; cells.length < 40000;) {
+    cells.push(k);
+    const code = flow[k];
+    if (code > 7) break;
+    k += STEP[code][1] * W + STEP[code][0];
+  }
+  return cells;
+}
+
+function measure(drop) {
+  const c = drop.cells, sea = levelNow(), mpp = meta.metres_per_pixel;
+  let run = 0, end = -1, dist = 0, reach = 0;
+  for (let k = 0; k < c.length; k++) {
+    if (k) dist += mpp * (Math.abs(c[k] - c[k - 1]) === 1 || Math.abs(c[k] - c[k - 1]) === W ? 1 : Math.SQRT2);
+    if (heights[c[k]] > sea) { run = 0; continue; }
+    if (run++ === 0) reach = dist;
+    if (run === ARRIVE_CELLS || k === c.length - 1) { end = k; break; }
+  }
+  const top = Math.round(heights[c[0]]).toLocaleString("en-US"), km = d => d < 10000 ? (d / 1000).toFixed(1) : Math.round(d / 1000);
+  drop.text = heights[c[0]] <= sea ? "That spot is under the sea at this time."
+    : end < 0 ? `From ${top} m up, this drop runs ${km(dist)} km and leaves the map.`
+    : `From ${top} m up, this drop runs ${km(reach)} km to the sea.`;
+}
+
+function ribbon(paths, width, delay) {
+  const pos = [], next = [], info = [], idx = [];
+  for (const cells of paths) {
+    if (cells.length < 4) continue;
+    const start = delay * Math.random(), xs = [], zs = [], hs = [], along = [0];
+    // Average over neighbours so the eight-direction steps do not show
+    for (let k = 0; k < cells.length; k += k + 2 < cells.length || k === cells.length - 1 ? 2 : 1) {
+      let sx = 0, sz = 0, n = 0;
+      for (let q = Math.max(0, k - 3); q <= Math.min(cells.length - 1, k + 3); q++) { sx += cells[q] % W; sz += Math.floor(cells[q] / W); n++; }
+      const u = (sx / n + 0.5) / W, v = (sz / n + 0.5) / H;
+      xs.push((u - 0.5) * extX); zs.push((v - 0.5) * extZ); hs.push(heightAt(u, v));
+      const m = xs.length - 1;
+      if (m) along.push(along[m - 1] + Math.hypot(xs[m] - xs[m - 1], zs[m] - zs[m - 1]) / S / 1000);
+    }
+    const base = pos.length / 3, n = xs.length;
+    for (let k = 0; k < n; k++) {
+      const a = Math.max(0, k - 1), b = Math.min(n - 1, k + 1);
+      for (const side of [-1, 1]) {
+        pos.push(xs[k], hs[k], zs[k]);
+        next.push(xs[b] - xs[a], hs[b] - hs[a], zs[b] - zs[a]);
+        info.push(side, along[k], start);
+      }
+      if (k) { const p = base + 2 * k; idx.push(p - 2, p - 1, p, p, p - 1, p + 1); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("aDir", new THREE.Float32BufferAttribute(next, 3));
+  g.setAttribute("aInfo", new THREE.Float32BufferAttribute(info, 3));
+  g.setIndex(idx);
+  const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    uniforms: {uYS: {value: S * ve}, uLevel: {value: levelNow()}, uTime: {value: reduce ? 1e4 : 0},
+               uView: {value: new THREE.Vector2(innerWidth, innerHeight)}, uWidth: {value: width}},
+    vertexShader: `
+      in vec3 aDir; in vec3 aInfo;
+      uniform float uYS; uniform float uWidth; uniform vec2 uView;
+      out vec3 vInfo; out float vH;
+      void main() {
+        vec3 p = vec3(position.x, position.y * uYS, position.z);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0), mv2 = modelViewMatrix * vec4(p + normalize(vec3(aDir.x, aDir.y * uYS, aDir.z) + 1e-9) * 1e-3, 1.0);
+        mv.xyz *= 0.992; mv2.xyz *= 0.992;   // nearer the eye: same place on screen, clear of the ground
+        vec4 a = projectionMatrix * mv, b = projectionMatrix * mv2;
+        vec2 d = (b.xy / b.w - a.xy / a.w) * uView;
+        d = length(d) > 1e-6 ? normalize(d) : vec2(1.0, 0.0);
+        a.xy += vec2(-d.y, d.x) * aInfo.x * uWidth / uView * a.w;
+        gl_Position = a; vInfo = aInfo; vH = position.y;
+      }`,
+    fragmentShader: `
+      uniform float uTime; uniform float uLevel; uniform float uWidth;
+      in vec3 vInfo; in float vH;
+      layout(location = 0) out highp vec4 outColor;
+      void main() {
+        float behind = (uTime - vInfo.z) * 11.0 - vInfo.y;   // km behind the front of the drop
+        if (behind < 0.0 || vH <= uLevel) discard;
+        float front = exp(-behind / 1.2), edge = smoothstep(1.0, 0.4, abs(vInfo.x));
+        vec3 c = mix(vec3(0.30, 0.66, 0.96), vec3(1.0), front);
+        outColor = vec4(c, edge * mix(uWidth > 2.0 ? 0.95 : 0.55, 1.0, front));
+      }`,
+  }));
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 1;
+  scene.add(mesh);
+  return mesh;
+}
+
+function clear(mesh) {
+  if (!mesh) return;
+  scene.remove(mesh); mesh.geometry.dispose(); mesh.material.dispose();
+}
+
+function pickGround(px, py) {
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(px / innerWidth * 2 - 1, 1 - py / innerHeight * 2), camera);
+  const o = ray.ray.origin, d = ray.ray.direction;
+  const at = t => ({u: (o.x + d.x * t) / extX + 0.5, v: (o.z + d.z * t) / extZ + 0.5, y: o.y + d.y * t});
+  const inside = p => p.u > 0 && p.u < 1 && p.v > 0 && p.v < 1;
+  const under = p => inside(p) && p.y < heightAt(p.u, p.v) * S * ve;
+  for (let t = 0.002, step; t < 20; t += step) {
+    step = Math.max(0.0008, t * 0.002);
+    if (!under(at(t))) continue;
+    let lo = t - step, hi = t;
+    for (let k = 0; k < 12; k++) { const mid = (lo + hi) / 2; if (under(at(mid))) hi = mid; else lo = mid; }
+    return at(hi);
+  }
+  return null;
+}
+
+function dropAt(px, py) {
+  const p = pickGround(px, py);
+  if (!p) return;
+  if (single) clear(single.mesh);
+  const cells = route(Math.min(W - 1, Math.floor(p.u * W)), Math.min(H - 1, Math.floor(p.v * H)));
+  single = {cells, mesh: ribbon([cells], 2.6, 0)};
+  update();
+}
+
+function rain() {
+  clear(trails);
+  const sea = levelNow(), paths = [];
+  for (let tries = 0; paths.length < RAIN_DROPS && tries < RAIN_DROPS * 40; tries++) {
+    const i = Math.floor(Math.random() * W), j = Math.floor(Math.random() * H);
+    if (heights[j * W + i] > sea) paths.push(route(i, j));
+  }
+  trails = ribbon(paths, 1.5, 2.5);
+}
+
+function dry() {
+  clear(trails); trails = null;
+  if (single) clear(single.mesh);
+  single = null;
 }
 
 function toScreen(x, h, z) {
@@ -333,8 +544,11 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.fov = camera.aspect < 0.8 ? 58 : 35;
+  // Centre the terrain in the space the panel leaves free
+  const box = $("panel").getBoundingClientRect(), side = innerWidth > 760;
+  camera.setViewOffset(innerWidth, innerHeight, side ? -box.right / 2 : 0, side ? 0 : (innerHeight - box.top) / 2, innerWidth, innerHeight);
   camera.updateProjectionMatrix();
-  if (meta) drawCurve();
+  if (chips) drawCurve();
 }
 addEventListener("resize", resize);
 resize();
@@ -346,6 +560,10 @@ function frame(now) {
     if (years === 0) { playing = false; $("play").textContent = "Replay"; }
     update();
   }
+  for (const t of [trails, single && single.mesh]) if (t) {
+    t.material.uniforms.uTime.value += Math.min(0.1, (now - last) / 1000);
+    t.material.uniforms.uView.value.set(innerWidth, innerHeight);
+  }
   last = now;
   controls.update();
   selectPatches();
@@ -354,12 +572,44 @@ function frame(now) {
 }
 
 $("play").addEventListener("click", () => {
+  future = null;
   if (reduce) { years = years > 0 ? 0 : 21; update(); return; }
   if (!playing && years === 0) years = 21;
   playing = !playing;
   $("play").textContent = playing ? "Pause" : "Play";
 });
-$("t").addEventListener("input", e => { playing = false; $("play").textContent = "Play"; years = +e.target.value; update(); });
+$("t").addEventListener("input", e => { playing = false; $("play").textContent = "Play"; years = +e.target.value; future = null; update(); });
+$("rain").addEventListener("click", () => {
+  if (trails || single) dry(); else rain();
+  $("rain").textContent = trails ? "Clear" : "Rain";
+  update();
+});
+let press = null;
+renderer.domElement.addEventListener("pointerdown", e => { press = e.isPrimary ? {x: e.clientX, y: e.clientY, t: e.timeStamp} : null; });
+renderer.domElement.addEventListener("pointerup", e => {
+  if (!press || e.button !== 0 || !terrain) return;
+  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6 && e.timeStamp - press.t < 500) {
+    dropAt(e.clientX, e.clientY);
+    if (single) $("rain").textContent = "Clear";
+  }
+  press = null;
+});
+function makeChips() {
+  const all = futures();
+  for (const row of ["soon", "later"]) for (const f of all[row]) {
+    f.el = document.createElement("button");
+    f.el.type = "button";
+    f.el.textContent = f.tag;
+    f.el.appendChild(document.createElement("small")).textContent = f.sub;
+    f.el.addEventListener("click", () => {
+      playing = false; $("play").textContent = "Play";
+      future = future === f ? null : f; years = 0;
+      update();
+    });
+    $(f.when.startsWith("3 million") ? "ago3" : row).appendChild(f.el);
+  }
+  return all;
+}
 $("vex").addEventListener("input", e => { ve = +e.target.value; update(); });
 
 // ---------- loading ----------
@@ -389,10 +639,11 @@ async function decodeImage(blob) {
 (async () => {
   try {
     meta = await (await fetch(FILES.meta)).json();
-    const [hb, cb] = await Promise.all([fetchBlob(FILES.height), fetchBlob(FILES.color)]);
-    const [hImg, cImg] = await Promise.all([decodeImage(hb), decodeImage(cb)]);
+    const [hb, cb, fb] = await Promise.all([fetchBlob(FILES.height), fetchBlob(FILES.color), fetchBlob(FILES.flow)]);
+    const [hImg, cImg, fImg] = await Promise.all([decodeImage(hb), decodeImage(cb), decodeImage(fb)]);
     W = hImg.width; H = hImg.height;
     if (W !== meta.heightmap.width || H !== meta.heightmap.height) throw new Error("height image size does not match meta.json");
+    if (fImg.width !== W || fImg.height !== H) throw new Error("flow image size does not match the heights");
     const cv = document.createElement("canvas");
     cv.width = W; cv.height = H;
     const ctx = cv.getContext("2d", {willReadFrequently: true});
@@ -400,6 +651,10 @@ async function decodeImage(blob) {
     const px = ctx.getImageData(0, 0, W, H).data;
     heights = new Float32Array(W * H);
     for (let i = 0; i < W * H; i++) heights[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+    ctx.drawImage(fImg, 0, 0);
+    const fp = ctx.getImageData(0, 0, W, H).data;
+    flow = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) flow[i] = fp[i * 4];
 
     const mpp = meta.metres_per_pixel, wm = W * mpp, dm = H * mpp;
     S = 2 / Math.max(wm, dm); extX = wm * S; extZ = dm * S;
@@ -426,6 +681,8 @@ async function decodeImage(blob) {
       return {...p, el, w: el.offsetWidth, ...ground(p.u, p.v), at: "label_u" in p ? ground(p.label_u, p.label_v) : null};
     }).sort((a, b) => (a.kind === "city" ? 0 : 1) - (b.kind === "city" ? 0 : 1));
 
+    chips = makeChips();
+    resize();
     $("load").remove();
     update();
     requestAnimationFrame(frame);

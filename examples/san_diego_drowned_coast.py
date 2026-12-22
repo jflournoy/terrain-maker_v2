@@ -121,6 +121,46 @@ SEA_LEVEL_CURVE = [
 ]
 LGM_SEA_LEVEL = min(sl for _, sl in SEA_LEVEL_CURVE)
 
+# CO2 in the air, ppm, by thousands of years ago. Ice-core means within 250 years of each
+# millennium: Bereiter et al. 2015 (doi:10.1002/2014GL061957), as compiled at
+# github.com/datasets/co2-ice-cores. Then ~1750 from the same record.
+CO2_CURVE = [
+    (21.0, 190.5), (20.0, 193.5), (19.0, 190.7), (18.0, 188.8), (17.0, 202.4), (16.0, 223.7),
+    (15.0, 228.7), (14.0, 238.2), (13.0, 239.2), (12.0, 253.3), (11.0, 265.5), (10.0, 264.0),
+    (9.0, 260.3), (8.0, 259.7), (7.0, 260.6), (6.0, 264.9), (5.0, 270.0), (4.0, 273.0),
+    (3.0, 275.2), (2.0, 277.5), (1.0, 280.7), (0.28, 277.0),
+]
+CO2_NOW = {"ppm": 427, "year": 2025}   # NOAA GML, Mauna Loa annual mean
+
+# Sea level in 2100 (median and likely range, m above 1995-2014) with that year's CO2.
+# Sea level: IPCC AR6 WGI SPM B.5.3 and the NASA/IPCC projection tool. CO2: the scenario
+# concentrations (Meinshausen et al. 2020), as shipped with the FaIR 1.6.4 climate model.
+SEA_2100 = [
+    {"name": "Low emissions", "ssp": "SSP1-2.6", "ppm": 446, "m": 0.44, "low": 0.32, "high": 0.62},
+    {"name": "Middle", "ssp": "SSP2-4.5", "ppm": 603, "m": 0.56, "low": 0.44, "high": 0.76},
+    {"name": "Very high", "ssp": "SSP5-8.5", "ppm": 1135, "m": 0.77, "low": 0.63, "high": 1.01},
+]
+# Rise over the next 2,000 years by peak warming (IPCC AR6 WGI SPM B.5.4)
+SEA_2000_YEARS = [
+    {"name": "1.5 °C", "low": 2.0, "high": 3.0},
+    {"name": "2 °C", "low": 2.0, "high": 6.0},
+    {"name": "5 °C", "low": 19.0, "high": 22.0},
+]
+# Mid-Pliocene Warm Period, 3.3-3.0 million years ago (IPCC AR6 WGI Ch. 2)
+PLIOCENE = {"ppm_low": 360, "ppm_high": 420, "low": 5.0, "high": 25.0}
+
+
+def climate_meta():
+    """The sea-level and CO2 record and projections, for the viewer's meta.json."""
+    return {
+        "sea_level_curve": [{"ka": a, "m": m} for a, m in sorted(SEA_LEVEL_CURVE)],
+        "co2_curve": [{"ka": a, "ppm": c} for a, c in sorted(CO2_CURVE)],
+        "co2_now": CO2_NOW,
+        "sea_2100": SEA_2100,
+        "sea_2000_years": SEA_2000_YEARS,
+        "pliocene": PLIOCENE,
+    }
+
 # Places to label: (text, lat, lon, kind, label_at). lat/lon is the feature itself;
 # kind picks the label style. label_at, when given, is where the label goes instead
 # (lat, lon), joined to the feature by a leader line, so the label does not hide a
@@ -553,51 +593,95 @@ def _font(name, size):
 
 
 def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
-    """Sea-level curve filled with the map's elevation ramp: each depth drowned when the
-    curve rose past it, so the fill under the curve reads as the map's colors by age."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    """CO2 above sea level, from three million years ago to 2,000 years from now.
+
+    The sea-level fill uses the map's elevation ramp: each depth drowned when the curve
+    rose past it, so the fill reads as the map's colors by age. The columns have their own
+    time scales; each row shares one value axis.
+    """
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Polygon
 
     bg = "#%02x%02x%02x" % tuple(bg_rgb)
+    ink, mute, blue = "#f3efe6", "#b4bac4", "#6fb0e6"
     ages = np.linspace(21, 0, 600)
     curve = np.interp(ages, *zip(*sorted(SEA_LEVEL_CURVE)))
-
-    fig, ax = plt.subplots(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
+    fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
     fig.patch.set_facecolor(bg)
-    ax.set_facecolor(bg)
+    ax = fig.subplots(2, 4, sharex="col", sharey="row", gridspec_kw={
+        "width_ratios": [1.15, 6, 2.1, 2.1], "height_ratios": [1, 1.35], "wspace": 0.05, "hspace": 0.30})
+    fig.subplots_adjust(left=0.065, right=0.995, top=0.90, bottom=0.115)
+    for a in ax.flat:
+        a.set_facecolor(bg)
+        for side in ("top", "right", "left"):
+            a.spines[side].set_visible(False)
+        a.spines["bottom"].set_color("#4a5262")
+        a.tick_params(colors=mute, labelsize=9, length=0, pad=5)
+        a.grid(axis="y", color="#566076", lw=0.5)
+        a.set_axisbelow(True)
+    air, sea = ax
+    air[0].set_ylim(0, 1250)
+    air[0].set_yticks([0, 400, 800, 1200])
+    air[0].set_yticklabels(["0", "400", "800", "1,200 ppm"])
     floor = -140
-    from matplotlib.patches import Polygon
-    depths = np.linspace(floor, 12, 400)
-    gradient = earth_rgb(depths)[:, None, :]
-    img = ax.imshow(gradient, aspect="auto", extent=(21, 0, floor, 12), origin="lower",
-                    interpolation="bilinear")
-    area = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[curve, floor, floor]]),
-                   closed=True, transform=ax.transData, facecolor="none", edgecolor="none")
-    ax.add_patch(area)
+    sea[0].set_ylim(floor, 30)
+    sea[0].set_yticks([-120, -80, -40, 0])
+    sea[0].set_yticklabels(["−120 m", "−80 m", "−40 m", "0 m"])
+    head = dict(color=ink, fontsize=11, loc="left", pad=7)
+    air[1].set_title("Carbon dioxide in the air", **head)
+    sea[1].set_title("Sea level  ·  fill uses the map's colors", **head)
+    text = dict(color=ink, fontsize=9, va="center")
+
+    air[0].plot([0.5, 0.5], [PLIOCENE["ppm_low"], PLIOCENE["ppm_high"]], color=ink, lw=5, solid_capstyle="butt")
+    air[0].text(0.5, 500, f"{PLIOCENE['ppm_low']}–{PLIOCENE['ppm_high']}", ha="center", **text)
+    sea[0].plot([0.5, 0.5], [PLIOCENE["low"], PLIOCENE["high"]], color=blue, lw=5, solid_capstyle="butt")
+    sea[0].text(0.5, -10, f"+{PLIOCENE['low']:.0f} to {PLIOCENE['high']:.0f} m", ha="center", **text)
+    sea[0].set_xlim(0, 1)
+    sea[0].set_xticks([0.5])
+    sea[0].set_xticklabels(["3 million\nyears ago"])
+
+    air[1].plot(*zip(*(CO2_CURVE + [(0.0, CO2_NOW["ppm"])])), color=ink, lw=1.4)
+    air[1].plot(0, CO2_NOW["ppm"], "o", color=ink, ms=5, clip_on=False, zorder=5)
+    air[1].text(0.35, CO2_NOW["ppm"] + 95, f"now {CO2_NOW['ppm']}", ha="right", fontweight="bold", **text)
+    air[1].text(20.8, 285, "ice age 190", ha="left", **text)
+    air[1].text(7, 370, "before industry 280", ha="center", **text)
+    img = sea[1].imshow(earth_rgb(np.linspace(floor, 12, 400))[:, None, :], aspect="auto",
+                        extent=(21, 0, floor, 12), origin="lower", interpolation="bilinear",
+                        zorder=2)
+    area = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[curve, floor, floor]]), closed=True,
+                   transform=sea[1].transData, facecolor="none", edgecolor="none")
+    sea[1].add_patch(area)
     img.set_clip_path(area)
-    ax.plot(ages, curve, color="#f3efe6", lw=1.2)
-    ax.axhline(0, color="#a0a6b0", lw=0.6, ls=(0, (2, 3)))
-    ax.set_xlim(21, 0)
-    ax.set_ylim(floor, 12)
-    ax.set_xticks([20, 16, 12, 8, 4, 0])
-    ax.set_xticklabels(["20,000\nyears ago", "16,000", "12,000", "8,000", "4,000", "today"])
-    ax.set_yticks([-120, -80, -40, 0])
-    ax.set_yticklabels(["−120 m", "−80 m", "−40 m", "0 m"])
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.spines["bottom"].set_color("#4a5262")
-    ax.tick_params(colors="#b4bac4", labelsize=10, length=0, pad=5)
-    ax.grid(axis="y", color="#505a6c", lw=0.5)
-    ax.set_axisbelow(True)
-    ax.annotate("Meltwater Pulse 1A\n~18 m in ~400 years", xy=(14.5, -87), xytext=(12.6, -118),
-                color="#e8e4da", fontsize=9.5, ha="left",
-                arrowprops=dict(arrowstyle="-", color="#e8e4da", lw=0.6))
-    ax.set_title("Global sea level since the last ice age  ·  fill uses the map's colors",
-                 color="#e8e4da", fontsize=11.5, loc="left", pad=10)
-    fig.tight_layout(pad=0.4)
+    sea[1].plot(ages, curve, color=ink, lw=1.4)
+    sea[1].plot(0, 0, "o", color=ink, ms=5, clip_on=False, zorder=5)
+    sea[1].text(20.8, -118, "−134 m", ha="left", **text)
+    sea[1].set_ylim(floor, 30)
+    sea[1].set_xlim(21, 0)
+    sea[1].set_xticks([20, 15, 10, 5, 0.6])
+    sea[1].set_xticklabels(["20,000\nyears ago", "15,000", "10,000", "5,000", "today"])
+
+    x = np.arange(3)
+    for k, r in enumerate(SEA_2100):
+        air[2].plot(k, r["ppm"], "o", color=ink, ms=5)
+        air[2].text(k, r["ppm"] - 150 if k == 2 else r["ppm"] + 120, f"{r['ppm']:,}", ha="center", **text)
+        sea[2].plot(k, r["m"], "o", color=blue, ms=5)
+        sea[2].text(k, -12, f"+{r['m']:.1f} m", ha="center", **text)
+    sea[2].set_xlim(-0.6, 2.6)
+    sea[2].set_xticks(x)
+    sea[2].set_xticklabels(["low\nemissions", "middle", "very\nhigh"])
+    air[2].set_title("In 2100", **head)
+    for k, r in enumerate(SEA_2000_YEARS):
+        sea[3].plot([k, k], [r["low"], r["high"]], color=blue, lw=5, solid_capstyle="butt")
+        sea[3].text(k, -12, f"+{r['low']:.0f}–{r['high']:.0f} m", ha="center", **text)
+    sea[3].set_xlim(-0.6, 2.6)
+    sea[3].set_xticks(x)
+    sea[3].set_xticklabels([r["name"] + ("\nof warming" if k == 1 else "") for k, r in enumerate(SEA_2000_YEARS)])
+    air[3].grid(False)
+    air[3].spines["bottom"].set_visible(False)
+    air[3].set_title("Over 2,000 years", **head)
+    air[3].text(-0.55, 1090, "Ice sheets take centuries to\nanswer the air. The sea has\nnot caught up with today's\nCO₂ yet.",
+                color=mute, fontsize=9, va="top", linespacing=1.4)
     fig.savefig(path, facecolor=bg)
-    plt.close(fig)
 
 
 def _image_affine(anchors, max_residual_px=2.0):
@@ -632,7 +716,7 @@ def compose_poster(output_dir):
     rw, rh = render.size
     bg = render.getpixel((4, 4))
 
-    margin, top, bottom = 200, 560, 1000
+    margin, top, bottom = 200, 560, 1330
     W, H = rw + 2 * margin, rh + top + bottom
     poster = Image.new("RGB", (W, H), bg)
     poster.paste(render, (margin, top))
@@ -712,13 +796,13 @@ def compose_poster(output_dir):
 
     # Legend
     legend_path = output_dir / "legend.png"
-    _legend_png(legend_path, width_px=int(rw * 0.62), height_px=600, bg_rgb=bg)
+    _legend_png(legend_path, width_px=rw + 20, height_px=780, bg_rgb=bg)
     legend = Image.open(legend_path).convert("RGB")
     ly = top + rh + 70
     poster.paste(legend, (margin - 20, ly))
 
-    # Key to the line work, right of the legend
-    kx, ky = margin + int(rw * 0.66), ly + 40
+    # Key to the colors and line work, in two columns under the legend
+    kx, ky = margin, ly + 830
     key_font = _font("Inter-Regular.otf", 30)
     def swatch(y, rgb):
         draw.rectangle([kx, y, kx + 70, y + 36], fill=tuple(int(255 * c) for c in rgb),
@@ -737,6 +821,7 @@ def compose_poster(output_dir):
     draw.text((kx + bar_w + 24, ky + 18), "ice-age land, by elevation", font=key_font, fill=INK, anchor="lm")
     swatch(ky + 100, SEA_CMAP(0.6)[:3])
     draw.text((kx + 90, ky + 118), "ice-age sea (surface at −134 m)", font=key_font, fill=INK, anchor="lm")
+    kx, ky = margin + rw // 2 + 100, ky - 160
     draw.rectangle([kx - 2, ky + 170, kx + 72, ky + 186], fill=(20, 18, 16))
     draw.line([kx, ky + 178, kx + 70, ky + 178], fill=(255, 255, 255), width=8)
     draw.text((kx + 90, ky + 178), "today's coastline", font=key_font, fill=INK, anchor="lm")
@@ -748,12 +833,13 @@ def compose_poster(output_dir):
         f"3D relief, vertical exaggeration {meta['vertical_exaggeration']:.1f}×. "
         "Elevation: USGS CoNED Southern California topobathymetric model (multibeam and lidar, via "
         "NOAA), elsewhere AWS Terrain Tiles (USGS 3DEP; NOAA CRM / GEBCO offshore). Sea level: approximate global curve after Lambeck et al. 2014 and Fairbanks 1989. "
+        "Past CO₂: Bereiter et al. 2015, NOAA. Future: IPCC AR6 (SSP1-2.6, 2-4.5, 5-8.5), global averages. "
         "Ages assume today's seafloor and a global curve: local isostatic rebound, tectonic uplift "
         "and post-flooding sediment are not modeled, so treat dates as approximate.  "
         "Made with terrain-maker."
     )
     import textwrap
-    draw.multiline_text((margin, H - 210), "\n".join(textwrap.wrap(notes, 150)),
+    draw.multiline_text((margin, H - 250), "\n".join(textwrap.wrap(notes, 150)),
                         font=_font("Inter-Regular.otf", 25), fill=INK_MUTED, spacing=10)
 
     out = output_dir / "san_diego_drowned_coast_poster.png"
@@ -829,6 +915,34 @@ def export_web(dem, transform, crs, out_dir, target_vertices):
 
 
 
+def export_flow(out_dir):
+    """Write flow.png: which neighbour rain runs to from each heightmap cell.
+
+    Codes 0-7 go clockwise from east (E, SE, S, SW, W, NW, N, NE); 8 is an outlet, 9 has no
+    route. The seafloor is included down to the ice-age shore, so routes carry on across the
+    shelf when the sea is lower. Outlets are that shore and the edges of the map.
+    """
+    from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree
+
+    out_dir = Path(out_dir)
+    rgb = np.asarray(Image.open(out_dir / "heightmap.png").convert("RGB")).astype(np.float64)
+    z = rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
+    deep = z <= LGM_SEA_LEVEL - 1
+    edge = np.zeros(z.shape, bool)
+    edge[[0, -1]] = True
+    edge[:, [0, -1]] = True
+    outlets = (deep & ndimage.binary_dilation(~deep, np.ones((3, 3)))) | (edge & ~deep)
+    parent = drainage_tree(z, outlets, ~deep | outlets).parent.reshape(-1)
+    w = z.shape[1]
+    code = np.where(parent == -1, 8, 9).astype(np.uint8)
+    step = parent - np.arange(parent.size)
+    for k, d in enumerate((1, w + 1, w, w - 1, -1, -w - 1, -w, -w + 1)):
+        code[(parent >= 0) & (step == d)] = k
+    if (code[parent >= 0] > 7).any():
+        raise RuntimeError("A flow step does not lead to a neighbouring cell")
+    Image.fromarray(code.reshape(z.shape)).save(out_dir / "flow.png", optimize=True)
+
+
 def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
     """Write height and color images plus viewer metadata for the GPU-meshed viewer.
 
@@ -857,10 +971,12 @@ def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
         "heightmap": hm,
         "metres_per_pixel": abs(north_up.a),
         "lgm_sea_level_m": LGM_SEA_LEVEL,
-        "sea_level_curve": [{"ka": a, "m": m} for a, m in sorted(SEA_LEVEL_CURVE)],
+        **climate_meta(),
+        "flow_image": "flow.png",
         "places": places,
     }
     (Path(out_dir) / "meta.json").write_text(json.dumps(meta, indent=1))
+    export_flow(out_dir)
     sizes = {k: (Path(out_dir) / hm[k]).stat().st_size / 1e6 for k in ("height_image", "color_image")}
     print(f"  Heightmap {hm['width']}x{hm['height']} at {abs(north_up.a):.1f} m: "
           f"heights {sizes['height_image']:.1f} MB, colors {sizes['color_image']:.1f} MB")

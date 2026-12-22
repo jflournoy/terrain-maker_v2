@@ -16,7 +16,7 @@ Data (downloaded and cached):
 Requires bpy. Usage:
     python examples/san_diego_mountain_roads.py
     python examples/san_diego_mountain_roads.py --no-render      # roads on a 2D hillshade
-    python examples/san_diego_mountain_roads.py --compose-only   # redraw the pass marks on the last render
+    python examples/san_diego_mountain_roads.py --compose-only   # redraw the summit labels on the last render
 """
 
 import argparse
@@ -197,7 +197,7 @@ def style_roads(dem, tf):
 def road_layers(roads, dem, tf, which):
     """The DEM with roads graded into it, and how much of each cell minor and major roads cover."""
     lines = [r[which] for r in roads]
-    graded = grade_roads(dem, tf, lines, width_m=ROAD_M, shoulder_m=110.0, max_cut_m=15.0)
+    graded = grade_roads(dem, tf, lines, width_m=ROAD_M, shoulder_m=110.0, max_cut_m=35.0)
     cover = {}
     for name, major in (("minor", False), ("major", True)):
         chosen = [r for r in roads if (r["key"][0] == "US:I") == major]
@@ -217,46 +217,40 @@ def map_colors(dem_scaled, minor, major):
     return (rgb * 255).astype(np.uint8)
 
 
-def draw_passes(image, roads, to_xy, px_per_m):
-    """The mapmaker's pass mark: two arcs facing across the road, with the elevation."""
+def draw_summits(image, roads, to_xy, px_per_m):
+    """A small dot and the elevation where a road tops a pass."""
     veil = Image.new("RGBA", image.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(veil)
-    size = 480 * px_per_m
-    font = _font("Inter-Medium.otf", max(13, round(620 * px_per_m)))
+    r = 130 * px_per_m
+    font = _font("Inter-Medium.otf", max(13, round(560 * px_per_m)))
     seen = []
     for road in roads:
         line = np.asarray(to_xy(road["styled"]))
         for p in road["passes"]:
             i = p["index"]
             c = line[i]
-            if any(np.hypot(*(c - s)) < 6 * size for s in seen):
+            if any(np.hypot(*(c - s)) < 3000 * px_per_m for s in seen):
                 continue
             seen.append(c)
             t = line[min(i + 16, len(line) - 1)] - line[max(i - 16, 0)]
-            t = t / np.hypot(*t)
-            n = np.array([-t[1], t[0]])
-            u = np.linspace(-1, 1, 15)
-            for side in (1, -1):
-                arc = c + side * n * size * (0.55 + 0.5 * u[:, None] ** 2) + t * size * u[:, None]
-                pts = [tuple(q) for q in arc]
-                d.line(pts, fill=(*HALO_RGB, 90), width=round(0.45 * size), joint="curve")
-                d.line(pts, fill=(255, 250, 240, 200), width=max(2, round(0.18 * size)), joint="curve")
-            side = n if n[0] > 0 else -n
-            d.text(tuple(c + side * size * 1.9), f"{p['elevation_m']:,.0f} m", font=font,
-                   fill=(255, 250, 240, 225), anchor="lm", stroke_width=2, stroke_fill=(*HALO_RGB, 130))
+            n = np.array([-t[1], t[0]]) / np.hypot(*t)
+            n = n if n[0] > 0 else -n
+            d.ellipse([*(c - r), *(c + r)], fill=(255, 250, 240, 235), outline=(*HALO_RGB, 160))
+            d.text(tuple(c + n * 420 * px_per_m), f"{p['elevation_m']:,.0f} m", font=font,
+                   fill=(255, 250, 240, 215), anchor="lm", stroke_width=2, stroke_fill=(*HALO_RGB, 120))
     image.paste(veil, (0, 0), veil)
 
 
-def render(dem, cover, tf, args):
-    """dem already has the roads graded in; cover colors them on the mesh."""
+def render(dem, layers, tf, args, color_func=map_colors, bbox=BBOX, name="roads_render.png"):
+    """Render dem from above, colored by color_func(dem, *layers), and save label anchors."""
     terrain = Terrain(dem, tf, dem_crs=UTM_CRS)
     terrain.configure_for_target_vertices(args.target_vertices, method="average")
     terrain.add_transform(flip_raster(axis="horizontal"))
     terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
     terrain.apply_transforms()
-    for name, layer in cover.items():
-        terrain.add_data_layer(name, layer, tf, crs=UTM_CRS, target_layer="dem")
-    terrain.set_color_mapping(map_colors, source_layers=["dem", "minor", "major"])
+    for key, layer in layers.items():
+        terrain.add_data_layer(key, layer, tf, crs=UTM_CRS, target_layer="dem")
+    terrain.set_color_mapping(color_func, source_layers=["dem", *layers])
     clear_scene()
     mesh = terrain.create_mesh(scale_factor=MESH_SCALE_FACTOR, height_scale=args.height_scale,
                                center_model=True, boundary_extension=False)
@@ -267,9 +261,9 @@ def render(dem, cover, tf, args):
                         sun_intensity=args.sun_intensity, sky_strength=args.sky_strength, air_density=0.3)
     setup_render_settings(use_gpu=False, samples=args.samples, use_denoising=True,
                           denoiser="OPENIMAGEDENOISE")
-    render_scene_to_file(output_path=args.output_dir / "roads_render.png", width=args.width,
+    render_scene_to_file(output_path=args.output_dir / name, width=args.width,
                          height=args.height, file_format="PNG", color_mode="RGB", save_blend_file=False)
-    s, w, n, e = BBOX
+    s, w, n, e = bbox
     anchors = []
     for lat in np.linspace(s + 0.1, n - 0.1, 3):
         for lon in np.linspace(w + 0.1, e - 0.1, 4):
@@ -282,7 +276,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_roads")
     p.add_argument("--no-render", action="store_true", help="Draw on a 2D hillshade, without Blender")
-    p.add_argument("--compose-only", action="store_true", help="Redraw the pass marks on the last render")
+    p.add_argument("--compose-only", action="store_true", help="Redraw the summit labels on the last render")
     p.add_argument("--target-vertices", type=float, default=6e6)
     p.add_argument("--height-scale", type=float, default=10.0)
     p.add_argument("--samples", type=int, default=48)
@@ -305,7 +299,7 @@ def main():
               f"passes {[round(q['elevation_m']) for q in r['passes']]}")
 
     def finish(relief, to_xy, px_per_m, name):
-        draw_passes(relief, roads, to_xy, px_per_m)
+        draw_summits(relief, roads, to_xy, px_per_m)
         relief.save(args.output_dir / name)
         print(f"Map: {args.output_dir / name}")
 
