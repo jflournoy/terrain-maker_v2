@@ -115,6 +115,11 @@ def storm_terrain(dem, tf, sea, flow, lines, target_vertices):
 
     cover = onto_view(sea)
     ground = np.where(cover > 0.5, 0, onto_view(np.where(sea, 0, dem)))
+    # Ships or tall buildings at the North Island naval base stand up as spikes
+    (w, n), (e, s) = (~vtf * Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(*corner)
+                      for corner in ((-117.225, 32.722), (-117.165, 32.685)))
+    base = ground[int(n):int(s), int(w):int(e)]
+    np.minimum(base, 8, out=base)
     place = MapImage.from_grid(vtf, shape, UTM_CRS, shape[1])
     seg = place.cells(lines.segments[..., 0], lines.segments[..., 1], tf)
     q = flow.ravel()[lines.cell]
@@ -207,10 +212,10 @@ def main():
     p.add_argument("--height", type=int, default=3600)
     p.add_argument("--target-vertices", type=float, default=9e6)
     p.add_argument("--samples", type=int, default=64)
-    p.add_argument("--height-scale", type=float, default=4.0)
+    p.add_argument("--exaggeration", type=float, default=4.0, help="Heights relative to distances")
     p.add_argument("--look-at", type=float, nargs=2, default=(32.86, -116.93), metavar=("LAT", "LON"))
     p.add_argument("--heading", type=float, default=68.0)
-    p.add_argument("--pitch", type=float, default=39.5)
+    p.add_argument("--pitch", type=float, default=41.0)
     p.add_argument("--distance-km", type=float, default=150.0)
     p.add_argument("--focal-length", type=float, default=50.0)
     p.add_argument("--sun-elevation", type=float, default=27.0)
@@ -231,9 +236,11 @@ def main():
     else:
         terrain = storm_terrain(dem, tf, sea, flow, lines, args.target_vertices)
         x, y = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(*args.look_at[::-1])
+        cell_m = terrain.data_layers["dem"]["transformed_transform"].a
+        args.height_scale = args.exaggeration / (abs(cell_m) * 100 * roads_map.ELEV_SCALE)
         view = render_view(terrain, render, args.width, args.height, look_at=(x, y), heading=args.heading,
                            pitch=args.pitch, distance=args.distance_km * 1000,
-                           focal_length=args.focal_length, **roads_map.light(args))
+                           focal_length=args.focal_length, scale_factor=100, **roads_map.light(args))
     poster = letter(glow(Image.open(render).convert("RGB"), view.size[0] / 900), view, dem, tf, flow)
     out = args.output_dir / "san_diego_dry_rivers.png"
     poster.save(out)
