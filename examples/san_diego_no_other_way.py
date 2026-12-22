@@ -61,7 +61,7 @@ class Stretch(NamedTuple):
     note: str
     flip: Optional[bool] = None   # which side to look from; None: the lower side
     river: Optional[str] = None   # a river to draw as a line
-    aspect: float = 0.776         # picture height / width
+    aspect: float = 0.776         # picture height / width; above 1 the sides are cropped
 
 
 STRETCHES = {
@@ -75,7 +75,7 @@ STRETCHES = {
                   "Over the lagoon and up to the mesa"),
     "sp": Stretch("US:CA|78", (33.09, -117.01), (33.045, -116.875), "Highway 78", "San Pasqual Valley to Ramona"),
     "s6": Stretch("US:CA:CR|S6", (33.283, -116.905), (33.325, -116.87), "South Grade Road, S6",
-                  "Up Palomar Mountain", aspect=1.1),
+                  "Up Palomar Mountain", aspect=1.0),
     "s78": Stretch("US:CA|78", (33.0785, -116.602), (33.098, -116.475), "Highway 78",
                    "Banner Grade, Julian to the desert floor", flip=False),
     "s22": Stretch("US:CA:CR|S22", (33.205, -116.515), (33.252, -116.375), "Montezuma Grade, S22",
