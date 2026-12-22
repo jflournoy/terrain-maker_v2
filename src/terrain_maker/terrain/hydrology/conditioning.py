@@ -362,7 +362,8 @@ def condition_dem_spec(
 
 
 def detect_ocean_mask(
-    dem: np.ndarray, threshold: float = 0.0, border_only: bool = True
+    dem: np.ndarray, threshold: float = 0.0, border_only: bool = True,
+    borders=("top", "bottom", "left", "right"), min_island_cells: int = 0,
 ) -> np.ndarray:
     """
     Detect ocean or water bodies in DEM.
@@ -381,6 +382,12 @@ def detect_ocean_mask(
     border_only : bool, default True
         If True, only return border-connected low-elevation areas (ocean).
         If False, return all areas below threshold (includes inland lakes).
+    borders : sequence of {"top", "bottom", "left", "right"}
+        Borders the ocean reaches (row 0 is the top). Name only those when low ground,
+        such as a desert basin, touches another one.
+    min_island_cells : int, default 0
+        Patches of land smaller than this join the ocean. Clears the speckled surf zone
+        many DEMs have.
 
     Returns
     -------
@@ -398,11 +405,17 @@ def detect_ocean_mask(
     """
     from scipy.ndimage import label
 
+    edges = {"top": (0, slice(None)), "bottom": (-1, slice(None)),
+             "left": (slice(None), 0), "right": (slice(None), -1)}
+    unknown = set(borders) - set(edges)
+    if unknown or not borders:
+        raise ValueError(f"borders must name one or more of {sorted(edges)}, got {borders}")
+
     # Find all cells at or below threshold
     low_elevation = dem <= threshold
 
     if not border_only:
-        return low_elevation
+        return _drop_islands(low_elevation, min_island_cells)
 
     # No low-elevation cells? No ocean.
     if not np.any(low_elevation):
@@ -414,16 +427,24 @@ def detect_ocean_mask(
 
     # Find labels that touch any border
     border_labels = set()
-    border_labels.update(labeled[0, :])  # Top border
-    border_labels.update(labeled[-1, :])  # Bottom border
-    border_labels.update(labeled[:, 0])  # Left border
-    border_labels.update(labeled[:, -1])  # Right border
+    for border in borders:
+        border_labels.update(labeled[edges[border]])
     border_labels.discard(0)  # Remove background label
 
     # Create mask for all border-connected regions
     ocean_mask = np.isin(labeled, list(border_labels))
 
-    return ocean_mask
+    return _drop_islands(ocean_mask, min_island_cells)
+
+
+def _drop_islands(water: np.ndarray, min_cells: int) -> np.ndarray:
+    """The water mask with patches of land under min_cells turned to water."""
+    if min_cells <= 0:
+        return water
+    from scipy.ndimage import label
+
+    land, _ = label(~water)
+    return water | (np.bincount(land.ravel())[land] < min_cells)
 
 
 ADAPTIVE_BASIN_FRACTION = 1e-3  # min_basin_size=None: basins must cover 1/1000 of the grid

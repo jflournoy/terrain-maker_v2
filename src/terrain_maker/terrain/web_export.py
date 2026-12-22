@@ -264,3 +264,48 @@ def write_heightmap(heights_m, colors, transform, crs: str, out_dir, *,
     (out_dir / f"{name}.json").write_text(json.dumps(meta, indent=1))
     logger.info(f"Heightmap {cols}x{rows} -> {out_dir / height_image}, {out_dir / color_image}")
     return meta
+
+
+def write_flow_directions(tree, path) -> Path:
+    """Write a drainage tree as an 8-bit image, so a viewer can trace water downhill.
+
+    Codes 0-7 name the neighbour a cell drains to, clockwise from east (E, SE, S, SW, W, NW,
+    N, NE) with row 0 at the north; 8 is an outlet and 9 has no route.
+
+    Args:
+        tree: DrainageTree over a north-up grid, usually the one given to write_heightmap.
+        path: PNG file to write.
+    """
+    from PIL import Image
+
+    w = tree.shape[1]
+    code = np.where(tree.parent == -1, 8, 9).astype(np.uint8)
+    step = tree.parent - np.arange(tree.parent.size)
+    for k, d in enumerate((1, w + 1, w, w - 1, -1, -w - 1, -w, -w + 1)):
+        code[(tree.parent >= 0) & (step == d)] = k
+    if (code[tree.parent >= 0] > 7).any():
+        raise ValueError("A flow step does not lead to a neighbouring cell")
+    Image.fromarray(code.reshape(tree.shape)).save(path, optimize=True)
+    return Path(path)
+
+
+def write_flood_barriers(heights_m, flood_level_m, path) -> Path:
+    """Write how far above each cell open water must stand to reach it, in centimetres.
+
+    Stored as R * 256 + G and capped at 655.35 m. Zero wherever nothing is in the way. Values
+    round up, so a cell level with the lip of its barrier stays dry.
+
+    Args:
+        heights_m: Heights exactly as the viewer will decode them (see decode_terrarium).
+        flood_level_m: Result of hydrology.drainage_tree.flood_level on those heights.
+        path: PNG file to write.
+    """
+    from PIL import Image
+
+    extra = np.asarray(flood_level_m, dtype=np.float64) - np.asarray(heights_m, dtype=np.float64)
+    if (extra < 0).any():
+        raise ValueError("flood_level_m is below heights_m; were they made from the same grid?")
+    cm = np.ceil(np.clip(extra, 0, 655.35) * 100 - 1e-6).clip(0, 65535).astype(np.uint16)
+    rgb = np.stack([cm >> 8, cm & 255, np.zeros_like(cm)], axis=-1).astype(np.uint8)
+    Image.fromarray(rgb).save(path, optimize=True)
+    return Path(path)

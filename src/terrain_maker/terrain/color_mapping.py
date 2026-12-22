@@ -8,6 +8,7 @@ using matplotlib colormaps.
 import logging
 import math
 import numpy as np
+import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 
@@ -578,6 +579,52 @@ def elevation_colormap(dem_data, cmap_name="viridis", min_elev=None, max_elev=No
 
     logger.info(f"Created elevation colormap with shape {colors_uint8.shape}")
     return colors_uint8
+
+
+def shoreline_colormap(elevation_m, water, *, land_cmap="rocket", land_part=(0.5, 1.0),
+                       land_max_m=None, land_gamma=1.0, water_cmap="mako", water_part=(0.1, 0.6),
+                       water_max_depth_m=None, water_gamma=1.0):
+    """Color land and water with two colormaps that part at the shoreline.
+
+    Each side uses only a slice of its colormap. Choose slices that do not meet, so the
+    shoreline is an abrupt change of hue or lightness while each side stays smooth and
+    perceptually even. Land runs from the start of land_part at the shore to its end at the
+    highest ground; water runs from the end of water_part at the shore to its start at depth.
+
+    Args:
+        elevation_m: 2D heights in metres relative to the water surface; seafloor negative.
+        water: 2D mask (or 0-1 cover, which blends the two sides) of water. Land below the
+            surface, such as a desert basin, stays land and takes the shore color.
+        land_cmap, water_cmap: Matplotlib colormap names.
+        land_part, water_part: The (start, end) slice of each colormap, within 0-1.
+        land_max_m, water_max_depth_m: Height and depth where each ramp ends
+            (default: the largest present).
+        land_gamma, water_gamma: Exponents on height and depth; below 1 spends more of the
+            ramp near the shore.
+
+    Returns:
+        (H, W, 3) uint8 colors.
+    """
+    z = np.asarray(elevation_m, dtype=np.float64)
+    cover = np.clip(np.asarray(water, dtype=np.float64), 0, 1)
+    if cover.shape != z.shape:
+        raise ValueError(f"water {cover.shape} must match elevation {z.shape}")
+    for name, part in (("land_part", land_part), ("water_part", water_part)):
+        if not (len(part) == 2 and 0 <= min(part) and max(part) <= 1):
+            raise ValueError(f"{name} must be two numbers within 0-1, got {part}")
+
+    def ramp(values, end, gamma, cmap, first, last):
+        if end is None:
+            end = np.nanmax(values, initial=0)
+        t = np.clip(values / end, 0, 1) ** gamma if end > 0 else np.zeros_like(values)
+        return matplotlib.colormaps[cmap](first + (last - first) * t)[..., :3]
+
+    on_land = np.where(cover < 1, np.maximum(z, 0), 0)
+    depth = np.where(cover > 0, np.maximum(-z, 0), 0)
+    land = ramp(on_land, land_max_m, land_gamma, land_cmap, *land_part)
+    sea = ramp(depth, water_max_depth_m, water_gamma, water_cmap, *water_part[::-1])
+    rgb = land * (1 - cover[..., None]) + sea * cover[..., None]
+    return np.round(rgb * 255).astype(np.uint8)
 
 
 def slope_colormap(slopes, cmap_name="terrain", min_slope=0, max_slope=45):

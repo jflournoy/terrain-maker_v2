@@ -18,20 +18,17 @@ Requires bpy (for drops). Usage:
 """
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
 import numpy as np
-import rasterio
-from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LightSource, LinearSegmentedColormap
 from matplotlib.figure import Figure
 from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio import Affine
-from rasterio.warp import Resampling, reproject
+from rasterio.warp import Resampling
 from scipy import ndimage
 
 project_root = Path(__file__).parent.parent
@@ -39,11 +36,13 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
-from san_diego_drowned_coast import (  # noqa: E402
-    ELEV_SCALE, UTM_CRS, WEB_MERC_HALF, _bbox_grid_utm, _font, _image_affine, _lonlat_to_tile,
-    _mosaic)
+from san_diego_drowned_coast import ELEV_SCALE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
+from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
+from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
 from terrain_maker.terrain.hydrology.drainage_tree import (  # noqa: E402
-    downstream_path, drainage_tree, trace_channels, upstream_total)
+    downstream_path, drainage_tree, upstream_total)
+from terrain_maker.terrain.map_render import MapImage, render_map  # noqa: E402
+from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines  # noqa: E402
 
 FLOW_BBOX = (31.95, -117.65, 33.70, -115.30)   # south, west, north, east
 VIEW_BBOX = (32.50, -117.60, 33.60, -115.90)
@@ -58,45 +57,23 @@ RIVER, RIDGE = "#58b9de", "#e9a854"
 
 
 def load_dem():
-    path = DATA_DIR / f"dem_wide_{CELL_M:.0f}m.tif"
-    if not path.exists():
-        s, w, n, e = FLOW_BBOX
-        x0, y0 = _lonlat_to_tile(w, n, 11)
-        x1, y1 = _lonlat_to_tile(e, s, 11)
-        mosaic = _mosaic(11, x0, y0, x1, y1).astype(np.float32)
-        tile = 2 * WEB_MERC_HALF / 2 ** 11
-        src = Affine(tile / 256, 0, -WEB_MERC_HALF + x0 * tile, 0, -tile / 256, WEB_MERC_HALF - y0 * tile)
-        tf, shape = _bbox_grid_utm(FLOW_BBOX, CELL_M)
-        dem = np.zeros(shape, np.float32)
-        reproject(mosaic, dem, src_transform=src, src_crs="EPSG:3857", dst_transform=tf,
-                  dst_crs=UTM_CRS, resampling=Resampling.average)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with rasterio.open(path, "w", driver="GTiff", height=shape[0], width=shape[1], count=1,
-                           dtype="float32", crs=UTM_CRS, transform=tf, compress="deflate") as dst:
-            dst.write(dem, 1)
-    with rasterio.open(path) as ds:
-        return ds.read(1), ds.transform
-
-
-def largest(mask, rows=slice(None), cols=slice(None)):
-    """The connected part of mask with the most cells in the given window."""
-    label, _ = ndimage.label(mask)
-    count = np.bincount(label[rows, cols].ravel(), minlength=2)
-    count[0] = 0
-    if count.max() == 0:
-        raise RuntimeError("Expected water here and found none")
-    return label == count.argmax()
+    dem, tf, _ = tile_dem(FLOW_BBOX, 11, UTM_CRS, CELL_M, TILE_CACHE, resampling=Resampling.average,
+                          path=DATA_DIR / f"dem_wide_{CELL_M:.0f}m.tif")
+    return dem, tf
 
 
 def water_bodies(dem):
-    """Pacific and Salton Sea masks. The tiles' surf zone is speckled, so specks join the sea."""
-    pacific = largest(dem <= 1.0, cols=slice(0, 1))
-    salton = largest(dem < -68.0)
-    land = ~(pacific | salton)
-    label, _ = ndimage.label(land)
-    size = np.bincount(label.ravel())
-    pacific |= land & (size[label] < 3000)
-    return pacific, salton
+    """Pacific and Salton Sea masks."""
+    pacific = detect_ocean_mask(dem, 1.0, borders=("left",), min_island_cells=3000)
+    low, _ = ndimage.label(dem < -68.0)
+    size = np.bincount(low.ravel())
+    size[0] = 0
+    return pacific, low == size.argmax()
+
+
+def line_width(area_km2, widest):
+    """Line width in pixels on a 3200 px map."""
+    return 2.08 * (0.44 + 2 * widest * np.clip(area_km2 / 6000, 0, 1) ** 0.36)
 
 
 def edges(shape):
@@ -117,34 +94,6 @@ def view_window(tf):
     s, w, n, e = VIEW_BBOX
     c, r = ~tf * to_utm.transform(np.array([w, e, w, e]), np.array([n, n, s, s]))
     return slice(int(np.ceil(r[:2].max())), int(r[2:].min())), slice(int(np.ceil(c[[0, 2]].max())), int(c[[1, 3]].min()))
-
-
-def tree_strokes(tree, area_km2, dem, shade, min_km2, max_pt):
-    """Smoothed line segments, their widths, the light on each, and the cell each leaves from."""
-    w = tree.shape[1]
-    rough = ndimage.maximum_filter(dem, 9) - ndimage.minimum_filter(dem, 9)
-    # On flats, D8 paths run in straight parallel lines that mean nothing; ask more of them
-    need = np.where(rough > 25, min_km2, np.where(rough > 10, 4 * min_km2, 20 * min_km2)).ravel()
-    flat = area_km2.ravel()
-    seg, width, light, cell = [], [], [], []
-    for line in trace_channels(tree, area_km2, min_km2, 6):
-        keep = flat[line] >= need[line]
-        if not keep[1:].any():
-            continue
-        line = line[: len(line) - keep[::-1].argmax()]
-        if len(line) < 5:
-            continue
-        xy = np.column_stack(np.divmod(line, w)[::-1]).astype(float)
-        smooth = ndimage.gaussian_filter1d(xy, 1.6, axis=0, mode="nearest")
-        smooth[0] = xy[0]
-        seg.append(np.stack([smooth[:-1], smooth[1:]], axis=1))
-        width.append(flat[line[1:]])
-        cell.append(line[1:])
-        light.append(ndimage.gaussian_filter1d(shade.ravel()[line], 10, mode="nearest")[1:])
-    width = np.concatenate(width)
-    cell = np.concatenate(cell)
-    width = 0.22 + max_pt * np.clip(width / 6000, 0, 1) ** 0.36
-    return np.concatenate(seg), width, np.concatenate(light), cell
 
 
 def trees(args):
@@ -173,14 +122,16 @@ def trees(args):
     ax.imshow(np.clip(ground, 0, 1), interpolation="bilinear")
     scale = mw / 3200
     for tree, area, color in ((ridges, ridge_area, RIDGE), (rivers, river_area, RIVER)):
-        seg, width, light, _ = tree_strokes(tree, area, dem, hill, args.min_km2, 5.0)
+        lines = flow_lines(tree, area, args.min_km2, dem)
+        width = line_width(area.ravel()[lines.cell], 5.0)
+        light = ndimage.gaussian_filter(hill, 3).ravel()[lines.cell]
         rgb = np.array([int(color[k:k + 2], 16) for k in (1, 3, 5)]) / 255
         # The hillshade falls on the lines too, so both trees keep the shape of the land
         rgb = np.clip(rgb * (0.55 + 0.6 * light[:, None]), 0, 1)
-        big = np.argsort(width, kind="stable")
-        ax.add_collection(LineCollection(seg[big], linewidths=width[big] * scale * 1.5, colors=rgb[big],
-                                         capstyle="round"))
-        print(f"  {len(seg):,} segments")
+        order = np.argsort(width, kind="stable")
+        ax.add_collection(LineCollection(lines.segments[order] - 0.5, linewidths=width[order] * scale * 0.36,
+                                         colors=rgb[order], capstyle="round"))
+        print(f"  {len(lines.cell):,} segments")
     ax.set_xlim(cols.start, cols.stop)
     ax.set_ylim(rows.stop, rows.start)
     ax.axis("off")
@@ -245,33 +196,6 @@ def relief_colors(dem_scaled, sea):
     return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
 
 
-def draw_flow(relief, strokes, dist_km, desert, cell_px, line_scale):
-    """Draw the flow lines over the relief, dimmed a little where the relief is in shade."""
-    seg, width, _, cell = strokes
-    t = np.clip(dist_km.ravel()[cell] / FAR_KM, 0, 1)
-    rgb = np.where(desert.ravel()[cell][:, None], DESERT_CMAP(t)[:, :3], PACIFIC_CMAP(t)[:, :3])
-    xy = cell_px(seg.reshape(-1, 2)).reshape(seg.shape)
-    lum = ndimage.gaussian_filter(np.asarray(relief.convert("L")) / 255.0, 3)
-    mid = xy.mean(axis=1)
-    inside = ((mid >= 0) & (mid < np.array(relief.size) - 1)).all(axis=1)
-    xy, width, rgb, mid = xy[inside], width[inside], rgb[inside], mid[inside].astype(int)
-    light = np.clip(lum[mid[:, 1], mid[:, 0]] / np.median(lum[lum > 0.2]), 0, 1.2)
-    rgb = np.clip(rgb * (0.62 + 0.38 * light[:, None]), 0, 1)
-    fig = Figure(figsize=(relief.width / 200, relief.height / 200), dpi=200)
-    fig.patch.set_alpha(0)
-    ax = fig.add_axes([0, 0, 1, 1])
-    big = np.argsort(width, kind="stable")
-    ax.add_collection(LineCollection(xy[big], linewidths=width[big] * line_scale, colors=rgb[big],
-                                     capstyle="round"))
-    ax.set_xlim(0, relief.width)
-    ax.set_ylim(relief.height, 0)
-    ax.axis("off")
-    canvas = FigureCanvasAgg(fig)
-    canvas.draw()
-    over = Image.fromarray(np.asarray(canvas.buffer_rgba())).resize(relief.size)
-    return Image.alpha_composite(relief.convert("RGBA"), over).convert("RGB")
-
-
 def drops(args):
     dem, tf = load_dem()
     pacific, salton = water_bodies(dem)
@@ -313,28 +237,24 @@ def drops(args):
     surface = np.where(pacific, 0, dem)[window]
     layers = {"sea": sea[window].astype(np.float32)}
     args.height = round(args.width * surface.shape[0] / surface.shape[1])
-    if not args.compose_only:
-        roads_map.render(surface, layers, vtf, args, relief_colors, VIEW_BBOX, "drops_render.png")
-    relief = Image.open(args.output_dir / "drops_render.png").convert("RGB")
-    geo_px, px_per_m = _image_affine(json.loads((args.output_dir / "anchors.json").read_text()))
-    to_geo = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
+    render = args.output_dir / "drops_render.png"
+    if args.compose_only:
+        ground = MapImage.load(render.with_suffix(".map.json"))
+    else:
+        terrain = roads_map.map_terrain(surface, layers, vtf, relief_colors, args.target_vertices)
+        ground = render_map(terrain, render, args.width, args.height, **roads_map.light(args))
+    relief = Image.open(render).convert("RGB")
     margin, top, bottom = 200, 520, 460
     poster = Image.new("RGB", (relief.width + 2 * margin, relief.height + top + bottom), INK)
     area = upstream_total(tree, ~sea * (CELL_M ** 2 / 1e6))
-    strokes = tree_strokes(tree, area, dem, np.ones_like(dem), args.min_km2, 4.2)
-    # Grid (col, row) -> render pixels, both maps being affine
-    grid = np.array([[0, 0], [dem.shape[1], 0], [0, dem.shape[0]]], float)
-    lon_lat = [to_geo.transform(*(tf * tuple(g + 0.5))) for g in grid]
-    px = np.array([geo_px(la, lo) for lo, la in lon_lat])
-    M = np.linalg.solve(np.column_stack([grid, np.ones(3)]), px)
-    relief = draw_flow(relief, strokes, dist / 1000, desert, lambda g: g @ M[:2] + M[2],
-                       1.5 * relief.width / 3200)
+    streams = flow_lines(tree, area, args.min_km2, dem)
+    far = np.clip(dist.ravel()[streams.cell] / 1000 / FAR_KM, 0, 1)
+    colors = np.where(desert.ravel()[streams.cell][:, None], DESERT_CMAP(far)[:, :3], PACIFIC_CMAP(far)[:, :3])
+    relief = draw_segments(relief, ground.cells(streams.segments[..., 0], streams.segments[..., 1], tf),
+                           line_width(area.ravel()[streams.cell], 4.2) * relief.width / 3200, colors, shade=0.38)
     veil = Image.new("RGBA", relief.size, (0, 0, 0, 0))
     vd = ImageDraw.Draw(veil)
-    lines = []
-    for _, path in routes:
-        lon_lat = np.column_stack(to_geo.transform(path[:, 0], path[:, 1]))
-        lines.append([tuple(geo_px(la, lo)) for lo, la in lon_lat])
+    lines = [[tuple(q) for q in ground.xy(*path.T)] for _, path in routes]
     for width, color in ((13, (*INK, 120)), (6, (255, 255, 250, 235))):
         for line in lines:
             vd.line(line, fill=color, width=width, joint="curve")

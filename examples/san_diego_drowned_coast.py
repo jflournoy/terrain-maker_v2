@@ -44,19 +44,13 @@ Usage:
 """
 
 import argparse
-import io
 import json
 import logging
-import math
 import sys
-import time
 from pathlib import Path
 
-import bpy
 import numpy as np
 import rasterio
-import requests
-from bpy_extras.object_utils import world_to_camera_view
 from matplotlib.colors import LinearSegmentedColormap
 from PIL import Image
 from pyproj import Transformer
@@ -66,24 +60,16 @@ from scipy import ndimage
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 
-from terrain_maker.terrain.core import (  # noqa: E402
-    Terrain,
-    load_dem_files,
-    reproject_raster,
-    flip_raster,
-    scale_elevation,
-    clear_scene,
-    setup_hdri_lighting,
-    setup_render_settings,
-    render_scene_to_file,
-)
-from terrain_maker.terrain.scene_setup import (  # noqa: E402
-    frame_camera_to_objects,
-    create_background_plane,
-)
-from terrain_maker.terrain.materials import apply_colormap_material  # noqa: E402
-from terrain_maker.terrain.web_export import mesh_to_glb  # noqa: E402
 from terrain_maker.terrain import color_mapping  # noqa: E402,F401  registers custom cmaps
+from terrain_maker.terrain.core import (  # noqa: E402
+    Terrain, flip_raster, load_dem_files, reproject_raster, scale_elevation)
+from terrain_maker.terrain.elevation_tiles import (  # noqa: E402
+    TILE_PX, bbox_grid, bbox_tiles, tile_block)
+from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
+from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree, flood_level  # noqa: E402
+from terrain_maker.terrain.map_render import MapImage, render_map  # noqa: E402
+from terrain_maker.terrain.web_export import (  # noqa: E402
+    decode_terrarium, mesh_to_glb, write_flood_barriers, write_flow_directions)
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +83,6 @@ BBOX = (32.40, -117.62, 33.26, -116.86)
 UTM_CRS = "EPSG:32611"
 TILE_ZOOM = 12  # land: ~31 m pixels at this latitude
 BATHY_ZOOM = 10  # deepest zoom whose tiles still carry seafloor depths (~120 m)
-TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 # USGS CoNED Southern California topo-bathymetric model (1 m, NAD83 / UTM 11N), from
 # NOAA's open-data bucket. Multibeam and lidar seafloor, far sharper offshore than the
 # ~120 m terrarium bathymetry. It stops near 117.05 W on land and at the Mexican border.
@@ -208,40 +193,6 @@ PLACES = [
 # DATA: terrarium tiles → GeoTIFF (EPSG:3857), cached
 # =============================================================================
 
-WEB_MERC_HALF = 20037508.342789244
-
-
-def _lonlat_to_tile(lon, lat, z):
-    n = 2 ** z
-    x = (lon + 180.0) / 360.0 * n
-    y = (1.0 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2.0 * n
-    return int(math.floor(x)), int(math.floor(y))
-
-
-def _fetch_tile(z, x, y):
-    path = TILE_CACHE / str(z) / str(x) / f"{y}.png"
-    if not path.exists():
-        url = TERRARIUM_URL.format(z=z, x=x, y=y)
-        for attempt in range(1, 5):
-            try:
-                resp = requests.get(url, timeout=60)
-                resp.raise_for_status()
-                break
-            except requests.exceptions.ConnectionError as err:
-                if attempt == 4:
-                    raise
-                print(f"    WARNING: {url} failed ({type(err).__name__}), retry {attempt}/3")
-                time.sleep(2 * attempt)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(resp.content)
-    rgb = np.asarray(Image.open(io.BytesIO(path.read_bytes())).convert("RGB"), dtype=np.float32)
-    return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
-
-
-def _mosaic(zoom, x0, y0, x1, y1):
-    rows = [np.hstack([_fetch_tile(zoom, x, y) for x in range(x0, x1 + 1)])
-            for y in range(y0, y1 + 1)]
-    return np.vstack(rows).astype(np.float32)
 
 
 def build_topobathy_geotiff(bbox, land_zoom, bathy_zoom, out_path):
@@ -255,18 +206,15 @@ def build_topobathy_geotiff(bbox, land_zoom, bathy_zoom, out_path):
     if out_path.exists():
         print(f"  Using cached {out_path}")
         return out_path
-    south, west, north, east = bbox
-    x0, y0 = _lonlat_to_tile(west, north, land_zoom)
-    x1, y1 = _lonlat_to_tile(east, south, land_zoom)
+    x0, y0, x1, y1 = bbox_tiles(bbox, land_zoom)
     print(f"  Fetching {(x1 - x0 + 1) * (y1 - y0 + 1)} land tiles at z{land_zoom}...")
-    land = _mosaic(land_zoom, x0, y0, x1, y1)
+    land, transform, tile_crs = tile_block(land_zoom, x0, y0, x1, y1, TILE_CACHE)
 
     k = 2 ** (land_zoom - bathy_zoom)
-    bx0, by0, bx1, by1 = x0 // k, y0 // k, x1 // k, y1 // k
-    print(f"  Fetching {(bx1 - bx0 + 1) * (by1 - by0 + 1)} bathymetry tiles at z{bathy_zoom}...")
-    bathy = _mosaic(bathy_zoom, bx0, by0, bx1, by1)
+    bx0, by0 = x0 // k, y0 // k
+    bathy = tile_block(bathy_zoom, bx0, by0, x1 // k, y1 // k, TILE_CACHE).data
     bathy = ndimage.zoom(bathy, k, order=1, grid_mode=True, mode="nearest")
-    r_off, c_off = (y0 - by0 * k) * 256, (x0 - bx0 * k) * 256
+    r_off, c_off = (y0 - by0 * k) * TILE_PX, (x0 - bx0 * k) * TILE_PX
     bathy = bathy[r_off:r_off + land.shape[0], c_off:c_off + land.shape[1]]
 
     # At land_zoom the sea surface is ~0 m but not exactly 0 (tiny +/- values, and
@@ -279,27 +227,13 @@ def build_topobathy_geotiff(bbox, land_zoom, bathy_zoom, out_path):
     mosaic = np.where(sea, np.minimum(bathy, -0.5), land).astype(np.float32)
     print(f"  {sea.mean():.0%} of cells take z{bathy_zoom} depths")
 
-    tile_m = 2 * WEB_MERC_HALF / 2 ** land_zoom
-    px = tile_m / 256.0
-    transform = Affine(px, 0.0, -WEB_MERC_HALF + x0 * tile_m,
-                       0.0, -px, WEB_MERC_HALF - y0 * tile_m)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(out_path, "w", driver="GTiff", height=mosaic.shape[0],
                        width=mosaic.shape[1], count=1, dtype="float32",
-                       crs="EPSG:3857", transform=transform, compress="deflate") as dst:
+                       crs=tile_crs, transform=transform, compress="deflate") as dst:
         dst.write(mosaic, 1)
     print(f"  Wrote {out_path} {mosaic.shape}, {mosaic.min():.0f} to {mosaic.max():.0f} m")
     return out_path
-
-
-def _bbox_grid_utm(bbox, res_m):
-    """Transform and shape of a north-up UTM grid covering a WGS84 bbox."""
-    south, west, north, east = bbox
-    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
-    xs, ys = to_utm.transform([west, east, west, east], [south, south, north, north])
-    left, right, bottom, top = min(xs), max(xs), min(ys), max(ys)
-    shape = (int(math.ceil((top - bottom) / res_m)), int(math.ceil((right - left) / res_m)))
-    return Affine(res_m, 0, left, 0, -res_m, top), shape
 
 
 def build_hires_topobathy(bbox, base_path, out_path, res_m=HIRES_RES_M, feather_m=FEATHER_M):
@@ -314,7 +248,7 @@ def build_hires_topobathy(bbox, base_path, out_path, res_m=HIRES_RES_M, feather_
 
     if out_path.exists():
         return out_path
-    tf, shape = _bbox_grid_utm(bbox, res_m)
+    tf, shape = bbox_grid(bbox, UTM_CRS, res_m)
     left, top = tf.c, tf.f
     right, bottom = left + shape[1] * res_m, top - shape[0] * res_m
 
@@ -366,6 +300,17 @@ def build_hires_topobathy(bbox, base_path, out_path, res_m=HIRES_RES_M, feather_
 # =============================================================================
 # SEA LEVEL → FLOOD AGE
 # =============================================================================
+
+
+def topobathy_grid():
+    """Path to the merged land and seafloor grid over BBOX, built on first use."""
+    path = DATA_DIR / "hires" / f"topobathy_coned_{HIRES_RES_M:.0f}m.tif"
+    if path.exists():
+        return path
+    fetch_bbox = (BBOX[0] - 0.02, BBOX[1] - 0.02, BBOX[2] + 0.02, BBOX[3] + 0.02)
+    coarse = DATA_DIR / f"topobathy_z{TILE_ZOOM}.tif"
+    build_topobathy_geotiff(fetch_bbox, TILE_ZOOM, BATHY_ZOOM, coarse)
+    return build_hires_topobathy(BBOX, coarse, path)
 
 
 def flood_age_ka(elev_m):
@@ -427,15 +372,6 @@ ICE_COAST_RGB = (0.99, 0.93, 0.78)
 COAST_ALPHA = 0.6  # opacity of the coastlines, so the ground shows through
 
 
-def _ocean_connected(elev_m):
-    """Below-sea-level cells connected to the open ocean (left/top/bottom edges)."""
-    below = elev_m < 0
-    labels, _ = ndimage.label(below)
-    edge = np.concatenate([labels[:, 0], labels[0, :], labels[-1, :]])
-    keep = np.unique(edge[edge > 0])
-    return np.isin(labels, keep)
-
-
 def _contour_mask(field, level, region):
     """Cells inside region where field crosses `level` with a 4-neighbour."""
     above = field >= level
@@ -447,7 +383,8 @@ def _contour_mask(field, level, region):
 
 def classify(seafloor_m):
     """Masks for today's land, lost (drowned) land and the ice-age sea."""
-    ocean = _ocean_connected(seafloor_m)
+    # The grid runs south to north here, and open water never enters from the east
+    ocean = detect_ocean_mask(seafloor_m, np.nextafter(0, -1), borders=("top", "bottom", "left"))
     land = ~ocean
     lost = ocean & (seafloor_m >= LGM_SEA_LEVEL)
     sea = ocean & ~lost
@@ -575,21 +512,6 @@ def write_preview(terrain, path):
     print(f"  Preview: {path}")
 
 
-def geo_to_image(terrain, mesh, camera, lat, lon):
-    """Pixel fraction (x, y from top-left) of a WGS84 point in the rendered frame."""
-    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
-    ux, uy = to_utm.transform(lon, lat)
-    dem_info = terrain.data_layers["dem"]
-    col, row = ~dem_info["transformed_transform"] * (ux, uy)
-    r, c = int(round(row)), int(round(col))
-    hit = np.nonzero((terrain.y_valid == r) & (terrain.x_valid == c))[0]
-    if hit.size == 0:
-        raise ValueError(f"({lat}, {lon}) is outside the mesh (grid cell {r}, {c})")
-    world = mesh.matrix_world @ mesh.data.vertices[int(hit[0])].co
-    ndc = world_to_camera_view(bpy.context.scene, camera, world)
-    return ndc.x, 1.0 - ndc.y
-
-
 # =============================================================================
 # POSTER: title, legend (the sea-level curve is the color key), labels, credits
 # =============================================================================
@@ -713,30 +635,6 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     fig.savefig(path, facecolor=bg)
 
 
-def _image_affine(anchors, max_residual_px=2.0):
-    """Least-squares affine from UTM metres to render pixels, from projected anchors.
-
-    The camera looks straight down orthographically, so the mapping is exactly affine;
-    a residual above max_residual_px means it is not, and positions would be wrong.
-    Returns a function (lat, lon) -> (x_px, y_px) and the pixels per metre.
-    """
-    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
-    utm = np.array([to_utm.transform(a["lon"], a["lat"]) for a in anchors])
-    A = np.column_stack([utm, np.ones(len(utm))])
-    B = np.array([[a["x"], a["y"]] for a in anchors])
-    M, *_ = np.linalg.lstsq(A, B, rcond=None)
-    resid = float(np.abs(A @ M - B).max())
-    if resid > max_residual_px:
-        raise RuntimeError(f"Label anchors are not an affine image of the map (max residual "
-                           f"{resid:.1f} px); is the camera still straight down?")
-
-    def to_px(lat, lon):
-        x, y = to_utm.transform(lon, lat)
-        return tuple(np.array([x, y, 1.0]) @ M)
-
-    return to_px, float(np.sqrt(abs(np.linalg.det(M[:2, :2]))))
-
-
 def compose_poster(output_dir):
     from PIL import ImageDraw
 
@@ -762,13 +660,11 @@ def compose_poster(output_dir):
               font=_font("Inter-Regular.otf", 34), fill=INK_MUTED)
 
     # Place labels: features from their own coordinates, through the render's affine
-    anchors = json.loads((output_dir / "labels.json").read_text())
-    for a in anchors:
-        a["x"], a["y"] = a["x"] * rw, a["y"] * rh
-    to_px, px_per_m = _image_affine(anchors)
+    ground = MapImage.load(output_dir / "drowned_coast_render.map.json")
+    px_per_m = ground.px_per_unit
 
     def poster_px(lat, lon):
-        x, y = to_px(lat, lon)
+        x, y = ground.lonlat(lon, lat)
         return margin + x, top + y
 
     halo = (12, 14, 20)
@@ -944,70 +840,20 @@ def export_web(dem, transform, crs, out_dir, target_vertices):
 
 
 
-def _web_heights(out_dir):
-    """Heights exactly as the viewer decodes them."""
-    rgb = np.asarray(Image.open(Path(out_dir) / "heightmap.png").convert("RGB")).astype(np.float64)
-    return rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
+def export_water(out_dir):
+    """Write flow.png (where rain runs) and barrier.png (what holds the sea back).
 
-
-def sea_entry_level(z, sea_floor_m):
-    """Lowest sea level at which open water reaches each cell.
-
-    Usually the cell's own height; behind a barrier, the height of the lowest way in. The
-    open sea is every cell at or below sea_floor_m.
+    Both cover the seafloor down to the ice-age shore, so routes carry on across the shelf
+    when the sea is lower. Rain leaves at that shore and at the edges of the map.
     """
-    from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree
-
-    tree = drainage_tree(z, z <= sea_floor_m)
-    parent = tree.parent.reshape(-1).tolist()
-    entry = z.reshape(-1).tolist()
-    for cell in np.asarray(tree.order).tolist():
-        p = parent[cell]
-        if p >= 0 and entry[p] > entry[cell]:
-            entry[cell] = entry[p]
-    entry = np.array(entry).reshape(z.shape)
-    entry[tree.parent.reshape(z.shape) == -2] = np.inf
-    return entry
-
-
-def export_barriers(out_dir):
-    """Write barrier.png: how far above each cell the sea must stand to reach it.
-
-    Centimetres in two bytes, R*256 + G, capped at 655.35 m. Zero nearly everywhere.
-    """
-    z = _web_heights(out_dir)
-    extra = sea_entry_level(z, LGM_SEA_LEVEL - 1) - z
-    # Round up, so a cell right at the lip of its barrier stays dry
-    cm = np.ceil(np.clip(extra, 0, 655.35) * 100 - 1e-6).clip(0, 65535).astype(np.uint16)
-    rgb = np.stack([cm >> 8, cm & 255, np.zeros_like(cm)], axis=-1).astype(np.uint8)
-    Image.fromarray(rgb).save(Path(out_dir) / "barrier.png", optimize=True)
-
-
-def export_flow(out_dir):
-    """Write flow.png: which neighbour rain runs to from each heightmap cell.
-
-    Codes 0-7 go clockwise from east (E, SE, S, SW, W, NW, N, NE); 8 is an outlet, 9 has no
-    route. The seafloor is included down to the ice-age shore, so routes carry on across the
-    shelf when the sea is lower. Outlets are that shore and the edges of the map.
-    """
-    from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree
-
     out_dir = Path(out_dir)
-    z = _web_heights(out_dir)
+    z = decode_terrarium(np.asarray(Image.open(out_dir / "heightmap.png").convert("RGB")))
     deep = z <= LGM_SEA_LEVEL - 1
-    edge = np.zeros(z.shape, bool)
-    edge[[0, -1]] = True
-    edge[:, [0, -1]] = True
+    edge = np.ones(z.shape, bool)
+    edge[1:-1, 1:-1] = False
     outlets = (deep & ndimage.binary_dilation(~deep, np.ones((3, 3)))) | (edge & ~deep)
-    parent = drainage_tree(z, outlets, ~deep | outlets).parent.reshape(-1)
-    w = z.shape[1]
-    code = np.where(parent == -1, 8, 9).astype(np.uint8)
-    step = parent - np.arange(parent.size)
-    for k, d in enumerate((1, w + 1, w, w - 1, -1, -w - 1, -w, -w + 1)):
-        code[(parent >= 0) & (step == d)] = k
-    if (code[parent >= 0] > 7).any():
-        raise RuntimeError("A flow step does not lead to a neighbouring cell")
-    Image.fromarray(code.reshape(z.shape)).save(out_dir / "flow.png", optimize=True)
+    write_flow_directions(drainage_tree(z, outlets, ~deep | outlets), out_dir / "flow.png")
+    write_flood_barriers(z, flood_level(z, drainage_tree(z, deep)), out_dir / "barrier.png")
 
 
 def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
@@ -1044,8 +890,7 @@ def export_heightmap_web(dem, transform, crs, out_dir, target_vertices):
         "places": places,
     }
     (Path(out_dir) / "meta.json").write_text(json.dumps(meta, indent=1))
-    export_flow(out_dir)
-    export_barriers(out_dir)
+    export_water(out_dir)
     sizes = {k: (Path(out_dir) / hm[k]).stat().st_size / 1e6 for k in ("height_image", "color_image")}
     print(f"  Heightmap {hm['width']}x{hm['height']} at {abs(north_up.a):.1f} m: "
           f"heights {sizes['height_image']:.1f} MB, colors {sizes['color_image']:.1f} MB")
@@ -1084,11 +929,8 @@ def main():
         compose_poster(args.output_dir)
         return 0
 
-    print("[1/5] Topo-bathymetry")
-    fetch_bbox = (BBOX[0] - 0.02, BBOX[1] - 0.02, BBOX[2] + 0.02, BBOX[3] + 0.02)
-    build_topobathy_geotiff(fetch_bbox, TILE_ZOOM, BATHY_ZOOM, DATA_DIR / f"topobathy_z{TILE_ZOOM}.tif")
-    hires = build_hires_topobathy(BBOX, DATA_DIR / f"topobathy_z{TILE_ZOOM}.tif",
-                                  DATA_DIR / "hires" / f"topobathy_coned_{HIRES_RES_M:.0f}m.tif")
+    print("[1/3] Topo-bathymetry")
+    hires = topobathy_grid()
     dem, tf, dem_crs = load_dem_files(hires.parent, pattern=hires.name)
     print(f"  DEM {dem.shape}, {np.nanmin(dem):.0f} to {np.nanmax(dem):.0f} m")
 
@@ -1099,7 +941,7 @@ def main():
         export_web(dem, tf, dem_crs, args.web_dir, args.web_vertices)
         return 0
 
-    print("[2/5] Terrain pipeline")
+    print("[2/3] Terrain pipeline")
     terrain = build_terrain(dem, tf, dem_crs, args.target_vertices, flat_ice_age_sea=True,
                             color_func=drowned_coast_colors)
     print(f"  Transformed grid {terrain.data_layers['dem']['transformed_data'].shape}")
@@ -1112,36 +954,12 @@ def main():
     if args.no_render:
         return 0
 
-    print("[3/5] Mesh")
-    clear_scene()
-    mesh = terrain.create_mesh(scale_factor=MESH_SCALE_FACTOR, height_scale=args.height_scale,
-                               center_model=True, boundary_extension=True,
-                               base_depth=0.3, edge_base_material=(0.08, 0.09, 0.11))
-    apply_colormap_material(mesh.data.materials[0], terrain_material="eggshell")
-
-    print("[4/5] Scene")
-    camera = frame_camera_to_objects([mesh], width=args.width, height=args.height,
-                                     padding=args.frame_padding)
-    create_background_plane(camera, [mesh], color="#0B0F17", flat_color=True)
-    setup_hdri_lighting(sun_elevation=args.sun_elevation, sun_rotation=args.sun_azimuth,
-                        sun_intensity=args.sun_intensity, sky_strength=args.sky_strength, air_density=0.3)
-    setup_render_settings(use_gpu=False, samples=args.samples, use_denoising=True,
-                          denoiser="OPENIMAGEDENOISE")
-
-    print("[5/5] Render")
-    out = args.output_dir / "drowned_coast_render.png"
-    render_scene_to_file(output_path=out, width=args.width, height=args.height,
-                         file_format="PNG", color_mode="RGB", save_blend_file=False)
-    print(f"Done: {out}")
-
-    # After the render: world_to_camera_view reads the scene's output resolution, which
-    # render_scene_to_file sets. Before it, Blender's default 1920x1080 frame skews y.
-    # Projected anchors (fractions of the frame) that fix the map-to-image affine
-    anchors = []
-    for text, lat, lon, kind, _ in PLACES:
-        x, y = geo_to_image(terrain, mesh, camera, lat, lon)
-        anchors.append({"text": text, "lat": lat, "lon": lon, "x": x, "y": y})
-    (args.output_dir / "labels.json").write_text(json.dumps(anchors, indent=1))
+    print("[3/3] Render")
+    render_map(terrain, args.output_dir / "drowned_coast_render.png", args.width, args.height,
+               scale_factor=MESH_SCALE_FACTOR, height_scale=args.height_scale, padding=args.frame_padding,
+               sun_elevation=args.sun_elevation, sun_azimuth=args.sun_azimuth,
+               sun_intensity=args.sun_intensity, sky_strength=args.sky_strength, samples=args.samples,
+               boundary_extension=True, base_depth=0.3, edge_base_material=(0.08, 0.09, 0.11))
     compose_poster(args.output_dir)
     return 0
 

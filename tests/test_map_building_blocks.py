@@ -1,0 +1,196 @@
+"""Elevation tiles, sea masks, flood levels, flow lines, peak flow, shoreline colors, map images."""
+
+import numpy as np
+import pytest
+from PIL import Image
+from rasterio import Affine
+
+from terrain_maker.terrain import elevation_tiles
+from terrain_maker.terrain.color_mapping import shoreline_colormap
+from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
+from terrain_maker.terrain.hydrology.drainage_tree import (
+    DrainageTree, drainage_tree, flood_level, upstream_total)
+from terrain_maker.terrain.hydrology.peak_flow import (
+    CALIFORNIA_DESERT, CALIFORNIA_SOUTH_COAST, KM2_PER_MI2, M3_PER_FT3, MM_PER_INCH, peak_flow,
+    within_range)
+from terrain_maker.terrain.map_render import MapImage
+from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines
+from terrain_maker.terrain.web_export import (
+    encode_terrarium, write_flood_barriers, write_flow_directions)
+
+BBOX = (32.6, -117.3, 32.9, -116.9)
+UTM = "EPSG:32611"
+
+
+@pytest.fixture
+def tiles(tmp_path, monkeypatch):
+    """Tiles whose height is their Web Mercator easting in kilometres, served without a network."""
+    calls = []
+
+    def get(url, timeout):
+        z, x, _ = (int(v) for v in url.removesuffix(".png").split("/")[-3:])
+        calls.append(url)
+        cell = 2 * elevation_tiles._HALF_WORLD_M / 2**z / 256
+        east = -elevation_tiles._HALF_WORLD_M + (x * 256 + np.arange(256) + 0.5) * cell
+        path = tmp_path / "tile.png"
+        Image.fromarray(encode_terrarium(np.tile(east / 1000, (256, 1)))).save(path)
+
+        class Response:
+            content = path.read_bytes()
+
+            def raise_for_status(self):
+                pass
+
+        return Response()
+
+    monkeypatch.setattr(elevation_tiles.requests, "get", get)
+    return calls
+
+
+def test_tile_numbers_match_the_published_scheme():
+    assert elevation_tiles.lonlat_to_tile(-117.16, 32.72, 10) == (178, 413)
+
+
+def test_tile_dem_puts_heights_where_they_belong_and_caches(tiles, tmp_path):
+    from pyproj import Transformer
+
+    path = tmp_path / "dem.tif"
+    dem, tf, crs = elevation_tiles.tile_dem(BBOX, 10, UTM, 200, tmp_path / "c", path=path)
+    r, c = 40, 100
+    east, _ = Transformer.from_crs(UTM, "EPSG:3857", always_xy=True).transform(*(tf * (c + 0.5, r + 0.5)))
+    assert dem[r, c] == pytest.approx(east / 1000, abs=0.02)
+    n = len(tiles)
+    again = elevation_tiles.tile_dem(BBOX, 10, UTM, 200, tmp_path / "c", path=path)
+    assert len(tiles) == n and np.array_equal(again.data, dem)
+    with pytest.raises(ValueError, match="different grid"):
+        elevation_tiles.tile_dem(BBOX, 10, UTM, 300, tmp_path / "c", path=path)
+
+
+def test_ocean_can_be_limited_to_named_borders_and_cleared_of_specks():
+    z = np.full((9, 12), 10.0)
+    z[:, :4] = -1
+    z[4, 2] = 5
+    z[:, -2:] = -30
+    sea = detect_ocean_mask(z, borders=("left",), min_island_cells=2)
+    assert sea[:, :4].all() and not sea[:, 4:].any()
+    assert detect_ocean_mask(z)[:, -1].all() and not detect_ocean_mask(z)[4, 2]
+    with pytest.raises(ValueError, match="borders"):
+        detect_ocean_mask(z, borders=("west",))
+
+
+def levee():
+    z = np.full((5, 7), 9.0)
+    z[2] = [-5, 1, 4, 0.5, 2, 3, 9]
+    return z
+
+
+def test_flood_level_is_the_barrier_in_the_way(tmp_path):
+    z = levee()
+    level = flood_level(z, drainage_tree(z, z <= -5))
+    assert level[2].tolist() == [-5, 1, 4, 4, 4, 4, 9]
+    out = np.asarray(Image.open(write_flood_barriers(z, level, tmp_path / "b.png"))).astype(int)
+    assert (out[2, :, 0] * 256 + out[2, :, 1]).tolist() == [0, 0, 0, 350, 200, 100, 0]
+
+
+def test_flow_directions_follow_the_tree(tmp_path):
+    z = levee()
+    tree = drainage_tree(z, z <= -5)
+    code = np.asarray(Image.open(write_flow_directions(tree, tmp_path / "f.png")))
+    assert code[2].tolist() == [8, 4, 4, 4, 4, 4, 4]
+    bad = DrainageTree(np.array([-1, 0, 1, 0, 3]), tree.order, (1, 5))
+    with pytest.raises(ValueError, match="neighbouring"):
+        write_flow_directions(bad, tmp_path / "f.png")
+
+
+def test_flow_lines_run_down_the_valley_and_skip_flats():
+    y, x = np.mgrid[0:41, 0:100]
+    z = 5.0 * np.abs(y - 20) + x
+    out = np.zeros(z.shape, bool)
+    out[20, 0] = True
+    tree = drainage_tree(z, out)
+    area = upstream_total(tree)
+    lines = flow_lines(tree, area, 200, z)
+    assert np.allclose(lines.segments[..., 1], 20.5)
+    assert (lines.segments[:, 1, 0] > lines.segments[:, 0, 0]).all()
+    with pytest.raises(ValueError, match="No channel"):
+        flow_lines(tree, area, z.size + 1)
+    flat = flow_lines(tree, area, 200, z * 0.01, flat_relief_m=((10.0, 10.0),))
+    assert len(flat.cell) < len(lines.cell)
+
+
+def test_segments_draw_at_the_asked_width_and_place():
+    img = Image.new("RGB", (200, 100), (128, 128, 128))
+    out = np.asarray(draw_segments(img, [[[20, 50], [180, 50]]], [10], [[1, 0, 0]])).astype(int)
+    column = out[:, 100, 0] - out[:, 100, 1]
+    assert 9 <= (column > 128).sum() <= 11
+    assert abs(np.average(np.arange(100), weights=np.maximum(column, 0)) - 49.5) < 0.6
+
+
+def test_peak_flow_matches_the_published_equations():
+    """USGS SIR 2012-5113 table 5, evaluated by hand for 10 mi2 and 20 in."""
+    area, rain = 10 * KM2_PER_MI2, 20 * MM_PER_INCH
+    q100 = peak_flow(area, 100, CALIFORNIA_SOUTH_COAST, rain) / M3_PER_FT3
+    assert q100 == pytest.approx(3.28 * 10**0.891 * 20**1.59)
+    assert peak_flow(area, 100, CALIFORNIA_DESERT) / M3_PER_FT3 == pytest.approx(1350 * 10**0.506)
+    for region in (CALIFORNIA_SOUTH_COAST, CALIFORNIA_DESERT):
+        q = [peak_flow(area, y, region, rain) for y in sorted(region.equations)]
+        assert np.all(np.diff(q) > 0)
+
+
+def test_peak_flow_refuses_missing_inputs_and_flags_extrapolation():
+    with pytest.raises(ValueError, match="precip_mm"):
+        peak_flow(10, 100, CALIFORNIA_SOUTH_COAST)
+    with pytest.raises(ValueError, match="30-year"):
+        peak_flow(10, 30, CALIFORNIA_DESERT)
+    ok = within_range(np.array([1, 5000, 100]), CALIFORNIA_SOUTH_COAST, np.array([400, 400, 100]))
+    assert ok.tolist() == [True, False, False]
+
+
+def test_shoreline_colors_part_at_the_water_only():
+    import matplotlib
+
+    z = np.array([[-500.0, -1.0, 1.0, 1000.0, -20.0]])
+    water = np.array([[1, 1, 0, 0, 0]])
+    rgb = shoreline_colormap(z, water, land_cmap="magma", land_part=(0.7, 1), water_cmap="mako",
+                             water_part=(0.1, 0.4)).astype(int)[0]
+    want = [matplotlib.colormaps[c](t)[:3] for c, t in
+            (("mako", 0.1), ("mako", 0.4), ("magma", 0.7), ("magma", 1.0), ("magma", 0.7))]
+    assert np.abs(rgb - np.array(want) * 255).max() <= 2
+
+
+def test_map_image_round_trip_and_grid(tmp_path):
+    tf = Affine(30, 0, 480000, 0, -30, 3650000)
+    ground = MapImage.from_grid(tf, (50, 100), UTM, 400)
+    assert ground.size == (400, 200) and ground.px_per_unit == pytest.approx(4 / 30)
+    assert np.allclose(ground.cells([0, 100], [0, 50], tf), [[0, 0], [400, 200]])
+    ground.save(tmp_path / "m.json")
+    assert np.allclose(MapImage.load(tmp_path / "m.json").matrix, ground.matrix)
+
+
+def test_map_image_refuses_a_perspective_view():
+    xy = np.array([[0, 0], [100, 0], [0, 100], [100, 100]], float) + 5e5
+    with pytest.raises(RuntimeError, match="affine"):
+        MapImage.from_points(xy, [[0, 100], [100, 100], [20, 0], [80, 0]], UTM, (100, 100))
+
+
+def test_render_map_places_a_landmark_where_it_is_drawn(tmp_path):
+    from terrain_maker.terrain.core import Terrain, flip_raster
+    from terrain_maker.terrain.map_render import render_map
+
+    dem = np.zeros((60, 80), np.float32)
+    dem[10:16, 50:56] = 1.0
+    tf = Affine(100, 0, 480000, 0, -100, 3650000)
+    terrain = Terrain(dem, tf, dem_crs=UTM)
+    terrain.add_transform(flip_raster(axis="horizontal"))
+    terrain.apply_transforms()
+    terrain.set_color_mapping(
+        lambda z: np.stack([255 * (z > 0.5), 0 * z, 0 * z], -1).astype(np.uint8), source_layers=["dem"])
+    path = tmp_path / "map.png"
+    ground = render_map(terrain, path, 320, 240, samples=4, height_scale=0.1)
+    red = np.asarray(Image.open(path).convert("RGB")).astype(float)
+    red = red[..., 0] - red[..., 2]
+    red = np.where(red > red.max() / 2, red, 0)
+    y, x = np.indices(red.shape) + 0.5
+    drawn = np.array([(x * red).sum(), (y * red).sum()]) / red.sum()
+    assert np.allclose(ground.cells(53, 13, tf), drawn, atol=2.5)
+    assert (tmp_path / "map.map.json").exists()

@@ -24,15 +24,12 @@ import json
 import sys
 from pathlib import Path
 
-import bpy  # noqa: F401
 import numpy as np
 import rasterio
-from scipy import ndimage
 import shapely
-from matplotlib.colors import LightSource, LinearSegmentedColormap
+from matplotlib.colors import LightSource
 from PIL import Image, ImageDraw
 from pyproj import Transformer
-from rasterio import Affine
 from rasterio.warp import Resampling, reproject
 
 project_root = Path(__file__).parent.parent
@@ -40,16 +37,14 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "examples"))
 
 from san_diego_drowned_coast import (  # noqa: E402
-    ELEV_SCALE, MESH_SCALE_FACTOR, UTM_CRS, WEB_MERC_HALF, _bbox_grid_utm, _font,
-    _image_affine, _lonlat_to_tile, _mosaic, geo_to_image)
-from terrain_maker.terrain.core import (  # noqa: E402
-    Terrain, clear_scene, flip_raster, render_scene_to_file, scale_elevation,
-    setup_hdri_lighting, setup_render_settings)
-from terrain_maker.terrain.materials import apply_colormap_material  # noqa: E402
+    ELEV_SCALE, TILE_CACHE, UTM_CRS, _font, topobathy_grid)
+from terrain_maker.terrain.color_mapping import shoreline_colormap  # noqa: E402
+from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation  # noqa: E402
+from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
+from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
+from terrain_maker.terrain.map_render import MapImage, render_map  # noqa: E402
 from terrain_maker.terrain.road_styling import (  # noqa: E402
     find_passes, grade_roads, resample_line, road_coverage, route_centerlines, stylize_network)
-from terrain_maker.terrain.scene_setup import (  # noqa: E402
-    create_background_plane, frame_camera_to_objects)
 
 BBOX = (32.52, -117.30, 33.22, -115.96)  # south, west, north, east
 TILE_ZOOM = 12
@@ -73,13 +68,10 @@ ROUTES = ([("US:I", r) for r in ("8", "5", "15", "805")]
                                     "75", "76", "188", "15")]
           + [("US:CA:CR", r) for r in ("S2", "S1", "S6", "S22", "S3")])
 
-# The landscape is the subject. Lightness rises steadily with height, while hue runs from
-# pale sage at the shore through gold to warm cream peaks. All land is bright and only the
-# sea is dark; the roads are a quiet gray.
-LAND_CMAP = LinearSegmentedColormap.from_list("backcountry", [
-    (0.00, (0.50, 0.68, 0.56)), (0.20, (0.62, 0.74, 0.54)), (0.42, (0.80, 0.78, 0.52)),
-    (0.65, (0.92, 0.78, 0.54)), (0.82, (0.96, 0.84, 0.68)), (1.00, (0.99, 0.95, 0.88))])
-SEA_RGB = (0.07, 0.20, 0.30)
+# The landscape is the subject: warm, bright magma on land against dark mako water, with the
+# break between them at the shoreline. The roads are a quiet gray.
+COLORS = dict(land_cmap="magma", land_part=(0.71, 1.0), land_max_m=1800.0, land_gamma=0.8,
+              water_cmap="mako", water_part=(0.10, 0.45), water_max_depth_m=600.0, water_gamma=0.55)
 INTERSTATE_RGB = (0.36, 0.36, 0.37)
 ROAD_RGB = (0.42, 0.42, 0.43)
 ROAD_ALPHA = 0.85
@@ -88,26 +80,21 @@ HALO_RGB = (22, 18, 16)
 
 
 def load_dem():
-    """Elevation in metres on a north-up UTM grid, cached."""
-    path = DATA_DIR / f"dem_z{TILE_ZOOM}_{CELL_M:.0f}m.tif"
-    if not path.exists():
-        s, w, n, e = BBOX
-        x0, y0 = _lonlat_to_tile(w, n, TILE_ZOOM)
-        x1, y1 = _lonlat_to_tile(e, s, TILE_ZOOM)
-        mosaic = _mosaic(TILE_ZOOM, x0, y0, x1, y1).astype(np.float32)
-        tile_m = 2 * WEB_MERC_HALF / 2 ** TILE_ZOOM
-        src = Affine(tile_m / 256, 0, -WEB_MERC_HALF + x0 * tile_m,
-                     0, -tile_m / 256, WEB_MERC_HALF - y0 * tile_m)
-        tf, shape = _bbox_grid_utm(BBOX, CELL_M)
-        dem = np.zeros(shape, np.float32)
-        reproject(mosaic, dem, src_transform=src, src_crs="EPSG:3857",
-                  dst_transform=tf, dst_crs=UTM_CRS, resampling=Resampling.bilinear)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with rasterio.open(path, "w", driver="GTiff", height=shape[0], width=shape[1], count=1,
-                           dtype="float32", crs=UTM_CRS, transform=tf, compress="deflate") as dst:
-            dst.write(dem, 1)
-    with rasterio.open(path) as ds:
-        return ds.read(1), ds.transform
+    """Elevation in metres on a north-up UTM grid, cached, with the seafloor and its mask.
+
+    The tiles are flat over the ocean, so depths come from the drowned coast's NOAA grid.
+    """
+    dem, tf, _ = tile_dem(BBOX, TILE_ZOOM, UTM_CRS, CELL_M, TILE_CACHE,
+                          path=DATA_DIR / f"dem_z{TILE_ZOOM}_{CELL_M:.0f}m.tif")
+    # The desert floor dips below sea level too, so only the west edge counts as open sea
+    sea = detect_ocean_mask(dem, 1.0, borders=("left",), min_island_cells=int(2e6 / CELL_M ** 2))
+    depth = np.full(dem.shape, np.nan, np.float32)
+    with rasterio.open(topobathy_grid()) as src:
+        reproject(rasterio.band(src, 1), depth, dst_transform=tf, dst_crs=UTM_CRS, dst_nodata=np.nan,
+                  resampling=Resampling.average)
+    if np.isnan(depth[sea]).any():
+        raise RuntimeError("The seafloor grid does not cover the map's ocean")
+    return np.where(sea, np.minimum(depth, -1.0), dem).astype(np.float32), tf, sea
 
 
 def fetch_routes():
@@ -198,7 +185,7 @@ def style_roads(dem, tf):
     return roads
 
 
-def road_layers(roads, dem, tf, which):
+def road_layers(roads, dem, tf, sea, which):
     """The DEM with roads graded into it, and how much of each cell minor and major roads cover."""
     lines = [r[which] for r in roads]
     graded = grade_roads(dem, tf, lines, width_m=ROAD_M, shoulder_m=110.0, max_cut_m=35.0)
@@ -208,38 +195,48 @@ def road_layers(roads, dem, tf, which):
         # Thinner on winding climbs, so close switchbacks stay apart
         width = [(INTERSTATE_M if major else ROAD_M) * (1 - 0.3 * r["winding"]) for r in chosen]
         cover[name] = road_coverage([r[which] for r in chosen], width, tf, dem.shape)
-    # The desert floor dips below sea level too, so the sea is what joins the west edge
-    water, _ = ndimage.label(dem <= 1.0)
-    edge = np.unique(water[:, 0])
-    sea = np.isin(water, edge[edge > 0])
-    # The surf zone in the tiles is speckled; specks of "land" under 2 km2 join the sea
-    land, _ = ndimage.label(~sea)
-    sea |= (np.bincount(land.ravel())[land] * CELL_M ** 2 < 2e6)
     cover["sea"] = sea.astype(np.float32)
     return graded, cover
 
 
 def map_colors(dem_scaled, minor, major, sea):
-    """Land by elevation, with roads as a gray tint of the ground they cross."""
-    t = np.clip(dem_scaled / ELEV_SCALE / 1900.0, 0, 1) ** 0.8
-    rgb = LAND_CMAP(t)[..., :3]
-    a = np.clip(sea, 0, 1)[..., None]
-    rgb = rgb * (1 - a) + np.array(SEA_RGB) * a
+    """Land and water by height, with roads as a gray tint of the ground they cross."""
+    rgb = shoreline_colormap(dem_scaled / ELEV_SCALE, sea, **COLORS) / 255.0
     for cover, tint in ((minor, ROAD_RGB), (major, INTERSTATE_RGB)):
         a = ROAD_ALPHA * np.clip(cover, 0, 1)[..., None]
         rgb = rgb * (1 - a) + np.array(tint) * a
     return (rgb * 255).astype(np.uint8)
 
 
-def draw_summits(image, roads, to_xy, px_per_m):
+def map_terrain(dem, layers, tf, color_func, target_vertices):
+    """Terrain ready for render_map, colored by color_func(dem, *layers)."""
+    terrain = Terrain(dem, tf, dem_crs=UTM_CRS)
+    terrain.configure_for_target_vertices(target_vertices, method="average")
+    terrain.add_transform(flip_raster(axis="horizontal"))
+    terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
+    terrain.apply_transforms()
+    for key, layer in layers.items():
+        terrain.add_data_layer(key, layer, tf, crs=UTM_CRS, target_layer="dem")
+    terrain.set_color_mapping(color_func, source_layers=["dem", *layers])
+    return terrain
+
+
+def light(args):
+    """The render_map options every map's command line sets."""
+    return dict(height_scale=args.height_scale, samples=args.samples, sun_elevation=args.sun_elevation,
+                sun_azimuth=args.sun_azimuth, sun_intensity=args.sun_intensity, sky_strength=args.sky_strength)
+
+
+def draw_summits(image, roads, ground):
     """A small dot and the elevation where a road tops a pass."""
     veil = Image.new("RGBA", image.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(veil)
+    px_per_m = ground.px_per_unit
     r = 130 * px_per_m
     font = _font("Inter-Medium.otf", max(13, round(560 * px_per_m)))
     seen = []
     for road in roads:
-        line = np.asarray(to_xy(road["styled"]))
+        line = ground.xy(*road["styled"].T)
         for p in road["passes"]:
             i = p["index"]
             c = line[i]
@@ -253,37 +250,6 @@ def draw_summits(image, roads, to_xy, px_per_m):
             d.text(tuple(c + n * 420 * px_per_m), f"{p['elevation_m']:,.0f} m", font=font,
                    fill=(255, 250, 240, 215), anchor="lm", stroke_width=2, stroke_fill=(*HALO_RGB, 120))
     image.paste(veil, (0, 0), veil)
-
-
-def render(dem, layers, tf, args, color_func=map_colors, bbox=BBOX, name="roads_render.png"):
-    """Render dem from above, colored by color_func(dem, *layers), and save label anchors."""
-    terrain = Terrain(dem, tf, dem_crs=UTM_CRS)
-    terrain.configure_for_target_vertices(args.target_vertices, method="average")
-    terrain.add_transform(flip_raster(axis="horizontal"))
-    terrain.add_transform(scale_elevation(scale_factor=ELEV_SCALE))
-    terrain.apply_transforms()
-    for key, layer in layers.items():
-        terrain.add_data_layer(key, layer, tf, crs=UTM_CRS, target_layer="dem")
-    terrain.set_color_mapping(color_func, source_layers=["dem", *layers])
-    clear_scene()
-    mesh = terrain.create_mesh(scale_factor=MESH_SCALE_FACTOR, height_scale=args.height_scale,
-                               center_model=True, boundary_extension=False)
-    apply_colormap_material(mesh.data.materials[0], terrain_material="eggshell")
-    camera = frame_camera_to_objects([mesh], width=args.width, height=args.height, padding=1.0)
-    create_background_plane(camera, [mesh], color="#0B0F17", flat_color=True)
-    setup_hdri_lighting(sun_elevation=args.sun_elevation, sun_rotation=args.sun_azimuth,
-                        sun_intensity=args.sun_intensity, sky_strength=args.sky_strength, air_density=0.3)
-    setup_render_settings(use_gpu=False, samples=args.samples, use_denoising=True,
-                          denoiser="OPENIMAGEDENOISE")
-    render_scene_to_file(output_path=args.output_dir / name, width=args.width,
-                         height=args.height, file_format="PNG", color_mode="RGB", save_blend_file=False)
-    s, w, n, e = bbox
-    anchors = []
-    for lat in np.linspace(s + 0.1, n - 0.1, 3):
-        for lon in np.linspace(w + 0.1, e - 0.1, 4):
-            x, y = geo_to_image(terrain, mesh, camera, lat, lon)
-            anchors.append({"lat": lat, "lon": lon, "x": x * args.width, "y": y * args.height})
-    (args.output_dir / "anchors.json").write_text(json.dumps(anchors))
 
 
 def main():
@@ -304,7 +270,7 @@ def main():
     args.target_vertices = int(args.target_vertices)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    dem, tf = load_dem()
+    dem, tf, sea = load_dem()
     roads = style_roads(dem, tf)
     for r in roads:
         shift = np.hypot(*(r["styled"] - r["surveyed"]).T)
@@ -312,40 +278,29 @@ def main():
               f"moved {np.median(shift):3.0f} m median, {shift.max():3.0f} m max  "
               f"passes {[round(q['elevation_m']) for q in r['passes']]}")
 
-    def finish(relief, to_xy, px_per_m, name):
-        draw_summits(relief, roads, to_xy, px_per_m)
-        relief.save(args.output_dir / name)
-        print(f"Map: {args.output_dir / name}")
-
     if args.no_render:
-        px_per_m = args.width / (dem.shape[1] * CELL_M)
-        inverse = ~tf
-
-        def to_xy(xy):
-            c, r = inverse * (xy[:, 0], xy[:, 1])
-            return np.column_stack([c, r]) * CELL_M * px_per_m
-
+        ground = MapImage.from_grid(tf, dem.shape, UTM_CRS, args.width)
         for which in ("surveyed", "styled"):
-            graded, cover = road_layers(roads, dem, tf, which)
+            graded, cover = road_layers(roads, dem, tf, sea, which)
             shade = LightSource(300, 30).hillshade(graded, vert_exag=3, dx=CELL_M, dy=CELL_M)
-            rgb = map_colors(graded * ELEV_SCALE, cover["minor"], cover["major"], cover["sea"]) * (0.35 + 0.8 * shade[..., None])
-            relief = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
-            relief = relief.resize((args.width, round(dem.shape[0] * CELL_M * px_per_m)), Image.LANCZOS)
-            finish(relief, to_xy, px_per_m, f"preview_{which}.png")
+            rgb = map_colors(graded * ELEV_SCALE, *cover.values()) * (0.35 + 0.8 * shade[..., None])
+            relief = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8)).resize(ground.size, Image.LANCZOS)
+            draw_summits(relief, roads, ground)
+            relief.save(args.output_dir / f"preview_{which}.png")
+            print(f"Map: {args.output_dir / f'preview_{which}.png'}")
         return 0
 
-    if not args.compose_only:
-        graded, cover = road_layers(roads, dem, tf, "styled")
-        render(graded, cover, tf, args)
-    relief = Image.open(args.output_dir / "roads_render.png").convert("RGB")
-    geo_px, px_per_m = _image_affine(json.loads((args.output_dir / "anchors.json").read_text()))
-    to_geo = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
-
-    def to_xy(xy):
-        lon, lat = to_geo.transform(xy[:, 0], xy[:, 1])
-        return np.array([geo_px(a, o) for a, o in zip(lat, lon)])
-
-    finish(relief, to_xy, px_per_m, "roads_map.png")
+    render = args.output_dir / "roads_render.png"
+    if args.compose_only:
+        ground = MapImage.load(render.with_suffix(".map.json"))
+    else:
+        graded, cover = road_layers(roads, dem, tf, sea, "styled")
+        terrain = map_terrain(graded, cover, tf, map_colors, args.target_vertices)
+        ground = render_map(terrain, render, args.width, args.height, **light(args))
+    relief = Image.open(render).convert("RGB")
+    draw_summits(relief, roads, ground)
+    relief.save(args.output_dir / "roads_map.png")
+    print(f"Map: {args.output_dir / 'roads_map.png'}")
     return 0
 
 

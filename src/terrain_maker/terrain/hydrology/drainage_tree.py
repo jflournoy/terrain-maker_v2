@@ -97,6 +97,14 @@ def _main_child(parent, order, area, keep):  # pragma: no cover - compiled
     return child
 
 
+@jit(nopython=True, cache=True)
+def _highest_on_path(parent, order, level):  # pragma: no cover - compiled
+    for i in order:
+        p = parent[i]
+        if p >= 0 and level[p] > level[i]:
+            level[i] = level[p]
+
+
 def drainage_tree(surface, outlets, active=None) -> DrainageTree:
     """Drain every active cell to one of the outlets.
 
@@ -148,6 +156,22 @@ def downstream_path(tree: DrainageTree, cell_m: float) -> Tuple[np.ndarray, np.n
     dist = np.full(size, np.nan)
     _downstream(tree.parent, tree.order, tree.shape[1], float(cell_m), root, dist)
     return root.reshape(tree.shape), dist.reshape(tree.shape)
+
+
+def flood_level(surface, tree: DrainageTree) -> np.ndarray:
+    """The lowest water level at which water standing at the outlets reaches each cell.
+
+    That is the highest point on the easiest way in: the cell's own height, unless a barrier
+    such as a levee or a dune stands higher. Pass a tree built from the same surface, with the
+    open water as outlets. Cells the tree does not reach are infinite.
+    """
+    level = np.array(surface, dtype=np.float64)
+    if level.shape != tree.shape:
+        raise ValueError(f"surface {level.shape} must match the tree's grid {tree.shape}")
+    flat = level.ravel()
+    _highest_on_path(tree.parent, tree.order, flat)
+    flat[tree.parent == -2] = np.inf
+    return flat.reshape(tree.shape)
 
 
 def trace_channels(tree: DrainageTree, area, min_area: float, min_cells: int = 1) -> List[np.ndarray]:
