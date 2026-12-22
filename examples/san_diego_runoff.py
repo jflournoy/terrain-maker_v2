@@ -1,12 +1,13 @@
 #!/usr/bin/env python
 """
-Two maps of where San Diego's rain goes.
+Three maps of where San Diego's rain goes.
 
 trees:  every river and every ridgeline, as two branching trees that grow into each other.
         The ridges come from running the same drainage on the terrain upside down.
 drops:  flow lines on plain relief, colored by where the water ends up (the Pacific or the
         Salton Sea) and how far it still has to go, with two raindrops that land side by
         side on the crest.
+basins: ridgelines alone, drawn only where they part one river basin from the next.
 
 Elevation: AWS Terrain Tiles, zoom 11, on a 60 m grid that reaches past the map so whole
 drainage basins are inside it. Runoff is where water would run over bare ground: no dams,
@@ -15,6 +16,7 @@ pipes, evaporation or soaking in.
 Requires bpy (for drops). Usage:
     python examples/san_diego_runoff.py trees
     python examples/san_diego_runoff.py drops
+    python examples/san_diego_runoff.py basins
 """
 
 import argparse
@@ -22,6 +24,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from matplotlib import colormaps
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LightSource, LinearSegmentedColormap
 from matplotlib.figure import Figure
@@ -41,7 +44,7 @@ from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
 from terrain_maker.terrain.hydrology.accumulation import accumulate  # noqa: E402
 from terrain_maker.terrain.hydrology.drainage_tree import (  # noqa: E402
-    downstream_path, drainage_tree)
+    basin_divides, downstream_path, drainage_tree)
 from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines  # noqa: E402
 
@@ -195,6 +198,62 @@ def trees(args):
     print(f"Map: {out} {poster.size}")
 
 
+# Basin name, and where it goes: latitude, longitude
+BASINS = [("Santa Margarita", 33.45, -116.93), ("San Luis Rey", 33.315, -116.93), ("San Dieguito", 33.10, -116.84),
+          ("San Diego River", 32.93, -116.80), ("Sweetwater", 32.79, -116.70), ("Otay", 32.655, -116.86),
+          ("Tijuana", 32.62, -116.50), ("San Felipe Creek", 33.12, -116.30)]
+
+
+def basins(args):
+    """Ridgelines alone, drawn only where they part one basin from the next."""
+    dem, tf = load_dem()
+    pacific, salton = water_bodies(dem)
+    sea = pacific | salton
+    tree = river_tree(dem, pacific, salton)
+    area = accumulate(tree.flow_direction(), ~sea * (CELL_M ** 2 / 1e6))
+    lines, km2 = basin_divides(tree, area, 4.0)
+    # On a flat valley floor a divide is an artifact of centimetres, unless it parts something large
+    relief = ndimage.maximum_filter(dem, 11) - ndimage.minimum_filter(dem, 11)
+    at = lines.mean(axis=1).astype(int)
+    keep = (relief[np.minimum(at[:, 1], dem.shape[0] - 1), np.minimum(at[:, 0], dem.shape[1] - 1)] > 25) | (km2 > 60)
+    rows, cols = view_window(tf)
+    inside = ((lines > (cols.start, rows.start)) & (lines < (cols.stop, rows.stop))).all(axis=(1, 2))
+    lines, km2 = lines[keep & inside], km2[keep & inside]
+    margin, top, bottom = 200, 520, 330
+    mw = args.width - 2 * margin
+    mh = round(mw * (rows.stop - rows.start) / (cols.stop - cols.start))
+    fig = Figure(figsize=(mw / 200, mh / 200), dpi=200, facecolor=np.array(INK) / 255)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.imshow(np.where(sea[..., None], np.array([19, 33, 43]) / 255, np.array(INK) / 255), interpolation="bilinear")
+    rank = np.clip(np.log(km2 / 4) / np.log(1500 / 4), 0, 1)
+    order = np.argsort(rank, kind="stable")
+    ax.add_collection(LineCollection(lines[order] - 0.5, linewidths=(0.35 + 5.2 * rank ** 1.8)[order] * mw / 3200,
+                                     colors=colormaps["inferno"](0.40 + 0.55 * rank)[order], capstyle="round"))
+    ax.set_xlim(cols.start, cols.stop)
+    ax.set_ylim(rows.stop, rows.start)
+    ax.axis("off")
+    map_path = args.output_dir / "basins_map.png"
+    fig.savefig(map_path, facecolor=fig.get_facecolor())
+    poster = Image.new("RGB", (args.width, mh + top + bottom), INK)
+    poster.paste(Image.open(map_path).convert("RGB").resize((mw, mh)), (margin, top))
+    d = ImageDraw.Draw(poster)
+    d.text((margin, 150), "RIDGELINES", font=_font("InterDisplay-Bold.otf", 150), fill=PAPER)
+    d.text((margin, 335), "Only the high ground that parts one river from the next. The dark between the lines is the basins.",
+           font=_font("Inter-Light.otf", 58), fill=PAPER)
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    for text, lat, lon in (*BASINS, ("Pacific Ocean", 32.90, -117.47), ("Salton Sea", 33.36, -115.99)):
+        c, r = ~tf * to_utm.transform(lon, lat)
+        x, y = margin + (c - cols.start) / (cols.stop - cols.start) * mw, top + (r - rows.start) / (rows.stop - rows.start) * mh
+        d.text((x, y), text, font=_font("Inter-SemiBold.otf", 40), fill=PAPER, anchor="mm", stroke_width=7, stroke_fill=INK)
+    d.text((margin, top + mh + 70), "The thicker and brighter the line, the larger the basins it parts. The long bright line "
+           "running north to south is the divide between the Pacific and the desert.", font=_font("Inter-Regular.otf", 38), fill=PAPER)
+    d.text((margin, top + mh + 150), "Smallest basin outlined: 4 km². Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). "
+           "Made with terrain-maker.", font=_font("Inter-Regular.otf", 28), fill=(165, 170, 176))
+    out = args.output_dir / "san_diego_ridgelines.png"
+    poster.save(out)
+    print(f"Map: {out} {poster.size}")
+
+
 # Both ramps stay light enough to read on the dark relief, all the way to the crest
 PACIFIC_CMAP = LinearSegmentedColormap.from_list("to_sea", ["#a9dcf2", "#74c2ea", "#469fe0", "#2f7dd2"])
 DESERT_CMAP = LinearSegmentedColormap.from_list("to_desert", ["#fbd48f", "#f7b566", "#ee8d45", "#dc6733"])
@@ -305,7 +364,7 @@ def drops(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    p.add_argument("map", choices=("trees", "drops"))
+    p.add_argument("map", choices=("trees", "drops", "basins"))
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_runoff")
     p.add_argument("--width", type=int, default=3600)
     p.add_argument("--min-km2", type=float, default=0.7, help="trees: smallest area that gets a line")
@@ -320,7 +379,7 @@ def main():
     args = p.parse_args()
     args.target_vertices = int(args.target_vertices)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    (trees if args.map == "trees" else drops)(args)
+    {"trees": trees, "drops": drops, "basins": basins}[args.map](args)
     return 0
 
 

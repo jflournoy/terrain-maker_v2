@@ -64,6 +64,13 @@ terrain-maker Documentation
    api/scoring_combiner
    api/snow
    api/config
+   api/elevation_tiles
+   api/map_render
+   api/overture
+   api/road_styling
+   api/scanned_maps
+   api/web_export
+   api/drainage
 
 .. toctree::
    :maxdepth: 1

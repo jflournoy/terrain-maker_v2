@@ -2,7 +2,7 @@
 """
 The Way Through: how the land around San Diego shapes its roads, old and new.
 
-A map shows the whole road system and picks out twelve stretches; each close-up is a tilted
+Two pages. On each, a map shows the whole road system and picks out twelve stretches; each close-up is a tilted
 block of terrain along one of them, turned so that the road runs across the picture. Where a
 stretch replaced an older road, what is left of that one is drawn as a see-through white line.
 
@@ -96,7 +96,32 @@ STRETCHES = {
                    "In-Ko-Pah Gorge, down to the desert",
                    old=("US:US:Historic|80", "Old Highway 80", "In-Ko-Pah Park Road", "Mountain Springs Road",
                         "Abandoned US 80"), old_note="what is left of US 80"),
+    "i15h": Stretch("US:I|15", (33.03, -117.075), (33.08, -117.07), "Interstate 15", "Across Lake Hodges",
+                    old=("US:US:Historic|395",), old_note="US 395 by way of Poway"),
+    "i15n": Stretch("US:I|15", (33.19, -117.115), (33.33, -117.16), "Interstate 15",
+                    "Escondido to the San Luis Rey River", old=("US:US:Historic|395",),
+                    old_note="US 395, the main road before it"),
+    "deld": Stretch("Del Dios Highway", (33.035, -117.175), (33.09, -117.115), "Del Dios Highway",
+                    "On the canyon wall below Lake Hodges"),
+    "i5s": Stretch("US:I|5", (32.80, -117.21), (32.905, -117.225), "Interstate 5", "Rose Canyon, behind Mount Soledad",
+                   old=("US:US:Historic|101",), old_note="US 101, the other way round the mountain"),
+    "sr163": Stretch("US:CA|163", (32.722, -117.155), (32.76, -117.163), "Highway 163", "Cabrillo Canyon, Balboa Park",
+                     old=("Park Boulevard",), old_note="US 80 and 395 on Park Boulevard, until the late 1940s"),
+    "sr75": Stretch("US:CA|75", (32.585, -117.12), (32.685, -117.175), "Highway 75",
+                    "The Silver Strand, between ocean and bay"),
+    "sr67": Stretch("US:CA|67", (32.87, -116.93), (33.01, -116.92), "Highway 67", "Lakeside to Ramona",
+                    old=("Mussey Grade Road",), old_note="Mussey Grade, cut off by the reservoir in the 1940s"),
+    "sr76": Stretch("US:CA|76", (33.365, -117.07), (33.24, -116.77), "Highway 76", "Up the San Luis Rey River from Pala",
+                    river="San Luis Rey River"),
+    "i8a": Stretch("US:I|8", (32.836, -116.76), (32.832, -116.53), "Interstate 8", "Alpine to Pine Valley",
+                   old=("US:US:Historic|80",), old_note="US 80 by Descanso and Guatay, bypassed in the 1970s"),
+    "sr94": Stretch("US:CA|94", (32.70, -116.86), (32.607, -116.61), "Campo Road, Highway 94",
+                    "Jamul to the Tecate turnoff"),
+    "sr78n": Stretch("US:CA|78", (33.10, -116.47), (33.135, -116.30), "Highway 78", "Sentenac Canyon and the Narrows"),
+    "s22e": Stretch("US:CA:CR|S22", (33.27, -116.30), (33.29, -116.00), "Borrego Salton Seaway, S22",
+                    "Along the edge of the badlands"),
 }
+PAGES = (list(STRETCHES)[:12], list(STRETCHES)[12:])
 
 to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
 to_lonlat = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
@@ -257,7 +282,7 @@ def render_close_up(name, features, path, width, samples, cells):
     def colors(z, water, others, river, main, old):
         rgb = shoreline_colormap(z / ELEV_SCALE, np.zeros(z.shape), **roads_map.COLORS) / 255.0
         rgb = paint(paint(rgb, water, WATER_RGB), others, OTHER_RGB, 0.35)
-        rgb = paint(paint(rgb, river, RIVER_RGB), old, OLD_RGB, 0.65)
+        rgb = paint(paint(rgb, river, RIVER_RGB), old, OLD_RGB, 0.8)
         return (paint(rgb, main, ROAD_RGB) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, local, UTM_CRS, colors, layers, target_vertices=int(1.1 * dem.size),
@@ -269,11 +294,10 @@ def render_close_up(name, features, path, width, samples, cells):
                        distance=2.6 * across + lift / np.sin(tilt), focal_length=74,
                        height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples, sun_elevation=34,
                        sun_azimuth=300, sun_intensity=.10, sky_strength=.17, boundary_extension=True)
-    return {"road_km": round(20 * len(route) / 1000, 1), "line_km": round(chord / 1000, 1)}
 
 
 def render_overview(features, path, width, samples):
-    """The map of the whole road system. compose highlights the chosen stretches, whose routes are saved here."""
+    """The map of the whole road system. compose highlights the chosen stretches."""
     dem, tf, _ = tile_dem(BBOX, 12, UTM_CRS, 40.0, TILE_CACHE, resampling=Resampling.average,
                           path=DATA_DIR / "dem_40m.tif")
     sea = detect_ocean_mask(dem, 1.0, borders=("left",), min_island_cells=3000).astype(np.float32)
@@ -291,7 +315,6 @@ def render_overview(features, path, width, samples):
     terrain = terrain_from_grid(graded, tf, UTM_CRS, colors, layers, target_vertices=6_000_000, elevation_scale=ELEV_SCALE)
     render_map(terrain, path, width, round(width * dem.shape[0] / dem.shape[1]), height_scale=7.5, samples=samples,
                sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
-    path.with_suffix(".routes.json").write_text(json.dumps([np.round(route).tolist() for route in routes]))
 
 
 def highlight(image, ground, routes, width_m, opacity):
@@ -310,12 +333,12 @@ def highlight(image, ground, routes, width_m, opacity):
     image.paste((255, 255, 255), mask=mask)
 
 
-def compose(folder, stretches, width=4500):
-    """Title and overview on top, then the close-ups three to a row."""
+def compose(folder, stretches, names, first=1, width=4500):
+    """One page: title and overview on top, then the named close-ups three to a row, numbered from first."""
     margin, gap, columns, caption = 170, 90, 3, 360
     cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
     blocks = []
-    for name in STRETCHES:
+    for name in names:
         image = np.asarray(Image.open(folder / f"{name}.png").convert("RGB"))
         rows, cols = np.nonzero(image.max(axis=2) > 14)
         image = Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])
@@ -323,7 +346,7 @@ def compose(folder, stretches, width=4500):
         blocks.append((image, Image.fromarray((np.asarray(image).max(axis=2) > 14).astype(np.uint8) * 255)))
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
-    highlight(overview, ground, json.loads((folder / "overview.routes.json").read_text()), 1500.0, 0.6)
+    highlight(overview, ground, [stretches[name]["route"] for name in names], 1500.0, 0.6)
     map_w = 2350
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
@@ -338,10 +361,10 @@ def compose(folder, stretches, width=4500):
 
     veil = Image.new("RGBA", poster.size)
     d = ImageDraw.Draw(veil)
-    for i, name in enumerate(STRETCHES):
+    for i, name in enumerate(names, first):
         x, y = np.array(ground.lonlat(*to_lonlat.transform(*stretches[name]["middle"]))) * k + (map_x + 52, map_y - 40)
         d.ellipse([x - 30, y - 30, x + 30, y + 30], fill=(*BG, 120))
-        d.text((x, y), str(i + 1), font=font("-SemiBold", 38), fill=(*PAPER, 215), anchor="mm")
+        d.text((x, y), str(i), font=font("-SemiBold", 38), fill=(*PAPER, 215), anchor="mm")
     poster.paste(veil, mask=veil)
     d = ImageDraw.Draw(poster)
     d.text((margin, 150), "THE\nWAY\nTHROUGH", font=font("Display-Bold", 340), fill=PAPER, spacing=10)
@@ -356,10 +379,11 @@ def compose(folder, stretches, width=4500):
     for row, height in enumerate(heights):
         for col in range(columns):
             i = row * columns + col
-            (name, s), (block, mask), x = list(STRETCHES.items())[i], blocks[i], margin + col * (cell_w + gap)
+            name, (block, mask), x = names[i], blocks[i], margin + col * (cell_w + gap)
+            s = STRETCHES[name]
             poster.paste(block, (x, y + height - block.height), mask)
             base = y + height + 34
-            d.text((x, base), str(i + 1), font=font("-Light", 66), fill=MUTED)
+            d.text((x, base), str(i + first), font=font("-Light", 66), fill=MUTED)
             d.text((x + 100, base), s.title, font=font("-SemiBold", 58), fill=PAPER)
             d.text((x + 100, base + 76), s.note, font=font("-Regular", 44), fill=PAPER)
             d.text((x + 100, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
@@ -389,23 +413,27 @@ def main():
     stretches = json.loads(facts.read_text()) if facts.exists() else {}
     if not args.compose_only:
         features = Features()
+        for name, stretch in STRETCHES.items():
+            route = features.route(stretch)
+            stretches[name] = {"middle": route[len(route) // 2].tolist(), "route": np.round(route).tolist(),
+                               "road_km": round(20 * len(route) / 1000, 1),
+                               "line_km": round(np.hypot(*(route[-1] - route[0])) / 1000, 1)}
+        facts.write_text(json.dumps(stretches))
         for name in args.only or [*STRETCHES, "overview"]:
             if name == "overview":
                 render_overview(features, folder / "overview.png", args.overview_width, args.samples)
                 continue
-            route = features.route(STRETCHES[name])
-            stretches[name] = {"middle": route[len(route) // 2].tolist(), **render_close_up(
-                name, features, folder / f"{name}.png", args.close_up_width, args.samples, args.cells)}
-            facts.write_text(json.dumps(stretches, indent=1))
-            print(f"  {name}: {stretches[name]}", flush=True)
-    missing = [n for n in [*STRETCHES, "overview"] if not (folder / f"{n}.png").exists()]
-    if missing:
-        print(f"Still to render before the poster can be laid out: {missing}")
-        return 0
-    poster = compose(folder, stretches)
-    out = folder / "san_diego_the_way_through.png"
-    poster.save(out)
-    print(f"Poster: {out} {poster.size}")
+            render_close_up(name, features, folder / f"{name}.png", args.close_up_width, args.samples, args.cells)
+            print(f"  {name}: {stretches[name]['road_km']} km", flush=True)
+    for page, names in enumerate(PAGES, 1):
+        missing = [n for n in [*names, "overview"] if not (folder / f"{n}.png").exists()]
+        if missing:
+            print(f"Page {page} still needs: {missing}")
+            continue
+        poster = compose(folder, stretches, names, 1 + sum(map(len, PAGES[:page - 1])))
+        out = folder / f"san_diego_the_way_through_{page}.png"
+        poster.save(out)
+        print(f"Page {page}: {out} {poster.size}")
     return 0
 
 

@@ -131,3 +131,31 @@ def test_conditioning_runs_with_its_defaults():
     z[10, 10] = 1
     filled, _, _ = condition_dem_spec(z)
     assert np.isfinite(filled).all()
+
+
+class TestBasinDivides:
+    """Two valleys running south, parted by a crest along the middle column."""
+
+    @pytest.fixture
+    def valleys(self):
+        from terrain_maker.terrain.hydrology.accumulation import accumulate
+        row, col = np.mgrid[:40, :41]
+        z = np.abs(np.abs(col - 20) - 10) + 0.01 * (40 - row)
+        out = np.zeros(z.shape, bool)
+        out[-1, [10, 30]] = True
+        tree = drainage_tree(z, out)
+        return tree, accumulate(tree.flow_direction(), np.ones(z.shape))
+
+    def test_the_crest_between_basins_is_the_only_large_divide(self, valleys):
+        from terrain_maker.terrain.hydrology.drainage_tree import basin_divides
+        tree, area = valleys
+        segments, size = basin_divides(tree, area, min_area=300, smooth=0)
+        assert len(segments) >= 40
+        assert ((segments[..., 0] >= 20) & (segments[..., 0] <= 21)).all()
+        assert set(segments[..., 1].ravel()) == set(range(41))
+        assert (size >= 300).all()
+
+    def test_a_basin_larger_than_the_map_has_no_divide(self, valleys):
+        from terrain_maker.terrain.hydrology.drainage_tree import basin_divides
+        tree, area = valleys
+        assert len(basin_divides(tree, area, min_area=2000)[0]) == 0

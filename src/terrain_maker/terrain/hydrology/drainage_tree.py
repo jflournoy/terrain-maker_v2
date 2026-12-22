@@ -197,3 +197,71 @@ def trace_channels(tree: DrainageTree, area, min_area: float, min_cells: int = 1
         if len(line) >= max(min_cells, 2):
             lines.append(np.array(line))
     return lines
+
+
+@jit(nopython=True, cache=True)
+def _separated_area(parent, dist, area, first, second):  # pragma: no cover - compiled
+    out = np.empty(first.size, dtype=np.float64)
+    for k in range(first.size):
+        a, b = first[k], second[k]
+        gathered_a, gathered_b = area[a], area[b]
+        while a != b:
+            # Step the one farther from its outlet; an outlet can go no further
+            if parent[a] >= 0 and (parent[b] < 0 or dist[a] >= dist[b]):
+                gathered_a = area[a]
+                a = parent[a]
+            elif parent[b] >= 0:
+                gathered_b = area[b]
+                b = parent[b]
+            else:
+                gathered_a, gathered_b = area[a], area[b]
+                break
+        out[k] = min(gathered_a, gathered_b)
+    return out
+
+
+def basin_divides(tree: DrainageTree, area, min_area: float, smooth: int = 6) -> Tuple[np.ndarray, np.ndarray]:
+    """The ridgelines that part one basin from the next.
+
+    A line runs between two neighbouring cells whose water meets only after each side has
+    gathered at least min_area, or never meets. Larger basins therefore have fewer, more
+    important lines around them, and every line encloses something.
+
+    Args:
+        area: Upstream area of each cell (accumulation.accumulate), on the tree's grid.
+        min_area: Smallest basin that gets an outline, in the units of area.
+        smooth: Rounds of smoothing that take the cell corners out of the lines.
+
+    Returns:
+        (n, 2, 2) line segments as (col, row) in cell-corner coordinates, and for each the area
+        of the smaller of the two basins it parts.
+    """
+    h, w = tree.shape
+    area = np.asarray(area, dtype=np.float64).ravel()
+    if area.size != h * w:
+        raise ValueError(f"area has {area.size} cells and the tree {h * w}")
+    _, dist = downstream_path(tree, 1.0)
+    dist, cells = np.asarray(dist).ravel(), np.arange(h * w).reshape(h, w)
+    segments, sizes = [], []
+    for a, b, start, end in ((cells[:, :-1], cells[:, 1:], (1, 0), (1, 1)), (cells[:-1], cells[1:], (0, 1), (1, 1))):
+        a, b = a.ravel(), b.ravel()
+        # Cells that drain straight into each other are on one stream, and inactive ones on none
+        apart = (tree.parent[a] != -2) & (tree.parent[b] != -2) & (tree.parent[a] != b) & (tree.parent[b] != a)
+        a, b = a[apart], b[apart]
+        size = _separated_area(tree.parent, dist, area, a, b)
+        keep = size >= min_area
+        corner = np.column_stack([a[keep] % w, a[keep] // w])
+        segments.append(np.stack([corner + start, corner + end], axis=1))
+        sizes.append(size[keep])
+    segments, sizes = np.concatenate(segments), np.concatenate(sizes)
+    ids = segments[..., 1] * (w + 1) + segments[..., 0]
+    points, index = np.unique(ids, return_inverse=True)
+    index = index.reshape(-1, 2)
+    at = np.column_stack([points % (w + 1), points // (w + 1)]).astype(np.float64)
+    degree = np.bincount(index.ravel(), minlength=len(points))
+    for _ in range(smooth):
+        total = np.zeros_like(at)
+        np.add.at(total, index[:, 0], at[index[:, 1]])
+        np.add.at(total, index[:, 1], at[index[:, 0]])
+        at = np.where(degree[:, None] > 1, 0.5 * at + 0.5 * total / degree[:, None], at)
+    return at[index], sizes
