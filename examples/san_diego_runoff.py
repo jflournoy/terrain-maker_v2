@@ -4,8 +4,9 @@ Two maps of where San Diego's rain goes.
 
 trees:  every river and every ridgeline, as two branching trees that grow into each other.
         The ridges come from running the same drainage on the terrain upside down.
-drops:  land colored by where its rain ends up (the Pacific or the Salton Sea) and how far
-        it travels, with two raindrops that land side by side on the crest.
+drops:  flow lines on plain relief, colored by where the water ends up (the Pacific or the
+        Salton Sea) and how far it still has to go, with two raindrops that land side by
+        side on the crest.
 
 Elevation: AWS Terrain Tiles, zoom 11, on a 60 m grid that reaches past the map so whole
 drainage basins are inside it. Runoff is where water would run over bare ground: no dams,
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LightSource, LinearSegmentedColormap
 from matplotlib.figure import Figure
@@ -42,7 +44,6 @@ from san_diego_drowned_coast import (  # noqa: E402
     _mosaic)
 from terrain_maker.terrain.hydrology.drainage_tree import (  # noqa: E402
     downstream_path, drainage_tree, trace_channels, upstream_total)
-from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 
 FLOW_BBOX = (31.95, -117.65, 33.70, -115.30)   # south, west, north, east
 VIEW_BBOX = (32.50, -117.60, 33.60, -115.90)
@@ -119,13 +120,13 @@ def view_window(tf):
 
 
 def tree_strokes(tree, area_km2, dem, shade, min_km2, max_pt):
-    """Smoothed line segments, their widths, and the light on each."""
+    """Smoothed line segments, their widths, the light on each, and the cell each leaves from."""
     w = tree.shape[1]
     rough = ndimage.maximum_filter(dem, 9) - ndimage.minimum_filter(dem, 9)
     # On flats, D8 paths run in straight parallel lines that mean nothing; ask more of them
     need = np.where(rough > 25, min_km2, np.where(rough > 10, 4 * min_km2, 20 * min_km2)).ravel()
     flat = area_km2.ravel()
-    seg, width, light = [], [], []
+    seg, width, light, cell = [], [], [], []
     for line in trace_channels(tree, area_km2, min_km2, 6):
         keep = flat[line] >= need[line]
         if not keep[1:].any():
@@ -138,10 +139,12 @@ def tree_strokes(tree, area_km2, dem, shade, min_km2, max_pt):
         smooth[0] = xy[0]
         seg.append(np.stack([smooth[:-1], smooth[1:]], axis=1))
         width.append(flat[line[1:]])
+        cell.append(line[1:])
         light.append(ndimage.gaussian_filter1d(shade.ravel()[line], 10, mode="nearest")[1:])
     width = np.concatenate(width)
+    cell = np.concatenate(cell)
     width = 0.22 + max_pt * np.clip(width / 6000, 0, 1) ** 0.36
-    return np.concatenate(seg), width, np.concatenate(light)
+    return np.concatenate(seg), width, np.concatenate(light), cell
 
 
 def trees(args):
@@ -170,7 +173,7 @@ def trees(args):
     ax.imshow(np.clip(ground, 0, 1), interpolation="bilinear")
     scale = mw / 3200
     for tree, area, color in ((ridges, ridge_area, RIDGE), (rivers, river_area, RIVER)):
-        seg, width, light = tree_strokes(tree, area, dem, hill, args.min_km2, 5.0)
+        seg, width, light, _ = tree_strokes(tree, area, dem, hill, args.min_km2, 5.0)
         rgb = np.array([int(color[k:k + 2], 16) for k in (1, 3, 5)]) / 255
         # The hillshade falls on the lines too, so both trees keep the shape of the land
         rgb = np.clip(rgb * (0.55 + 0.6 * light[:, None]), 0, 1)
@@ -227,21 +230,46 @@ def trees(args):
     print(f"Map: {out} {poster.size}")
 
 
-PACIFIC_CMAP = LinearSegmentedColormap.from_list("to_sea", ["#cfeaf2", "#6fb0d2", "#2c6a9c", "#123a66"])
-DESERT_CMAP = LinearSegmentedColormap.from_list("to_desert", ["#fbe7bd", "#e7a866", "#b9603a", "#74301f"])
+# Both ramps stay light enough to read on the dark relief, all the way to the crest
+PACIFIC_CMAP = LinearSegmentedColormap.from_list("to_sea", ["#a9dcf2", "#74c2ea", "#469fe0", "#2f7dd2"])
+DESERT_CMAP = LinearSegmentedColormap.from_list("to_desert", ["#fbd48f", "#f7b566", "#ee8d45", "#dc6733"])
 FAR_KM = 160.0
 
 
-def drop_colors(dem_scaled, dist_km, desert, sea, path):
-    """Hue says where the rain ends up; darker means a longer trip. path lightens the two drops' routes."""
-    t = np.clip(dist_km / FAR_KM, 0, 1)
-    a = np.clip(desert, 0, 1)[..., None]
-    rgb = (1 - a) * PACIFIC_CMAP(t)[..., :3] + a * DESERT_CMAP(t)[..., :3]
+def relief_colors(dem_scaled, sea):
+    """Plain gray land, a little lighter with height, so the lines carry all the color."""
+    t = np.clip(dem_scaled / ELEV_SCALE / 2600.0, 0, 1)[..., None]
+    rgb = np.array([0.30, 0.31, 0.32]) + 0.14 * t
     a = np.clip(sea, 0, 1)[..., None]
     rgb = (1 - a) * rgb + a * np.array([0.07, 0.10, 0.14])
-    a = 0.95 * np.clip(path, 0, 1)[..., None]
-    rgb = (1 - a) * rgb + a * np.array([1.0, 1.0, 0.98])
     return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
+
+
+def draw_flow(relief, strokes, dist_km, desert, cell_px, line_scale):
+    """Draw the flow lines over the relief, dimmed a little where the relief is in shade."""
+    seg, width, _, cell = strokes
+    t = np.clip(dist_km.ravel()[cell] / FAR_KM, 0, 1)
+    rgb = np.where(desert.ravel()[cell][:, None], DESERT_CMAP(t)[:, :3], PACIFIC_CMAP(t)[:, :3])
+    xy = cell_px(seg.reshape(-1, 2)).reshape(seg.shape)
+    lum = ndimage.gaussian_filter(np.asarray(relief.convert("L")) / 255.0, 3)
+    mid = xy.mean(axis=1)
+    inside = ((mid >= 0) & (mid < np.array(relief.size) - 1)).all(axis=1)
+    xy, width, rgb, mid = xy[inside], width[inside], rgb[inside], mid[inside].astype(int)
+    light = np.clip(lum[mid[:, 1], mid[:, 0]] / np.median(lum[lum > 0.2]), 0, 1.2)
+    rgb = np.clip(rgb * (0.62 + 0.38 * light[:, None]), 0, 1)
+    fig = Figure(figsize=(relief.width / 200, relief.height / 200), dpi=200)
+    fig.patch.set_alpha(0)
+    ax = fig.add_axes([0, 0, 1, 1])
+    big = np.argsort(width, kind="stable")
+    ax.add_collection(LineCollection(xy[big], linewidths=width[big] * line_scale, colors=rgb[big],
+                                     capstyle="round"))
+    ax.set_xlim(0, relief.width)
+    ax.set_ylim(relief.height, 0)
+    ax.axis("off")
+    canvas = FigureCanvasAgg(fig)
+    canvas.draw()
+    over = Image.fromarray(np.asarray(canvas.buffer_rgba())).resize(relief.size)
+    return Image.alpha_composite(relief.convert("RGBA"), over).convert("RGB")
 
 
 def drops(args):
@@ -283,18 +311,24 @@ def drops(args):
     vtf = tf * Affine.translation(cols.start, rows.start)
     sea = pacific | salton
     surface = np.where(pacific, 0, dem)[window]
-    layers = {"dist": np.nan_to_num(dist[window] / 1000).astype(np.float32),
-              "desert": desert[window].astype(np.float32), "sea": sea[window].astype(np.float32),
-              "path": road_coverage([p for _, p in routes], [260.0, 260.0], vtf, surface.shape)}
+    layers = {"sea": sea[window].astype(np.float32)}
     args.height = round(args.width * surface.shape[0] / surface.shape[1])
     if not args.compose_only:
-        roads_map.render(surface, layers, vtf, args, drop_colors, VIEW_BBOX, "drops_render.png")
+        roads_map.render(surface, layers, vtf, args, relief_colors, VIEW_BBOX, "drops_render.png")
     relief = Image.open(args.output_dir / "drops_render.png").convert("RGB")
     geo_px, px_per_m = _image_affine(json.loads((args.output_dir / "anchors.json").read_text()))
     to_geo = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
     margin, top, bottom = 200, 520, 460
     poster = Image.new("RGB", (relief.width + 2 * margin, relief.height + top + bottom), INK)
-    # The routes are on the mesh too, but canyon shadows hide them there
+    area = upstream_total(tree, ~sea * (CELL_M ** 2 / 1e6))
+    strokes = tree_strokes(tree, area, dem, np.ones_like(dem), args.min_km2, 4.2)
+    # Grid (col, row) -> render pixels, both maps being affine
+    grid = np.array([[0, 0], [dem.shape[1], 0], [0, dem.shape[0]]], float)
+    lon_lat = [to_geo.transform(*(tf * tuple(g + 0.5))) for g in grid]
+    px = np.array([geo_px(la, lo) for lo, la in lon_lat])
+    M = np.linalg.solve(np.column_stack([grid, np.ones(3)]), px)
+    relief = draw_flow(relief, strokes, dist / 1000, desert, lambda g: g @ M[:2] + M[2],
+                       1.5 * relief.width / 3200)
     veil = Image.new("RGBA", relief.size, (0, 0, 0, 0))
     vd = ImageDraw.Draw(veil)
     lines = []
@@ -322,14 +356,14 @@ def drops(args):
                stroke_width=6, stroke_fill=INK)
     y = top + relief.height + 80
     label = _font("Inter-Regular.otf", 36)
-    for text, cmap in (("Rain that reaches the Pacific", PACIFIC_CMAP), ("Rain that ends in the desert", DESERT_CMAP)):
+    for text, cmap in (("Water that reaches the Pacific", PACIFIC_CMAP), ("Water that ends in the desert", DESERT_CMAP)):
         ramp = (cmap(np.linspace(0, 1, 700))[None, :, :3] * 255).astype(np.uint8).repeat(34, axis=0)
         poster.paste(Image.fromarray(ramp), (margin, y))
         d.text((margin + 730, y + 17), text, font=label, fill=PAPER, anchor="lm")
         y += 62
     d.text((margin, y), "0", font=label, fill=(165, 170, 176))
-    d.text((margin + 700, y), f"{FAR_KM:.0f} km to travel", font=label, fill=(165, 170, 176), anchor="ra")
-    d.text((margin, y + 100), "Paths over bare terrain: no dams, pipes, evaporation or soaking in, so most real drops "
+    d.text((margin + 700, y), f"{FAR_KM:.0f} km still to go", font=label, fill=(165, 170, 176), anchor="ra")
+    d.text((margin, y + 100), "Line weight shows the area gathered. Paths over bare terrain: no dams, pipes, evaporation or soaking in, so most real drops "
            "never finish the trip. Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). Made with terrain-maker.",
            font=_font("Inter-Regular.otf", 28), fill=(165, 170, 176))
     out = args.output_dir / "san_diego_two_raindrops.png"
