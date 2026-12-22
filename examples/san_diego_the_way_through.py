@@ -4,7 +4,8 @@ The Way Through: how the land around San Diego shapes its roads, old and new.
 
 Two pages. On each, a map shows the whole road system and picks out twelve stretches; each close-up is a tilted
 block of terrain along one of them, turned so that the road runs across the picture. Where a
-stretch replaced an older road, what is left of that one is drawn as a see-through white line.
+stretch replaced an older road, what is left of that one is laid over the picture as a
+see-through white line, fainter where a hill hides it.
 
 Requires bpy, networkx, pyarrow and a network connection the first time. Usage:
     python examples/san_diego_the_way_through.py
@@ -21,12 +22,14 @@ from typing import NamedTuple, Optional, Tuple
 import networkx as nx
 import numpy as np
 import shapely
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 from pyproj import Transformer
 from rasterio import Affine
 from rasterio.features import rasterize
 from rasterio.warp import Resampling, reproject
+from scipy import ndimage
 from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
 
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
@@ -48,8 +51,8 @@ DATA_DIR = project_root / "data" / "san_diego_the_way_through"
 ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
-ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.08, .08, .10), (.36, .76, .72), (.45, .85, .80), (.3, .3, .32)
-OLD_RGB, OLD_KEY = (1.0, 1.0, 1.0), (176, 172, 172)
+ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.08, .08, .10), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
+WATER_KEY = (70, 164, 200)
 
 
 class Stretch(NamedTuple):
@@ -155,12 +158,13 @@ class Features:
                 self.tags.append(tags)
                 self.classes.append(road["class"])
         self.road_index = shapely.STRtree(self.lines)
-        self.water, self.rivers = [], {}
+        self.water, self.still, self.rivers = [], [], {}
         for body in get("base", "water", ["geometry", "subtype", "names"]).to_pylist():
             geometry = utm(shapely.from_wkb(body["geometry"]))
             if geometry.geom_type in ("Polygon", "MultiPolygon"):
                 if body["subtype"] in ("ocean", "lake", "reservoir", "river", "water"):
                     self.water.append(geometry)
+                    self.still.append(body["subtype"] in ("lake", "reservoir"))
             elif body["names"]:
                 self.rivers.setdefault(body["names"]["primary"], []).append(geometry)
         self.water_index = shapely.STRtree(self.water)
@@ -224,6 +228,28 @@ def block_dem(tf, shape, cell):
     return dem, shapely.Polygon(corners)
 
 
+def close_gaps(lines, longest):
+    """lines, and straight links from each loose end to the nearest end of another line within reach."""
+    lines = list(getattr(shapely.line_merge(shapely.union_all(lines)), "geoms", None) or lines)
+    ends = np.array([line.coords[k] for line in lines for k in (0, -1)])
+    away = cdist(ends, ends)
+    own = np.arange(len(ends)) // 2
+    away[own[:, None] == own[None]] = np.inf
+    nearest = away.argmin(axis=1)
+    return lines + [shapely.LineString([ends[i], ends[j]]) for i, j in enumerate(nearest) if 0 < away[i, j] <= longest]
+
+
+def level_lakes(dem, tf, lakes):
+    """Give each lake one height, that of its shore: the elevation data can be older than the lake."""
+    dem = dem.copy()
+    for lake in lakes:
+        inside = rasterize([lake], out_shape=dem.shape, transform=tf).astype(bool)
+        shore = ndimage.binary_dilation(inside, iterations=2) & ~inside
+        if inside.any() and shore.any():
+            dem[inside] = np.median(dem[shore])
+    return dem
+
+
 def paint(rgb, cover, color, opacity=1.0):
     part = opacity * np.clip(cover, 0, 1)[..., None]
     return rgb * (1 - part) + np.array(color) * part
@@ -260,40 +286,54 @@ def render_close_up(name, features, path, width, samples, cells):
     river = [xy for line in features.rivers.get(stretch.river, []) for xy in clip(line)]
     if stretch.river and not river:
         raise RuntimeError(f"No {stretch.river} near {stretch.title}")
-    water = [to_local(shapely.make_valid(features.water[i])) for i in features.water_index.query(outline)]
     road_m = max(chord / 130, 2.2 * cell)
+    # Ponds too small to read as water at this scale are left out
+    near = [i for i in features.water_index.query(outline) if features.water[i].area > (3 * road_m) ** 2]
+    water = [to_local(shapely.make_valid(features.water[i])) for i in near]
+    dem = level_lakes(dem, local, [body for i, body in zip(near, water) if features.still[i]])
     # Leave out where the old road is under the new one
     beside = shapely.LineString(route).buffer(1.2 * road_m)
     old = [shapely.difference(shapely.LineString(xy), to_local(beside))
            for tag in stretch.old for line in features.old[tag] for xy in clip(line)]
-    old = [part for line in old for part in getattr(line, "geoms", [line]) if part.length > 0]
+    old = shapely.line_merge(shapely.union_all(close_gaps(old, 6 * road_m))) if old else shapely.LineString()
+    old = [part for part in getattr(old, "geoms", [old]) if part.length > 4 * road_m]
     if stretch.old and not old:
         raise RuntimeError(f"No {stretch.old} near {stretch.title}")
-    old = [shapely.get_coordinates(part) for part in old]
 
     def cover(lines, line_m):
         return road_coverage(lines, [line_m] * len(lines), local, shape)
 
     graded = grade_roads(dem, local, main, width_m=road_m, shoulder_m=road_m, max_cut_m=25)
     layers = {"water": (rasterize(water, out_shape=shape, transform=local) if water else np.zeros(shape)).astype(np.float32),
-              "others": cover(others, 0.28 * road_m), "river": cover(river, 0.9 * road_m), "main": cover(main, road_m),
-              "old": cover(old, 0.9 * road_m)}
+              "others": cover(others, 0.28 * road_m), "river": cover(river, 1.1 * road_m), "main": cover(main, road_m)}
 
-    def colors(z, water, others, river, main, old):
+    def colors(z, water, others, river, main):
         rgb = shoreline_colormap(z / ELEV_SCALE, np.zeros(z.shape), **roads_map.COLORS) / 255.0
         rgb = paint(paint(rgb, water, WATER_RGB), others, OTHER_RGB, 0.35)
-        rgb = paint(paint(rgb, river, RIVER_RGB), old, OLD_RGB, 0.8)
-        return (paint(rgb, main, ROAD_RGB) * 255).astype(np.uint8)
+        return (paint(paint(rgb, river, RIVER_RGB), main, ROAD_RGB) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, local, UTM_CRS, colors, layers, target_vertices=int(1.1 * dem.size),
                                 elevation_scale=ELEV_SCALE)
     # Aim at the middle of the block's surface rather than of its sea level
     lift, tilt, across = float(np.median(dem)) * EXAGGERATION, np.radians(stretch.pitch), shape[1] * cell
-    render_perspective(terrain, path, width, round(width * stretch.aspect),
+    view = render_perspective(terrain, path, width, round(width * stretch.aspect),
                        look_at=(across / 2, shape[0] * cell / 2 + lift / np.tan(tilt)), pitch=stretch.pitch,
                        distance=2.6 * across + lift / np.sin(tilt), focal_length=74,
                        height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples, sun_elevation=34,
                        sun_azimuth=300, sun_intensity=.10, sky_strength=.17, boundary_extension=True)
+    pieces = []
+    for line in old:
+        xy = resample_line(shapely.get_coordinates(line), 2 * cell)
+        col, row = ~local * xy.T
+        height = ndimage.map_coordinates(graded, [row - 0.5, col - 0.5], order=1, mode="nearest") * ELEV_SCALE
+        seen = view.visible(*xy.T, height, graded * ELEV_SCALE, local, clearance=6 * ELEV_SCALE)
+        seen = ndimage.median_filter(seen.astype(np.uint8), 41, mode="nearest") > 0
+        pixels = view.xyz(*xy.T, height)
+        for run in np.split(np.arange(len(xy)), np.flatnonzero(np.diff(seen)) + 1):
+            run = np.append(run, min(run[-1] + 1, len(xy) - 1))   # meet the next piece
+            pieces.append({"seen": bool(seen[run[0]]), "xy": np.round(pixels[run], 1).tolist()})
+    middle = view.xyz([across / 2, across / 2 + road_m], [shape[0] * cell / 2] * 2, [float(np.median(dem)) * ELEV_SCALE] * 2)
+    path.with_suffix(".old.json").write_text(json.dumps({"width": float(np.hypot(*(middle[1] - middle[0]))), "pieces": pieces}))
 
 
 def render_overview(features, path, width, samples):
@@ -317,20 +357,35 @@ def render_overview(features, path, width, samples):
                sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
 
-def highlight(image, ground, routes, width_m, opacity):
-    """Lay a see-through white band with square ends along each route of a map image."""
+def lay_bands(image, lines, width, opacity, shadow=0.0):
+    """Lay see-through white bands with square ends along lines given in pixels."""
     fine = 4
     mask = Image.new("L", (image.width * fine, image.height * fine))
     d = ImageDraw.Draw(mask)
-    for route in routes:
-        line = shapely.LineString(ground.xy(*np.array(route).T) * fine).simplify(1.5 * fine)
-        band = line.buffer(width_m * ground.px_per_unit * fine / 2, cap_style="flat", join_style="mitre", mitre_limit=2)
+    for line in lines:
+        line = shapely.LineString(np.array(line) * fine).simplify(0.8 * fine)
+        band = line.buffer(width * fine / 2, cap_style="flat", join_style="mitre", mitre_limit=2)
         for part in getattr(band, "geoms", [band]):
             d.polygon(shapely.get_coordinates(part.exterior).ravel().tolist(), fill=255)
             for hole in part.interiors:
                 d.polygon(shapely.get_coordinates(hole).ravel().tolist(), fill=0)
-    mask = mask.resize(image.size, Image.BOX).point(lambda v: round(v * opacity))
-    image.paste((255, 255, 255), mask=mask)
+    mask = mask.resize(image.size, Image.BOX)
+    if shadow:
+        image.paste((30, 12, 24), mask=mask.filter(ImageFilter.GaussianBlur(0.7 * width)).point(lambda v: round(v * shadow)))
+    image.paste((255, 255, 255), mask=mask.point(lambda v: round(v * opacity)))
+
+
+def finished_close_up(folder, name):
+    """A close-up with its old roads laid over it, cropped to the block."""
+    image = Image.open(folder / f"{name}.png").convert("RGB")
+    ground_cover = np.asarray(image).max(axis=2) > 14
+    old = json.loads((folder / f"{name}.old.json").read_text())
+    for seen, opacity in ((False, 0.4), (True, 0.85)):
+        lay_bands(image, [p["xy"] for p in old["pieces"] if p["seen"] == seen], 0.85 * old["width"], opacity,
+                  0.5 if seen else 0)
+    image = np.asarray(image) * ground_cover[..., None]
+    rows, cols = np.nonzero(ground_cover)
+    return Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])
 
 
 def compose(folder, stretches, names, first=1, width=4500):
@@ -339,14 +394,13 @@ def compose(folder, stretches, names, first=1, width=4500):
     cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
     blocks = []
     for name in names:
-        image = np.asarray(Image.open(folder / f"{name}.png").convert("RGB"))
-        rows, cols = np.nonzero(image.max(axis=2) > 14)
-        image = Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])
+        image = finished_close_up(folder, name)
         image = image.resize((cell_w, round(image.height * cell_w / image.width)), Image.LANCZOS)
         blocks.append((image, Image.fromarray((np.asarray(image).max(axis=2) > 14).astype(np.uint8) * 255)))
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
-    highlight(overview, ground, [stretches[name]["route"] for name in names], 900.0, 0.5)
+    lay_bands(overview, [ground.xy(*np.array(stretches[name]["route"]).T) for name in names],
+              900.0 * ground.px_per_unit, 0.5)
     map_w = 2350
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
@@ -372,9 +426,11 @@ def compose(folder, stretches, names, first=1, width=4500):
            fill=PAPER, spacing=26)
     d.line([margin + 8, 1760, margin + 208, 1760], fill=(0, 0, 0), width=22)
     d.rectangle([margin + 2, 1743, margin + 214, 1777], outline=MUTED, width=2)
-    d.line([margin + 8, 1850, margin + 208, 1850], fill=OLD_KEY, width=18)
+    d.line([margin + 8, 1850, margin + 208, 1850], fill=PAPER, width=18)
     d.text((margin + 250, 1760), "The road today", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     d.text((margin + 250, 1850), "The road before it", font=font("-Regular", 50), fill=PAPER, anchor="lm")
+    d.line([margin + 8, 1940, margin + 208, 1940], fill=WATER_KEY, width=18)
+    d.text((margin + 250, 1940), "Water", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     y = top
     for row, height in enumerate(heights):
         for col in range(columns):
@@ -389,7 +445,7 @@ def compose(folder, stretches, names, first=1, width=4500):
             d.text((x + 116, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
                    "straight line", font=font("-Light", 44), fill=MUTED)
             if s.old_note:
-                d.line([x + 118, base + 218, x + 196, base + 218], fill=OLD_KEY, width=12)
+                d.line([x + 118, base + 218, x + 196, base + 218], fill=PAPER, width=12)
                 d.text((x + 222, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
         y += height + caption
     d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "

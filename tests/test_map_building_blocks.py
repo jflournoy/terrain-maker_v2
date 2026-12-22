@@ -251,3 +251,21 @@ def test_render_perspective_places_a_landmark_where_it_is_drawn(tmp_path):
     assert np.isnan(view.xyz(x - 20000, y - 12000, 0)).all()
     again = ViewImage.load(tmp_path / "view.view.json")
     assert np.allclose(again.matrix, view.matrix)
+
+
+class TestViewVisibility:
+    """A camera south of a wall, looking north over flat ground."""
+
+    @pytest.fixture
+    def view(self):
+        from terrain_maker.terrain.map_render import ViewImage
+        eye, ahead, up = np.array([50.0, -100.0, 40.0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])
+        rows = np.stack([[1.0, 0, 0], -up, ahead])
+        return ViewImage(np.column_stack([rows, -rows @ eye]), "EPSG:32611", (100, 100))
+
+    def test_a_wall_hides_what_is_behind_it(self, view):
+        from rasterio.transform import from_origin
+        ground = np.zeros((100, 100))
+        ground[50:52] = 30.0                      # y from 48 to 50
+        seen = view.visible([50, 50, 50], [20, 60, 60], [0, 0, 35], ground, from_origin(0, 100, 1, 1))
+        assert seen.tolist() == [True, False, True]

@@ -133,6 +133,31 @@ class ViewImage:
         """Pixels of WGS84 coordinates and heights."""
         return self.xyz(*self._from_lonlat.transform(lon, lat), height)
 
+    def visible(self, x, y, height, surface, transform, clearance: float = 0.0) -> np.ndarray:
+        """Whether each point can be seen from the camera, or a surface stands in the way.
+
+        Args:
+            x, y, height: Points, as in xyz.
+            surface: 2D heights in the same units as height, on a north-up grid.
+            transform: Affine transform of that grid.
+            clearance: How far the surface may rise above the line of sight and not count.
+        """
+        surface = np.asarray(surface, dtype=float)
+        points = np.stack(np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in (x, y, height))), axis=-1)
+        camera = -np.linalg.solve(self.matrix[:, :3], self.matrix[:, 3])
+        (h, w), inverse = surface.shape, ~transform
+        # Beyond the highest point, or the edge of the grid, nothing can be in the way
+        reach = np.hypot(w * transform.a, h * transform.e)
+        far = np.hypot(*(camera[:2] - points[..., :2]).T).T
+        seen = np.ones(points.shape[:-1], dtype=bool)
+        for step in np.linspace(0, 1, 2 * max(h, w))[2:]:
+            at = points + (camera - points) * np.minimum(step * reach / far, 1)[..., None]
+            col, row = inverse * (at[..., 0], at[..., 1])
+            col, row = np.floor(col).astype(int), np.floor(row).astype(int)
+            on = (col >= 0) & (row >= 0) & (col < w) & (row < h)
+            seen[on] &= ~(surface[row[on], col[on]] > at[..., 2][on] + clearance)
+        return seen
+
     def save(self, path):
         Path(path).write_text(json.dumps(
             {"matrix": self.matrix.tolist(), "crs": self.crs, "size": self.size}))
