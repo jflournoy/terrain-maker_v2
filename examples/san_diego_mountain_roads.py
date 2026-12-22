@@ -68,10 +68,10 @@ ROUTES = ([("US:I", r) for r in ("8", "5", "15", "805")]
                                     "75", "76", "188", "15")]
           + [("US:CA:CR", r) for r in ("S2", "S1", "S6", "S22", "S3")])
 
-# The landscape is the subject: warm, bright magma on land against dark mako water, with the
+# The landscape is the subject: warm, bright magma on land against mako water, palest at the shore, with the
 # break between them at the shoreline. The roads are a quiet gray.
 COLORS = dict(land_cmap="magma", land_part=(0.71, 1.0), land_max_m=1800.0, land_gamma=0.8,
-              water_cmap="mako", water_part=(0.10, 0.45), water_max_depth_m=600.0, water_gamma=0.55)
+              water_cmap="mako", water_part=(0.10, 0.95), water_max_depth_m=600.0, water_gamma=0.45)
 INTERSTATE_RGB = (0.36, 0.36, 0.37)
 ROAD_RGB = (0.42, 0.42, 0.43)
 ROAD_ALPHA = 0.85
