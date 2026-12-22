@@ -76,8 +76,8 @@ ROUTES = ([("US:I", r) for r in ("8", "5", "15", "805")]
 LAND_CMAP = LinearSegmentedColormap.from_list("backcountry", [
     (0.00, (0.17, 0.25, 0.27)), (0.35, (0.31, 0.38, 0.35)),
     (0.70, (0.55, 0.56, 0.47)), (1.00, (0.84, 0.81, 0.71))])
-INTERSTATE_RGB = (0.86, 0.86, 0.87)
-ROAD_RGB = (0.76, 0.76, 0.77)
+INTERSTATE_RGB = (0.70, 0.70, 0.70)
+ROAD_RGB = (0.62, 0.62, 0.62)
 ROAD_ALPHA = 0.85
 INTERSTATE_M, ROAD_M = 210.0, 140.0   # drawn widths on the ground
 HALO_RGB = (22, 18, 16)
@@ -211,7 +211,7 @@ def map_colors(dem_scaled, minor, major):
     """Land by elevation, with roads as a gray tint of the ground they cross."""
     t = np.clip(dem_scaled / ELEV_SCALE / 1900.0, 0, 1) ** 0.8
     # High ground is held back from white, so the gray roads still show on it
-    rgb = LAND_CMAP(t)[..., :3] * (1 - 0.42 * t)[..., None]
+    rgb = LAND_CMAP(t)[..., :3] * (1 - 0.55 * t)[..., None]
     for cover, tint in ((minor, ROAD_RGB), (major, INTERSTATE_RGB)):
         a = ROAD_ALPHA * np.clip(cover, 0, 1)[..., None]
         rgb = rgb * (1 - a) + np.array(tint) * a
