@@ -89,6 +89,19 @@ def river_tree(dem, pacific, salton):
     return drainage_tree(dem, shore | (edges(dem.shape) & land), land | shore)
 
 
+def drains_to_desert(dem, tf, tree, pacific, salton):
+    """Mask of cells whose water ends in the Salton Sea rather than the Pacific.
+
+    Water that leaves the grid counts by the side of the crest it leaves on.
+    """
+    root, _ = downstream_path(tree, CELL_M)
+    end = np.maximum(root, 0)
+    lon = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True).transform(
+        *(tf * (end % dem.shape[1], end // dem.shape[1])))[0]
+    inland = ~pacific.ravel()[end] & ~salton.ravel()[end] & (lon > -116.7)
+    return (root >= 0) & (salton.ravel()[end] | inland)
+
+
 def view_window(tf):
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     s, w, n, e = VIEW_BBOX
@@ -201,16 +214,13 @@ def drops(args):
     pacific, salton = water_bodies(dem)
     tree = river_tree(dem, pacific, salton)
     root, dist = downstream_path(tree, CELL_M)
-    end = np.maximum(root, 0)
-    kind = np.where(pacific.ravel()[end], PACIFIC, np.where(salton.ravel()[end], SALTON, OFF_MAP))
-    kind[root < 0] = 0
+    desert = drains_to_desert(dem, tf, tree, pacific, salton)
+    end = np.maximum(root.ravel(), 0)
+    kind = np.where(root.ravel() < 0, 0, np.where(pacific.ravel()[end], PACIFIC, np.where(
+        salton.ravel()[end], SALTON, OFF_MAP))).reshape(dem.shape)
     rows, cols = view_window(tf)
-    # Off the grid's edge: decided by which side of the crest the outlet is on
     print("  view draining off the grid: "
           f"{(kind[rows, cols] == OFF_MAP).mean():.1%}, colored by the side it leaves on")
-    lon = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True).transform(
-        *(tf * (end % dem.shape[1], end // dem.shape[1])))[0]
-    desert = (kind == SALTON) | ((kind == OFF_MAP) & (lon > -116.7))
 
     # Two neighbouring cells on the crest near Mount Laguna that drain opposite ways
     c0, r0 = ~tf * Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(*LAGUNA_CREST[::-1])

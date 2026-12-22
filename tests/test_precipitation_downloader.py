@@ -420,3 +420,19 @@ class TestRealPRISMDownload:
 
         except Exception:
             pytest.skip("Network unavailable or PRISM server unreachable")
+
+
+def test_worldclim_nodata_becomes_nan(tmp_path):
+    import rasterio
+    from rasterio import Affine
+    from terrain_maker.terrain.precipitation_downloader import _extract_worldclim_subset
+
+    data = np.full((10, 10), 300, np.float32)
+    data[:, :3] = -3.4e38
+    path = tmp_path / "wc.tif"
+    with rasterio.open(path, "w", driver="GTiff", height=10, width=10, count=1, dtype="float32",
+                       crs="EPSG:4326", transform=Affine(0.1, 0, -118, 0, -0.1, 33), nodata=-3.4e38) as dst:
+        dst.write(data, 1)
+    with rasterio.open(path) as src:
+        subset, _ = _extract_worldclim_subset(src, (32.2, -117.95, 32.95, -117.15))
+    assert np.isnan(subset[:, 0]).all() and np.nanmin(subset) == 300

@@ -40,6 +40,9 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 #slide{flex:1;position:relative}
 #slide input{width:100%;display:block}
 #slide span{position:absolute;top:33px;left:75%;transform:translateX(-50%);font-size:12px;color:var(--mute)}
+#sky{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+#storm{min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--sea);background:transparent;color:var(--ink);font:500 14px Inter,sans-serif;white-space:nowrap}
+#storm[aria-pressed=true]{background:#1c4a72}
 #tide{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute);margin-top:6px}
 #tide input{width:18px;height:18px;margin:0;accent-color:var(--sea)}
 #curve{display:block;width:100%;height:124px;margin-top:2px}
@@ -79,7 +82,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
     <div id="slide"><input id="t" type="range" min="0" max="28" step="0.05" value="0" aria-label="Time, from 21,000 years ago to 2150"><span>today</span></div>
     <button id="rain" type="button">Rain</button>
   </div>
-  <label id="tide"><input id="hi" type="checkbox" checked> Draw today and later at daily high tide</label>
+  <div id="sky"><label id="tide"><input id="hi" type="checkbox" checked> High tide from today on</label><button id="storm" type="button" aria-pressed="false">Hundred-year storm</button></div>
   <p id="note" aria-live="polite"></p>
   <div id="next">
     <span style="grid-column:1/-1">San Diego by 2100, if CO₂ is</span><div id="soon" style="grid-column:1/-1"></div>
@@ -97,7 +100,7 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
 {
 const $ = id => document.getElementById(id);
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png", flow: "flow.png", barrier: "barrier.png"};
+const FILES = {meta: "meta.json", height: "heightmap.png", color: "heightmap_color.png", flow: "flow.png", barrier: "barrier.png", storm: "storm.png"};
 const PATCH_N = 32;          // quads per patch side
 const SPLIT_K = 2.4;         // split a patch when closer than K x its size
 const MAX_PATCHES = 4096;
@@ -132,7 +135,7 @@ sun.position.copy(sunDir);
 scene.add(sun);
 
 let meta, heights, W, H, S, extX, extZ, ve = 5, years = 21, labels = [], playing = false, last = 0;
-let chips, flow, future = null, path = 1, ahead = 0, trails = null, single = null;
+let chips, flow, future = null, path = 1, ahead = 0, storming = false, trails = null, single = null;
 let terrain, tileAttr;
 
 const fmtAgo = ka => ka < 0.05 ? "Today" : Math.round(ka * 1000).toLocaleString("en-US") + " years ago";
@@ -245,11 +248,11 @@ float hAt(vec2 uv) {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }`;
 
-function terrainMaterial(hTex, cTex, bTex) {
+function terrainMaterial(hTex, cTex, bTex, sTex) {
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     uniforms: {
-      uH: {value: hTex}, uC: {value: cTex}, uB: {value: bTex}, uSize: {value: new THREE.Vector2(W, H)},
+      uH: {value: hTex}, uC: {value: cTex}, uB: {value: bTex}, uS: {value: sTex}, uStorm: {value: 0}, uSize: {value: new THREE.Vector2(W, H)},
       uExt: {value: new THREE.Vector2(extX, extZ)}, uYS: {value: S * ve}, uVE: {value: ve},
       uMpp: {value: meta.metres_per_pixel}, uBase: {value: 0}, uLevel: {value: 0}, uDpr: {value: renderer.getPixelRatio()}, uSun: {value: sunDir},
     },
@@ -272,7 +275,7 @@ function terrainMaterial(hTex, cTex, bTex) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: `
-      uniform sampler2D uC; uniform sampler2D uB; uniform float uVE; uniform float uMpp; uniform vec3 uSun; uniform float uLevel; uniform float uDpr;
+      uniform sampler2D uC; uniform sampler2D uB; uniform sampler2D uS; uniform float uStorm; uniform float uVE; uniform float uMpp; uniform vec3 uSun; uniform float uLevel; uniform float uDpr;
       in vec2 vUv; in float vSide;
       layout(location = 0) out highp vec4 outColor;
       vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
@@ -299,6 +302,19 @@ function terrainMaterial(hTex, cTex, bTex) {
         float sky = 0.5 + 0.5 * n.y;
         vec3 light = vec3(0.30, 0.33, 0.38) * sky + vec3(1.0, 0.95, 0.86) * sun * 0.95;
         vec3 col = toSRGB(base * light);
+        // Storm: small streams rise first and big rivers last. Widths match width_m() and
+        // strength() in san_diego_dry_rivers.py; lines never get thinner than about a pixel.
+        if (uStorm > 0.0 && hAt(vUv) > uLevel) {
+          vec2 st = texture(uS, vUv).rg;
+          float rise = smoothstep(0.0, 0.35, uStorm - 0.65 * st.g);
+          float cellsPerPx = length(vec2(length(dFdx(vUv * uSize)), length(dFdy(vUv * uSize)))) * 0.7071;
+          float full = 8.0 * sqrt(5.0 * pow(600.0, st.g)) / uMpp;
+          float half_ = max(full * rise, cellsPerPx * (0.25 + 0.75 * st.g));
+          float away = st.r * 31.875;
+          float wet = rise * step(away, 31.0) * (1.0 - smoothstep(half_ - 0.6 * cellsPerPx, half_ + 0.6 * cellsPerPx, away));
+          vec3 water = mix(vec3(0.16, 0.47, 0.72), vec3(0.72, 0.92, 1.0), st.g) * (0.7 + 0.3 * sun);
+          col = mix(col * mix(1.0, 0.62, min(1.0, uStorm * 2.0)), water, wet * 0.95);
+        }
         // Shoreline: drawn only where the ground crosses the current sea level inside the
         // line's width on screen. Dividing by the height gradient instead is cheaper but
         // draws false lines when one pixel spans several elevation cells.
@@ -395,7 +411,7 @@ function update() {
   $("co2").textContent = future ? future.co2 : `CO₂ ${Math.round(ahead ? onPath(meta.san_diego_future[path], "ppm", ahead) : co2At(years)).toLocaleString("en-US")} ppm`;
   for (const f of [...chips.soon, ...chips.ago3]) f.el.setAttribute("aria-pressed", f === future || (!future && ahead > 0 && f.path === path));
   if (single) measure(single);
-  $("note").textContent = single ? single.text : future ? future.note : ahead ? aheadNote(meta.san_diego_future[path], ahead) : years < 0.05 ? `Today's air: ${meta.co2_now.year} average at Mauna Loa.` : "";
+  $("note").textContent = single ? single.text : storming ? STORM_NOTE : future ? future.note : ahead ? aheadNote(meta.san_diego_future[path], ahead) : years < 0.05 ? `Today's air: ${meta.co2_now.year} average at Mauna Loa.` : "";
   $("t").value = ahead ? 21 + 7 * (ahead - YEAR_NOW) / (AHEAD_MAX - YEAR_NOW) : 21 - years;
   $("vev").textContent = ve + "×";
   const u = terrain.material.uniforms;
@@ -610,6 +626,8 @@ function frame(now) {
     t.material.uniforms.uTime.value += Math.min(0.1, (now - last) / 1000);
     t.material.uniforms.uView.value.set(innerWidth, innerHeight);
   }
+  const flood = terrain.material.uniforms.uStorm, dt = Math.min(0.1, (now - last) / 1000);
+  flood.value = storming ? Math.min(1, flood.value + dt / 7) : Math.max(0, flood.value - dt / 1.5);
   last = now;
   controls.update();
   selectPatches();
@@ -634,6 +652,14 @@ $("t").addEventListener("input", e => { playing = false; $("play").textContent =
   update();
 });
 $("hi").addEventListener("change", update);
+$("storm").addEventListener("click", () => {
+  storming = !storming;
+  $("storm").setAttribute("aria-pressed", storming);
+  if (storming && years > 0.05) { years = 0; playing = false; $("play").textContent = "Play"; }
+  if (reduce) terrain.material.uniforms.uStorm.value = storming ? 1 : 0;
+  update();
+});
+const STORM_NOTE = "A flood with a 1-in-100 chance in any year, if it filled every channel at once. Most are dry most days. Natural flow, without dams or drains: not a flood hazard map.";
 $("rain").addEventListener("click", () => {
   if (trails || single) dry(); else rain();
   $("rain").textContent = trails ? "Clear" : "Rain";
@@ -696,11 +722,12 @@ async function decodeImage(blob) {
 (async () => {
   try {
     meta = await (await fetch(FILES.meta)).json();
-    const [hb, cb, fb, bb] = await Promise.all([FILES.height, FILES.color, FILES.flow, FILES.barrier].map(fetchBlob));
-    const [hImg, cImg, fImg, bImg] = await Promise.all([hb, cb, fb, bb].map(decodeImage));
+    const [hb, cb, fb, bb, sb] = await Promise.all([FILES.height, FILES.color, FILES.flow, FILES.barrier, FILES.storm].map(fetchBlob));
+    const [hImg, cImg, fImg, bImg, sImg] = await Promise.all([hb, cb, fb, bb, sb].map(decodeImage));
     W = hImg.width; H = hImg.height;
     if (W !== meta.heightmap.width || H !== meta.heightmap.height) throw new Error("height image size does not match meta.json");
     if (bImg.width !== W || bImg.height !== H) throw new Error("barrier image size does not match the heights");
+    if (sImg.width !== W || sImg.height !== H) throw new Error("storm image size does not match the heights");
     if (fImg.width !== W || fImg.height !== H) throw new Error("flow image size does not match the heights");
     const cv = document.createElement("canvas");
     cv.width = W; cv.height = H;
@@ -726,13 +753,16 @@ async function decodeImage(blob) {
     const bTex = new THREE.DataTexture(barrier, W, H, THREE.RedFormat, THREE.FloatType);
     bTex.minFilter = bTex.magFilter = THREE.NearestFilter;
     bTex.needsUpdate = true;
+    const sTex = new THREE.Texture(sImg);
+    sTex.flipY = false; sTex.generateMipmaps = false; sTex.minFilter = sTex.magFilter = THREE.LinearFilter;
+    sTex.needsUpdate = true;
     const cTex = new THREE.Texture(cImg);
     cTex.flipY = false;
     cTex.encoding = THREE.sRGBEncoding;
     cTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     cTex.needsUpdate = true;
 
-    terrain = new THREE.Mesh(patchGeometry(), terrainMaterial(hTex, cTex, bTex));
+    terrain = new THREE.Mesh(patchGeometry(), terrainMaterial(hTex, cTex, bTex, sTex));
     terrain.frustumCulled = false;
     scene.add(terrain);
 

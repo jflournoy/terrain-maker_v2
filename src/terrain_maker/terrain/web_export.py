@@ -309,3 +309,23 @@ def write_flood_barriers(heights_m, flood_level_m, path) -> Path:
     rgb = np.stack([cm >> 8, cm & 255, np.zeros_like(cm)], axis=-1).astype(np.uint8)
     Image.fromarray(rgb).save(path, optimize=True)
     return Path(path)
+
+
+def write_streams(distance_px, strength, path) -> Path:
+    """Write where streams run, so a viewer can fill them at any width.
+
+    R is the distance to the nearest stream's center in eighths of a pixel (capped at 31.9
+    pixels), and G is strength: 0-1, for example the scaled logarithm of peak flow.
+
+    Args:
+        distance_px, strength: Arrays on the grid given to write_heightmap, north up.
+        path: PNG file to write.
+    """
+    from PIL import Image
+
+    d, s = np.asarray(distance_px, dtype=float), np.asarray(strength, dtype=float)
+    if s.min() < 0 or s.max() > 1:
+        raise ValueError(f"strength must be within 0-1, got {s.min()} to {s.max()}")
+    rgb = np.stack([np.clip(np.round(d * 8), 0, 255), np.where(d < 31.9, np.round(s * 255), 0), 0 * d], axis=-1)
+    Image.fromarray(rgb.astype(np.uint8)).save(path, optimize=True)
+    return Path(path)

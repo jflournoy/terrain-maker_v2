@@ -64,6 +64,81 @@ def flow_lines(tree: DrainageTree, area, min_area: float, dem=None, *, smooth_ce
     return FlowLines(np.concatenate(segments), np.concatenate(cells))
 
 
+def line_crossings(lines: FlowLines, path, size, min_gap: float) -> np.ndarray:
+    """Where a path, such as a road, crosses flow lines.
+
+    A road beside a winding stream can cross it many times; within min_gap along the path only
+    the crossing with the largest size is kept.
+
+    Args:
+        lines: Result of flow_lines.
+        path: (N, 2) points as (column, row), cell centers at +0.5 like lines.segments.
+        size: Array over the grid, e.g. peak flow, that ranks crossings.
+        min_gap: Smallest distance along the path between kept crossings, in cells.
+
+    Returns:
+        Indices into lines.segments, in order along the path.
+    """
+    import shapely
+
+    path = np.asarray(path, dtype=float)
+    streams = shapely.linestrings(lines.segments)
+    road = shapely.linestrings(np.stack([path[:-1], path[1:]], axis=1))
+    at, hit = shapely.STRtree(streams).query(road, predicate="intersects")
+    if len(hit) == 0:
+        return np.empty(0, dtype=np.int64)
+    start = np.r_[0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
+    point = shapely.centroid(shapely.intersection(road[at], streams[hit]))
+    along = start[at] + np.hypot(shapely.get_x(point) - path[at, 0], shapely.get_y(point) - path[at, 1])
+    rank = np.asarray(size).ravel()[lines.cell[hit]]
+    kept = []
+    for k in np.argsort(-rank, kind="stable"):
+        if all(abs(along[k] - along[m]) >= min_gap for m in kept):
+            kept.append(k)
+    kept = np.array(kept)
+    return hit[kept[np.argsort(along[kept])]]
+
+
+def nearest_line(segments_px, half_widths_px, size, reach_px: float = 1.5):
+    """The line that claims each pixel, and how far away its center is.
+
+    A pixel goes to the line with the smallest distance / (half width + reach_px), so a wide
+    river keeps its whole width where a small stream runs beside it.
+
+    Args:
+        segments_px: (N, 2, 2) end points in pixels.
+        half_widths_px: (N,) half widths in pixels.
+        size: Image (width, height).
+
+    Returns:
+        (distance in pixels, index of the segment), both (height, width).
+    """
+    from PIL import Image, ImageDraw
+
+    from terrain_maker.terrain._memory import EDT_DISTANCES_AND_INDICES, check_memory
+
+    segments, half = np.asarray(segments_px, dtype=float), np.asarray(half_widths_px, dtype=float)
+    check_memory(size[0] * size[1], EDT_DISTANCES_AND_INDICES + 24, "nearest flow line")
+    best = np.full(size[::-1], np.inf)
+    distance, index = np.full(size[::-1], np.inf), np.zeros(size[::-1], dtype=np.int64)
+    # Lines within a quarter of each other's width share one distance transform
+    level = np.round(np.log(half + reach_px) / np.log(1.25)).astype(int)
+    for k in np.unique(level):
+        ids = Image.new("I", size, 0)
+        draw = ImageDraw.Draw(ids)
+        for m in np.flatnonzero(level == k):
+            draw.line([tuple(q) for q in segments[m]], fill=int(m) + 1)
+        ids = np.asarray(ids)
+        if not ids.any():
+            continue
+        far, (r, c) = ndimage.distance_transform_edt(ids == 0, return_indices=True)
+        owner = ids[r, c] - 1
+        score = far / (half[owner] + reach_px)
+        closer = score < best
+        best[closer], distance[closer], index[closer] = score[closer], far[closer], owner[closer]
+    return distance, index
+
+
 def draw_segments(image, segments_px, widths_px, colors, *, shade: float = 0.0):
     """Draw round-capped segments over a PIL image, the widest on top.
 

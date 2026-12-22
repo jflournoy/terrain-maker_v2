@@ -219,34 +219,7 @@ def download_real_worldclim_annual(
 
             # Read the TIF file using rasterio
             with rasterio.open(tif_path) as src:
-                # Read full raster
-                full_data = src.read(1).astype(np.float32)
-                full_transform = src.transform
-                full_crs = src.crs
-
-                # Calculate pixel coordinates for bbox
-                from rasterio.transform import rowcol
-
-                # Get row/col for bbox corners
-                min_row, min_col = rowcol(full_transform, min_lon, max_lat)  # Upper-left
-                max_row, max_col = rowcol(full_transform, max_lon, min_lat)  # Lower-right
-
-                # Clamp to raster bounds
-                min_row = max(0, min_row)
-                min_col = max(0, min_col)
-                max_row = min(full_data.shape[0], max_row)
-                max_col = min(full_data.shape[1], max_col)
-
-                # Extract subset
-                subset_data = full_data[min_row:max_row, min_col:max_col].copy()
-
-                # Create transform for subset
-                subset_transform = full_transform * Affine.translation(min_col, min_row)
-
-                logger.info(f"✓ Extracted subset: {subset_data.shape} pixels")
-                logger.info(f"  Precipitation range: {subset_data.min():.1f} to {subset_data.max():.1f} mm/year")
-
-                return subset_data, subset_transform
+                return _extract_worldclim_subset(src, bbox)
 
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error downloading WorldClim data: {e}") from e
@@ -421,7 +394,7 @@ def _extract_worldclim_subset(
     Returns
     -------
     np.ndarray
-        Subset precipitation data
+        Subset precipitation data, NaN where the raster has none
     Affine
         Geographic transform for subset
     """
@@ -430,6 +403,8 @@ def _extract_worldclim_subset(
     min_lat, min_lon, max_lat, max_lon = bbox
 
     full_data = src.read(1).astype(np.float32)
+    if src.nodata is not None:
+        full_data[full_data == np.float32(src.nodata)] = np.nan  # the ocean
     full_transform = src.transform
 
     # Get row/col for bbox corners
@@ -449,7 +424,7 @@ def _extract_worldclim_subset(
     subset_transform = full_transform * Affine.translation(min_col, min_row)
 
     logger.info(f"✓ Extracted subset: {subset_data.shape} pixels for bbox")
-    logger.info(f"  Precipitation range: {subset_data.min():.1f} to {subset_data.max():.1f} mm/year")
+    logger.info(f"  Precipitation range: {np.nanmin(subset_data):.1f} to {np.nanmax(subset_data):.1f} mm/year")
 
     return subset_data, subset_transform
 
@@ -762,3 +737,53 @@ def _write_precipitation_geotiff(
             units="mm/year",
             description="Annual precipitation",
         )
+
+
+def annual_precip_on_grid(transform: Affine, shape: Tuple[int, int], crs: str, output_dir: str) -> np.ndarray:
+    """
+    Mean annual precipitation (mm/year) on a projected grid, across the US border.
+
+    PRISM normals where it has data, WorldClim beyond (e.g. in Mexico). Cells that neither
+    covers, normally ocean, take the nearest value and a warning says how many. The two differ by roughly
+    10% where they overlap, so expect a faint step at the border.
+
+    Both downloads are read again from output_dir if they are already there.
+
+    Raises
+    ------
+    ValueError
+        If neither dataset covers any of the grid
+    """
+    from rasterio.warp import Resampling, reproject, transform_bounds
+    from scipy.ndimage import distance_transform_edt
+
+    from terrain_maker.terrain._memory import EDT_DISTANCES_AND_INDICES, check_memory
+
+    check_memory(shape[0] * shape[1], EDT_DISTANCES_AND_INDICES, "precipitation gap filling")
+    left, top = transform * (0, 0)
+    right, bottom = transform * (shape[1], shape[0])
+    west, south, east, north = transform_bounds(crs, "EPSG:4326", left, bottom, right, top)
+    bbox = (south - 0.2, west - 0.2, north + 0.2, east + 0.2)
+    layers = []
+    for name, download in (("prism", download_real_prism_annual), ("worldclim", download_real_worldclim_annual)):
+        cache = Path(output_dir) / f"{name}_{'_'.join(f'{v:.3f}' for v in bbox)}.npz"
+        if cache.exists():
+            saved = np.load(cache)
+            data, src = saved["data"], Affine(*saved["transform"])
+        else:
+            data, src = download(bbox, output_dir)
+            np.savez(cache, data=data, transform=np.array(src)[:6])
+        grid = np.full(shape, np.nan, np.float32)
+        reproject(data, grid, src_transform=src, src_crs="EPSG:4326", src_nodata=np.nan,
+                  dst_transform=transform, dst_crs=crs, dst_nodata=np.nan, resampling=Resampling.bilinear)
+        layers.append(grid)
+    rain = np.where(np.isfinite(layers[0]), layers[0], layers[1])
+    gap = np.isnan(rain)
+    if gap.all():
+        raise ValueError(f"Neither PRISM nor WorldClim has data for {bbox}")
+    if gap.any():
+        distance, nearest = distance_transform_edt(gap, return_indices=True)
+        logger.warning(f"{gap.mean():.1%} of cells have no precipitation data (ocean, usually) and take the "
+                       f"nearest value, up to {distance.max():.0f} cells away")
+        rain = rain[tuple(nearest)]
+    return rain

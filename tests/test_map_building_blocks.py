@@ -14,7 +14,8 @@ from terrain_maker.terrain.hydrology.peak_flow import (
     CALIFORNIA_DESERT, CALIFORNIA_SOUTH_COAST, KM2_PER_MI2, M3_PER_FT3, MM_PER_INCH, peak_flow,
     within_range)
 from terrain_maker.terrain.map_render import MapImage
-from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines
+from terrain_maker.terrain.visualization.flow_lines import (
+    FlowLines, draw_segments, flow_lines, line_crossings, nearest_line)
 from terrain_maker.terrain.web_export import (
     encode_terrarium, write_flood_barriers, write_flow_directions)
 
@@ -116,6 +117,22 @@ def test_flow_lines_run_down_the_valley_and_skip_flats():
         flow_lines(tree, area, z.size + 1)
     flat = flow_lines(tree, area, 200, z * 0.01, flat_relief_m=((10.0, 10.0),))
     assert len(flat.cell) < len(lines.cell)
+
+
+def test_crossings_keep_the_largest_of_close_ones():
+    down = [[[x, 0], [x, 10]] for x in (5, 6, 30)]
+    lines = FlowLines(np.array(down, float), np.array([0, 1, 2]))
+    road = np.array([[0, 5], [20, 5], [40, 5]], float)
+    assert line_crossings(lines, road, np.array([1, 9, 4]), 3).tolist() == [1, 2]
+    assert line_crossings(lines, road, np.array([1, 9, 4]), 0).tolist() == [0, 1, 2]
+    assert len(line_crossings(lines, road + [0, 50], np.array([1, 9, 4]), 3)) == 0
+
+
+def test_a_wide_river_keeps_its_width_beside_a_stream():
+    distance, index = nearest_line([[[0, 20], [99, 20]], [[0, 30], [99, 30]]], [9, 0.5], (100, 60))
+    assert distance[20, 50] == 0
+    assert index[27, 50] == 0 and distance[27, 50] == 7
+    assert index[30, 50] == 1 and distance[30, 50] == 0
 
 
 def test_segments_draw_at_the_asked_width_and_place():
