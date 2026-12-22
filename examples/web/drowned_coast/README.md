@@ -9,6 +9,10 @@ change. Each moment shows its CO₂, and a chart puts CO₂ and sea level side b
 Tap the land to follow a drop of rain downhill to the sea, or press Rain for 500 at once.
 With the sea lowered, the drops carry on across the exposed shelf.
 
+"Compare futures" puts four CO₂ paths side by side for 2050, 2100 or 2150: a flood map of each, the
+buildings and main roads an average high tide reaches, San Diego's own rainfall and heat
+projections, and the warming at which global tipping points could be crossed.
+
 "Hundred-year storm" fills the dry channels with their estimated 1-in-100-year peak flow, small
 creeks first. It needs `storm.png`, written after the heightmap by
 `python examples/san_diego_dry_rivers.py --storm-dir examples/web/drowned_coast`.
@@ -37,7 +41,8 @@ The script adds three more:
 
 - `meta.json`: label positions (as fractions of the image), metres per pixel, the sea-level
   and CO₂ curves, and the projections with their ranges. Sources are beside the constants
-  in the script.
+  in the script. Also what each 0.1 m of sea level rise reaches, counted from Overture Maps buildings
+  and roads on the US side (needs pyarrow).
 - `flow.png`: which neighbour rain runs to from each cell, from least-cost drainage on the
   same heights. Bare terrain only: no dams, pipes or soaking in.
 

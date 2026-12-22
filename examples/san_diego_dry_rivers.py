@@ -1,16 +1,18 @@
 #!/usr/bin/env python
 """
-Dry Rivers: San Diego's stream channels in a hundred-year storm, seen from over the ocean.
+Dry Rivers: where San Diego's water goes in a big storm, and which of it people do not expect.
 
-Most channels here are dry nearly all year, so few people know where they run. This fills each
-one with its estimated 1-in-100-year peak flow.
+Seen from over the ocean, with streets and buildings: the rivers people know, FEMA's 100-year
+and 500-year flood zones, and "hidden" channels, which carry a serious flow in a 100-year storm
+but are not on a named stream and lie outside FEMA's 100-year zone.
 
-Flow comes from the USGS regional equations for California, given each stream's drainage area
-and its basin's mean yearly rainfall: the South Coast equation where water runs to the
-Pacific, the Desert one where it runs to the Salton Sea. They describe natural streams, with
-no dams, storm drains or paving. This is not a flood hazard map.
+Hidden channels are modeled from the shape of the land: least-cost drainage on a 15 m grid and
+the USGS regional equations for the peak flow of natural streams. They leave out storm drains
+and dams. This is not a hazard map. FEMA and USGS data stop at the border, so Mexico is dimmed.
 
-Requires bpy. Usage:
+Also writes storm.png, the 100-year flows in the web viewer (--storm-dir).
+
+Requires bpy, pyarrow and a network connection the first time. Usage:
     python examples/san_diego_dry_rivers.py
     python examples/san_diego_dry_rivers.py --compose-only
     python examples/san_diego_dry_rivers.py --storm-dir examples/web/drowned_coast
@@ -22,12 +24,14 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import shapely
 from matplotlib.colors import LinearSegmentedColormap
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 from pyproj import Transformer
 from rasterio import Affine
-from rasterio.warp import Resampling, reproject
-from scipy.ndimage import gaussian_filter
+from rasterio.features import rasterize
+from scipy import ndimage
+from shapely.geometry import shape as geojson_shape
 
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
@@ -35,34 +39,44 @@ sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
 import san_diego_runoff as runoff  # noqa: E402
-from san_diego_drowned_coast import UTM_CRS, _font  # noqa: E402
-from terrain_maker.terrain.elevation_tiles import bbox_grid  # noqa: E402
+from san_diego_drowned_coast import (  # noqa: E402
+    BORDER, MAIN_ROADS, OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font)
+from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.accumulation import accumulate  # noqa: E402
-from terrain_maker.terrain.hydrology.drainage_tree import downstream_path  # noqa: E402
+from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
+from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree  # noqa: E402
 from terrain_maker.terrain.hydrology.peak_flow import (  # noqa: E402
     CALIFORNIA_DESERT, CALIFORNIA_SOUTH_COAST, peak_flow)
-from terrain_maker.terrain.map_render import MapImage, ViewImage, render_perspective, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.map_render import (  # noqa: E402
+    MapImage, ViewImage, render_perspective, terrain_from_grid)
+from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.precipitation_downloader import annual_precip_on_grid  # noqa: E402
-from terrain_maker.terrain.visualization.flow_lines import (  # noqa: E402
-    flow_lines, nearest_line)
+from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
+from terrain_maker.terrain.visualization.flow_lines import flow_lines, nearest_line  # noqa: E402
+from terrain_maker.terrain.water_bodies import download_flood_zones, query_arcgis_layer  # noqa: E402
 from terrain_maker.terrain.web_export import write_streams  # noqa: E402
 
 CELL_M = runoff.CELL_M
-VIEW_BBOX = (32.25, -117.70, 33.65, -115.70)
-VIEW_CELL_M = 45.0
 YEARS = 100
 MIN_KM2 = 0.7
 
-LAND = LinearSegmentedColormap.from_list("land", ["#8a5a3a", "#b57d4e", "#d9a872", "#f6e6c6"])
-SEA_RGB = (0.010, 0.032, 0.075)
-WATER = LinearSegmentedColormap.from_list("water", ["#1487d4", "#2fc0f2", "#a5f3ff"])
-PAPER, MUTED, BLUE = (243, 236, 221), (150, 162, 176), (125, 222, 250)
-# Where each river meets the sea or a bay, and how many rows down its name sits
-MOUTHS = [("San Dieguito River", 32.975, -117.270, 0), ("San Diego River", 32.757, -117.247, 1), ("Sweetwater", 32.645, -117.110, 0),
-          ("Otay River", 32.612, -117.112, 1), ("Tijuana River", 32.555, -117.125, 0)]
-PLACES = [("La Jolla", 32.847, -117.273), ("San Diego", 32.716, -117.161),
-          ("El Cajon", 32.795, -116.963), ("Escondido", 33.119, -117.086), ("Ramona", 33.042, -116.868),
-          ("Tijuana", 32.525, -117.020), ("Cuyamaca Peak", 32.947, -116.606), ("Alpine", 32.835, -116.766)]
+CITY_BBOX = (32.50, -117.30, 33.00, -116.80)
+CITY_CELL_M = 15.0
+DATA_DIR = project_root / "data" / "san_diego_dry_rivers"
+NHD_STREAMS = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/6"
+MIN_FLOW = 5.0         # m3/s in the 100-year storm
+NEAR_CHANNEL_M = 30.0
+MISSION_VALLEY = ((-117.215, 32.795), (-117.095, 32.752))   # its north-west and south-east corners
+SEA_PAD_CELLS = (1300, 500)   # open sea added west and south, to fill the frame
+
+LAND = LinearSegmentedColormap.from_list("land", ["#2a2422", "#3d332d", "#6b5747", "#a88f74"])
+# Painted in this order: layer, color, opacity
+PAINT = [("mexico", (.10, .09, .09), .6), ("roads", (.62, .55, .48), .35), ("buildings", (.66, .58, .50), .45),
+         ("highways", (.80, .72, .62), .6), ("zone500", (.08, .36, .60), .9), ("zone100", (.05, .50, .90), .95),
+         ("lakes", (.13, .24, .33), 1), ("known", (.80, .95, 1.), .9), ("buildings500", (.55, .85, 1.), .9),
+         ("buildings100", (.95, 1., 1.), .95), ("hidden_wild", (.75, .36, .14), .7), ("hidden", (1., .42, .06), 1),
+         ("buildings_hidden", (1., .88, .45), 1), ("wet_roads", (1., 1., 1.), .9), ("sea", (.012, .03, .06), 1)]
+INK, MUTED = (240, 236, 228), (172, 166, 158)
 
 
 def storm_flow():
@@ -105,103 +119,256 @@ def export_storm(web_dir):
     write_streams(distance, strength(q[near])[k], web_dir / "storm.png")
 
 
-def storm_terrain(dem, tf, sea, flow, lines, target_vertices):
-    """The view's terrain, with floodwater painted into its surface."""
-    vtf, shape = bbox_grid(VIEW_BBOX, UTM_CRS, VIEW_CELL_M)
+def city_layers():
+    """The city's terrain, {layer: 0-1 cover} for PAINT, and the counts printed on the poster."""
+    import pyarrow.compute as pc
 
-    def onto_view(grid):
-        out = np.empty(shape, np.float32)
-        reproject(grid.astype(np.float32), out, src_transform=tf, src_crs=UTM_CRS, dst_transform=vtf,
-                  dst_crs=UTM_CRS, resampling=Resampling.bilinear)
-        return out
-
-    cover = onto_view(sea)
-    ground = np.where(cover > 0.5, 0, onto_view(np.where(sea, 0, dem)))
-    # Ships or tall buildings at the North Island naval base stand up as spikes
-    (w, n), (e, s) = (~vtf * Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(*corner)
-                      for corner in ((-117.225, 32.722), (-117.165, 32.685)))
-    base = ground[int(n):int(s), int(w):int(e)]
-    np.minimum(base, 8, out=base)
-    place = MapImage.from_grid(vtf, shape, UTM_CRS, shape[1])
-    seg = place.cells(lines.segments[..., 0], lines.segments[..., 1], tf)
-    q = flow.ravel()[lines.cell]
-    near = ((seg > -50) & (seg < np.array(place.size) + 50)).all(axis=(1, 2))
-    half = np.maximum(width_m(q[near]) / 2 / VIEW_CELL_M, 0.6)
-    distance, k = nearest_line(seg[near], half, place.size)
-    wet = np.clip(half[k] - distance + 0.5, 0, 1) * (1 - cover)
-    layers = {"sea": cover, "wet": wet.astype(np.float32), "size": strength(q[near])[k].astype(np.float32)}
-    return terrain_from_grid(ground, vtf, UTM_CRS, storm_colors, layers, target_vertices=target_vertices,
-                             elevation_scale=roads_map.ELEV_SCALE)
-
-
-def storm_colors(dem_scaled, sea, wet, size):
-    """Parched land by height, floodwater by flow, and a dark sea."""
-    land = LAND(np.clip(dem_scaled / roads_map.ELEV_SCALE / 1900.0, 0, 1) ** 0.8)[..., :3]
-    sea, wet = (np.clip(v, 0, 1)[..., None] for v in (sea, wet))
-    rgb = land * (1 - wet) + WATER(np.clip(size, 0, 1))[..., :3] * wet
-    rgb = rgb * (1 - sea) + np.array(SEA_RGB) * sea
-    return (rgb * 255).astype(np.uint8)
-
-
-def glow(image, radius):
-    """Let the bright blue water spill light on what is around it."""
-    rgb = np.asarray(image).astype(np.float32) / 255
-    water = np.clip((rgb[..., 2] - rgb[..., 0]) * 3 - 0.35, 0, 1)[..., None] * rgb
-    halo = sum(gaussian_filter(water, (r, r, 0)) for r in (radius, 3 * radius))
-    return Image.fromarray((255 * (1 - (1 - rgb) * (1 - np.clip(0.55 * halo, 0, 1)))).astype(np.uint8))
-
-
-def letter(image, view, dem, tf, flow):
-    """Extend the sea downward and set the title, river mouths and places on it."""
-    w, h = image.size
-    u = w / 1500   # sizes below are for a 1,500-pixel-wide poster
-    extra = round(110 * u)
-    poster = Image.new("RGB", (w, h + extra))
-    edge = image.crop((0, h - round(20 * u), w, h)).resize((6, 1), Image.BOX)
-    poster.paste(edge.resize((w, extra), Image.BICUBIC), (0, h))
-    poster.paste(image, (0, 0))
-    d = ImageDraw.Draw(poster)
+    dem, tf, _ = tile_dem(CITY_BBOX, 13, UTM_CRS, CITY_CELL_M, TILE_CACHE, path=DATA_DIR / "dem_15m.tif")
+    shape = dem.shape
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
 
+    def utm(geometry):
+        return shapely.transform(geometry, lambda a: np.column_stack(to_utm.transform(a[:, 0], a[:, 1])))
+
+    def burn(shapes):
+        return rasterize(shapes, out_shape=shape, transform=tf).astype(bool)
+
+    def distance_m(mask):
+        return ndimage.distance_transform_edt(~mask) * CITY_CELL_M
+
+    def saved(name, download):
+        path = DATA_DIR / f"{name}.geojson"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(download()))
+        return [f for f in json.loads(path.read_text())["features"] if f["geometry"]]
+
+    def overture(theme, kind, columns):
+        return download_overture(CITY_BBOX, theme, kind, columns, OVERTURE_RELEASE,
+                                 DATA_DIR / f"{kind}_{OVERTURE_RELEASE}.parquet")
+
+    # Streams and their 100-year flow
+    sea = detect_ocean_mask(dem, 1.0, borders=("left",), min_island_cells=2000)
+    dem = np.where(sea, 0, dem).astype(np.float32)
+    edge = np.zeros(shape, bool)
+    edge[[0, -1]] = edge[:, -1] = True
+    shore = sea & ndimage.binary_dilation(~sea)
+    down = drainage_tree(dem, shore | (edge & ~sea), ~sea | shore)
+    cell_km2 = ~sea * (CITY_CELL_M ** 2 / 1e6)
+    area = accumulate(down.flow_direction(), cell_km2)
+    rain = annual_precip_on_grid(tf, shape, UTM_CRS, runoff.DATA_DIR / "rain")
+    basin_rain = accumulate(down.flow_direction(), rain * cell_km2) / np.maximum(area, 1e-9)
+    lines = flow_lines(down, area, 0.4, dem)
+    r, c = np.divmod(lines.cell, shape[1])
+    flow = peak_flow(area, YEARS, CALIFORNIA_SOUTH_COAST, basin_rain)[r, c]
+
+    # What is mapped already
+    (x0, y0), (x1, y1) = (to_utm.transform(*p) for p in BORDER)
+    row, col = np.mgrid[:shape[0], :shape[1]]
+    us = tf.f + (row + 0.5) * tf.e > y0 + (y1 - y0) * (tf.c + (col + 0.5) * tf.a - x0) / (x1 - x0)
+    streams = [(f["properties"].get("gnis_name"), utm(geojson_shape(f["geometry"])))
+               for f in saved("nhd_streams", lambda: query_arcgis_layer(NHD_STREAMS, CITY_BBOX, fields="gnis_name"))]
+    named = burn([g.buffer(60) for name, g in streams if name])
+    zone100 = burn([utm(geojson_shape(f["geometry"])) for f in saved(
+        "zone100", lambda: download_flood_zones(CITY_BBOX))]) & ~sea
+    zone500 = burn([utm(geojson_shape(f["geometry"])) for f in saved(
+        "zone500", lambda: download_flood_zones(CITY_BBOX, "ZONE_SUBTY LIKE '0.2 PCT%'"))]) & ~zone100 & ~sea
+    lakes = [utm(shapely.from_wkb(w["geometry"])) for w in overture(
+        "base", "water", ["geometry", "subtype"]).to_pylist() if w["subtype"] in ("lake", "reservoir", "pond", "ocean")]
+    lakes = burn([g for g in lakes if g.geom_type in ("Polygon", "MultiPolygon") and g.area > 2e4])
+
+    # Hidden channels: serious flow, no name, outside the 100-year zone, clear of lakes, and long
+    known = us[r, c] & (flow >= MIN_FLOW) & named[r, c]
+    hidden = (us & ~zone100 & (distance_m(named) > 120) & (distance_m(lakes | sea) >= 250))[r, c] & (flow >= MIN_FLOW)
+    km = np.hypot(*(lines.segments[:, 1] - lines.segments[:, 0]).T) * CITY_CELL_M / 1000
+    cells = np.zeros(shape, bool)
+    cells[r[hidden], c[hidden]] = True
+    group = ndimage.label(ndimage.binary_dilation(cells, iterations=3))[0][r, c]
+    hidden &= np.bincount(group[hidden], km[hidden], minlength=group.max() + 1)[group] > 0.8
+
+    # Buildings
+    box = overture("buildings", "building", ["id"])["bbox"]
+    west, east, south, north = (pc.struct_field(box, k).to_numpy() for k in ("xmin", "xmax", "ymin", "ymax"))
+    bc, br = (np.floor(v).astype(int) for v in ~tf * to_utm.transform((west + east) / 2, (south + north) / 2))
+    inside = (bc >= 0) & (br >= 0) & (bc < shape[1]) & (br < shape[0])
+    bc, br = bc[inside], br[inside]
+    houses = np.zeros(shape, np.float32)
+    np.add.at(houses, (br, bc), 1)
+    urban = (ndimage.uniform_filter(houses, 13) * 169 >= 8)[r, c]
+    cells[:] = False
+    cells[r[hidden & urban], c[hidden & urban]] = True
+    near_hidden = (distance_m(cells) <= NEAR_CHANNEL_M) & ~zone100
+
+    # Roads, and the stretches of them in the 100-year zone that are not on a bridge
+    highways, roads, wet_roads, wet_km = [], [], [], 0.0
+    zone_core = ndimage.binary_erosion(zone100) & us
+    table = overture("transportation", "segment", ["geometry", "class", "road_flags"])
+    for road in table.to_pylist():
+        if road["class"] not in MAIN_ROADS:
+            continue
+        line = utm(shapely.from_wkb(road["geometry"]))
+        if road["class"] in ("motorway", "trunk"):
+            highways.append(shapely.get_coordinates(line))
+        elif road["class"] != "tertiary":
+            roads.append(shapely.get_coordinates(line))
+        n = max(2, int(line.length / 10))
+        at = np.linspace(0, 1, n)
+        xy = shapely.get_coordinates(shapely.line_interpolate_point(line, at, normalized=True))
+        cc, rr = (np.floor(v).astype(int) for v in ~tf * xy.T)
+        wet = (cc >= 0) & (rr >= 0) & (cc < shape[1]) & (rr < shape[0])
+        wet[wet] = zone_core[rr[wet], cc[wet]]
+        for flag in road["road_flags"] or []:
+            if {"is_bridge", "is_tunnel"} & set(flag["values"]):
+                start, end = flag["between"] or (0, 1)
+                wet &= (at < start) | (at > end)
+        wet_km += wet.sum() * line.length / (n - 1) / 1000
+        wet_roads += [xy[run] for run in np.split(np.arange(n), np.flatnonzero(np.diff(wet)) + 1)
+                      if wet[run[0]] and len(run) > 3]
+
+    def cover(paths, widths):
+        return road_coverage(paths, widths, tf, shape, supersample=2)
+
+    paths = np.stack(tf * (lines.segments[..., 0], lines.segments[..., 1]), axis=-1)
+    width = 34 * np.maximum(flow, MIN_FLOW) ** 0.28
+    known &= ~lakes[r, c]
+    building = houses > 0
+    layers = {
+        "mexico": ~us & ~sea, "zone500": zone500 & us, "zone100": zone100 & us, "lakes": lakes & ~sea, "sea": sea,
+        "roads": cover(roads, [24.0] * len(roads)), "highways": cover(highways, [45.0] * len(highways)),
+        "wet_roads": cover(wet_roads, [50.0] * len(wet_roads)),
+        "known": cover(list(paths[known]), [75.0] * known.sum()),
+        "hidden": cover(list(paths[hidden & urban]), width[hidden & urban]),
+        "hidden_wild": cover(list(paths[hidden & ~urban]), 0.6 * width[hidden & ~urban]),
+        "buildings100": building & zone100, "buildings500": building & zone500, "buildings_hidden": building & near_hidden,
+        "buildings": building & ~zone100 & ~zone500 & ~near_hidden}
+    here = us[br, bc]
+    (w, n), (e, s) = (~tf * to_utm.transform(*p) for p in MISSION_VALLEY)
+    valley = (bc > w) & (bc < e) & (br > n) & (br < s)
+    counts = {"zone100": zone100[br, bc] & here, "zone500": zone500[br, bc] & here,
+              "hidden": (near_hidden & ~zone500)[br, bc] & here}
+    counts = {k: int(v.sum()) for k, v in counts.items()} | {
+        "wet_road_km": round(wet_km), "hidden_km": round(km[hidden & urban].sum()),
+        "valley100": int((zone100[br, bc] & valley).sum()), "valley500": int((zone500[br, bc] & valley).sum())}
+    return dem, tf, {k: v.astype(np.float32) for k, v in layers.items()}, counts
+
+
+def city_terrain(dem, tf, layers, target_vertices):
+    """The terrain to render, with extra sea west and south of the data."""
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    # Ships or tall buildings at the North Island naval base stand up as spikes
+    (w, n), (e, s) = (~tf * to_utm.transform(*p) for p in ((-117.225, 32.722), (-117.165, 32.685)))
+    dem = dem.copy()
+    base = dem[int(n):int(s), int(w):int(e)]
+    np.minimum(base, 8, out=base)
+    west, south = SEA_PAD_CELLS
+
+    def pad(grid, fill_west):
+        grid = np.pad(grid, ((0, south), (west, 0)), mode="edge")
+        grid[:, :west] = fill_west
+        return grid
+
+    dem = pad(dem, 0)
+    layers = {k: pad(v, k == "sea") for k, v in layers.items()}
+    for name, grid in layers.items():
+        if name not in ("sea", "mexico"):
+            grid[-south:] = 0
+    names = list(layers)
+
+    def colors(dem_scaled, *covers):
+        cover = dict(zip(names, covers))
+        rgb = LAND(np.clip(dem_scaled / roads_map.ELEV_SCALE / 1000, 0, 1) ** 0.7)[..., :3]
+        for name, color, opacity in PAINT:
+            part = (np.clip(cover[name], 0, 1) * opacity)[..., None]
+            rgb = rgb * (1 - part) + np.array(color) * part
+        return (rgb * 255).astype(np.uint8)
+
+    return terrain_from_grid(dem, tf * Affine.translation(-west, 0), UTM_CRS, colors, layers,
+                             target_vertices=target_vertices, elevation_scale=roads_map.ELEV_SCALE)
+
+
+def glow(image, px):
+    """Let bright, saturated water spill light on what is around it."""
+    rgb = np.asarray(image).astype(np.float32) / 255
+    bright = np.clip((rgb.max(2) - rgb.min(2) - 0.45) / 0.3, 0, 1)[..., None] * rgb
+    source = Image.fromarray((bright * 255).astype(np.uint8))
+    halo = sum(0.45 / 255 * np.asarray(source.filter(ImageFilter.GaussianBlur(r * px))).astype(np.float32)
+               for r in (9, 34))
+    return Image.fromarray((255 * (1 - (1 - rgb) * (1 - np.clip(halo, 0, 1)))).astype(np.uint8))
+
+# (text, line below, lat, lon, height in m, offset of the text in 1/4200ths of the width, anchor, size)
+STREAMS = [("San Diego River", "Spills across Mission Valley:\nabout {valley100:,} buildings in its\n100-year zone, {valley500:,} more\n"
+            "in its 500-year zone", 32.7713, -117.1510, 10, (230, 60), "ls", 54),
+           ("Tijuana River", None, 32.5500, -117.0850, 5, (-330, 60), "rs", 46),
+           ("El Cajon", None, 32.797, -116.962, 130, (250, -190), "ls", 54),
+           ("Los Peñasquitos Creek", None, 32.9367, -117.1513, 60, (-70, -240), "ls", 46),
+           ("Sweetwater River", None, 32.6582, -117.0453, 20, (190, -60), "ls", 46),
+           ("Chollas Creek", None, 32.7211, -117.1008, 30, (-130, -190), "rs", 46),
+           ("Rose Creek", None, 32.8325, -117.2303, 20, (-150, 190), "ms", 46)]
+PLACES = [("Mission Bay", 32.780, -117.232), ("San Diego Bay", 32.672, -117.150), ("Coronado", 32.683, -117.180),
+          ("Downtown", 32.716, -117.160), ("La Jolla", 32.846, -117.262), ("Pacific Ocean", 32.790, -117.285)]
+
+
+def compose(render, view, counts):
+    """Title above the render, stream and place names on it, and the legend with its counts below."""
+    counts = {name: int(float(f"{n:.2g}")) for name, n in counts.items()}
+    w = render.width
+
+    def px(v):
+        return round(v * w / 4200)
+
     def font(name, size):
-        return _font(name, round(size * u))
+        return _font(f"Inter{name}.otf", px(size))
 
-    def cell(lat, lon):
-        col, row = ~tf * to_utm.transform(lon, lat)
-        return int(row), int(col)
+    small = font("-Regular", 42)
+    top, margin = px(600), px(150)
+    image = np.asarray(glow(render, w / 4200)).astype(np.float32)
+    fade = px(420)
+    image[:fade] *= np.linspace(0, 1, fade)[:, None, None] ** 1.3
+    poster = Image.new("RGB", (w, render.height + top + px(760)))
+    poster.paste(Image.fromarray(image.astype(np.uint8)), (0, top))
 
+    labels, shadow = [], Image.new("L", poster.size)
+    marks = Image.new("RGBA", poster.size)
+    dark, thin = ImageDraw.Draw(shadow), ImageDraw.Draw(marks)
+    for name, note, lat, lon, height, (dx, dy), anchor, size in STREAMS:
+        x, y = view.lonlat(lon, lat, height * roads_map.ELEV_SCALE) + (0, top)
+        at = (x + px(dx), y + px(dy))
+        side = {"l": 10, "r": -10, "m": 0}[anchor[0]]
+        thin.line([x, y, at[0] + px(side), at[1] + (px(18) if dy < 0 else -px(size))], fill=(*INK, 120), width=px(4))
+        thin.ellipse([x - px(9), y - px(9), x + px(9), y + px(9)], fill=(*INK, 220))
+        labels.append((name, at, font("-SemiBold", size), INK, anchor))
+        if note:
+            labels.append((note.format(**counts), (at[0], at[1] + px(20)), small, (214, 226, 240), "la"))
     for name, lat, lon in PLACES:
-        x, y = view.lonlat(lon, lat, max(dem[cell(lat, lon)], 0) * roads_map.ELEV_SCALE)
-        r = 2.6 * u
-        d.ellipse([x - r, y - r, x + r, y + r], fill=PAPER, outline=(40, 24, 16), width=max(1, round(u)))
-        d.text((x + 7 * u, y), name, font=font("Inter-SemiBold.otf", 13), fill=PAPER, anchor="lm",
-               stroke_width=round(2.2 * u), stroke_fill=(52, 32, 22))
+        x, y = view.lonlat(lon, lat, 0) + (0, top)
+        labels.append((name, (x, y), font("-Medium", 42), (168, 176, 186), "mm"))
+    for text, at, face, _, anchor in labels:
+        dark.text(at, text, font=face, fill=172, anchor=anchor, stroke_width=px(12))
+    poster.paste((8, 8, 10), mask=shadow.filter(ImageFilter.GaussianBlur(px(14))))
+    poster.paste(marks, mask=marks)
+    d = ImageDraw.Draw(poster)
+    for text, at, face, color, anchor in labels:
+        d.text(at, text, font=face, fill=color, anchor=anchor)
 
-    reach = round(3000 / CELL_M)
-    for name, lat, lon, row in MOUTHS:
-        r, c = cell(lat, lon)
-        q = flow[r - reach:r + reach + 1, c - reach:c + reach + 1].max()
-        x, y = view.lonlat(lon, lat, 0)
-        y1 = 868 * u + row * 44 * u
-        x = np.clip(x, 62 * u, w - 62 * u)
-        d.line([x, y + 8 * u, x, y1 - 6 * u], fill=(70, 120, 145), width=max(1, round(0.9 * u)))
-        d.text((x, y1), name, font=font("Inter-MediumItalic.otf", 15), fill=BLUE, anchor="mt")
-        amount = float(f"{q:.2g}")
-        d.text((x, y1 + 19 * u), f"{amount:,.0f} m³/s", font=font("Inter-Regular.otf", 12), fill=MUTED, anchor="mt")
-        print(f"  {name}: {q:,.0f} m3/s")
-
-    left, base = 48 * u, h + extra
-    d.text((left, base - 82 * u), "DRY RIVERS", font=font("InterDisplay-Bold.otf", 66), fill=PAPER, anchor="ls")
-    d.text((left, base - 48 * u), "Most days you would never know they were there. This is the hundred-year storm.",
-           font=font("Inter-Light.otf", 19), fill=PAPER, anchor="ls")
-    credit = ("Estimated peak flow with a 1-in-100 chance in any year, as if every river flooded at once.",
-              "USGS regional equations (SIR 2012-5113) from drainage area and rainfall (PRISM, WorldClim).",
-              "Natural rivers, without dams or drains; roughest for the desert and the Tijuana River.",
-              "River widths and heights exaggerated. Not a flood hazard map.",
-              "Elevation: AWS Terrain Tiles (USGS 3DEP). Made with terrain-maker.")
-    for k, line in enumerate(credit):
-        d.text((w - left, base - (48 + 14.5 * (len(credit) - 1 - k)) * u), line,
-               font=font("Inter-Regular.otf", 10), fill=MUTED, anchor="rs")
+    d.text((margin, px(130)), "DRY RIVERS", font=font("Display-Bold", 250), fill=INK)
+    d.text((margin, px(430)), "Many of these streams sit dry for most of the year.\n"
+           "This is where the water goes in a big storm.", font=font("-Light", 74), fill=INK, spacing=px(16))
+    y = top + render.height + px(70)
+    legend = [((205, 242, 255), "Known rivers", "Named creeks and rivers on\nthe national stream map"),
+              ((70, 150, 240), f"{counts['zone100']:,} buildings", "in FEMA's 100-year flood zone:\na 1-in-100 chance every year"),
+              ((42, 92, 150), f"{counts['zone500']:,} more", "only in the 500-year zone:\na 1-in-500 chance every year"),
+              ((255, 122, 40), f"{counts['hidden']:,} more", "outside both zones, but within\n30 m of a hidden storm channel")]
+    for i, (color, head, text) in enumerate(legend):
+        x = margin + i * (w - 2 * margin) // 4
+        d.rounded_rectangle([x, y, x + px(150), y + px(18)], px(9), fill=color)
+        d.text((x, y + px(50)), head, font=font("Display-Bold", 88), fill=INK)
+        d.text((x, y + px(168)), text, font=font("-Regular", 48), fill=MUTED, spacing=px(14))
+    d.text((margin, y + px(360)), f"White on roads: {counts['wet_road_km']} km of main road crosses the 100-year zone at "
+           "ground level.", font=font("-Regular", 48), fill=INK)
+    d.text((margin, y + px(470)), "Orange channels are modeled from the shape of the land: at least 5 m³/s in a 100-year flood, "
+           "not on a named stream. The model leaves out storm drains, so this is not a hazard map.\nCounts cover the US side of "
+           "32.50–33.00° N, 117.30–116.80° W. Heights ×4. Data: FEMA NFHL, USGS NHD and peak-flow equations, PRISM, WorldClim, "
+           "Overture Maps, Terrain Tiles.", font=font("-Regular", 36), fill=MUTED, spacing=px(12))
     return poster
 
 
@@ -211,40 +378,42 @@ def main():
     p.add_argument("--compose-only", action="store_true", help="Redraw the lettering on the last render")
     p.add_argument("--storm-dir", type=Path, help="Only write storm.png for the web viewer whose "
                    "heightmap is in this folder")
-    p.add_argument("--width", type=int, default=5400)
-    p.add_argument("--height", type=int, default=3600)
+    p.add_argument("--width", type=int, default=4200)
+    p.add_argument("--height", type=int, default=3080)
     p.add_argument("--target-vertices", type=float, default=9e6)
-    p.add_argument("--samples", type=int, default=64)
+    p.add_argument("--samples", type=int, default=48)
     p.add_argument("--exaggeration", type=float, default=4.0, help="Heights relative to distances")
-    p.add_argument("--look-at", type=float, nargs=2, default=(32.86, -116.93), metavar=("LAT", "LON"))
-    p.add_argument("--heading", type=float, default=68.0)
-    p.add_argument("--pitch", type=float, default=41.0)
-    p.add_argument("--distance-km", type=float, default=150.0)
-    p.add_argument("--focal-length", type=float, default=50.0)
-    p.add_argument("--sun-elevation", type=float, default=27.0)
-    p.add_argument("--sun-azimuth", type=float, default=335.0)
-    p.add_argument("--sun-intensity", type=float, default=0.15)
-    p.add_argument("--sky-strength", type=float, default=0.2)
+    p.add_argument("--look-at", type=float, nargs=2, default=(32.772, -117.075), metavar=("LAT", "LON"))
+    p.add_argument("--heading", type=float, default=50.0)
+    p.add_argument("--pitch", type=float, default=44.0)
+    p.add_argument("--distance-km", type=float, default=88.0)
+    p.add_argument("--focal-length", type=float, default=70.0)
+    p.add_argument("--sun-elevation", type=float, default=30.0)
+    p.add_argument("--sun-azimuth", type=float, default=330.0)
+    p.add_argument("--sun-intensity", type=float, default=0.13)
+    p.add_argument("--sky-strength", type=float, default=0.24)
     args = p.parse_args()
     if args.storm_dir is not None:
         export_storm(args.storm_dir)
         return 0
-    args.target_vertices = int(args.target_vertices)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     render = args.output_dir / "dry_rivers_render.png"
-    dem, tf, sea, flow, lines = storm_flow()
+    counted = args.output_dir / "counts.json"
     if args.compose_only:
-        view = ViewImage.load(render.with_suffix(".view.json"))
+        view, counts = ViewImage.load(render.with_suffix(".view.json")), json.loads(counted.read_text())
     else:
-        terrain = storm_terrain(dem, tf, sea, flow, lines, args.target_vertices)
+        dem, tf, layers, counts = city_layers()
+        print(f"  {counts}")
+        counted.write_text(json.dumps(counts))
+        terrain = city_terrain(dem, tf, layers, int(args.target_vertices))
         x, y = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(*args.look_at[::-1])
-        cell_m = terrain.data_layers["dem"]["transformed_transform"].a
-        args.height_scale = args.exaggeration / (abs(cell_m) * 100 * roads_map.ELEV_SCALE)
+        cell_m = abs(terrain.data_layers["dem"]["transformed_transform"].a)
+        args.height_scale = args.exaggeration / (cell_m * 100 * roads_map.ELEV_SCALE)
         view = render_perspective(terrain, render, args.width, args.height, look_at=(x, y), heading=args.heading,
-                           pitch=args.pitch, distance=args.distance_km * 1000,
-                           focal_length=args.focal_length, scale_factor=100, **roads_map.light(args))
-    poster = letter(glow(Image.open(render).convert("RGB"), view.size[0] / 900), view, dem, tf, flow)
+                                  pitch=args.pitch, distance=args.distance_km * 1000,
+                                  focal_length=args.focal_length, **roads_map.light(args))
+    poster = compose(Image.open(render).convert("RGB"), view, counts)
     out = args.output_dir / "san_diego_dry_rivers.png"
     poster.save(out)
     print(f"Map: {out} {poster.size}")

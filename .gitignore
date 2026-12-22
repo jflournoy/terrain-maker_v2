@@ -163,3 +163,5 @@ data/san_diego_topobathy
 data/san_diego_roads
 examples/web/drowned_coast/heightmap*
 data/san_diego_drowned_coast/
+data/san_diego_dry_rivers/
+data/san_diego_no_other_way/
