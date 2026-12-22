@@ -2,8 +2,8 @@
 
 A three.js page that shows the San Diego topo-bathymetry in 3D with a shoreline
 that moves along the global sea-level curve as a time slider runs from 21,000 years ago to
-today, then on to 2150 along San Diego's own IPCC projections, with buttons for the next
-2,000 years. The ground colors never
+today, then on to 2150 along San Diego's own IPCC projections, one per CO₂ path. A
+last button shows the sea three million years ago, when CO₂ was near today's. The ground colors never
 change. Each moment shows its CO₂, and a chart puts CO₂ and sea level side by side.
 
 Tap the land to follow a drop of rain downhill to the sea, or press Rain for 500 at once.

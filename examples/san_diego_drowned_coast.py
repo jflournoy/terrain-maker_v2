@@ -165,12 +165,6 @@ SAN_DIEGO_FUTURE = [
 ]
 # Average daily higher high tide above mean sea level at San Diego (NOAA 9410170)
 HIGH_TIDE_M = 1.745 - 0.896
-# Rise over the next 2,000 years by peak warming (IPCC AR6 WGI SPM B.5.4)
-SEA_2000_YEARS = [
-    {"name": "1.5 °C", "low": 2.0, "high": 3.0},
-    {"name": "2 °C", "low": 2.0, "high": 6.0},
-    {"name": "5 °C", "low": 19.0, "high": 22.0},
-]
 # Mid-Pliocene Warm Period, 3.3-3.0 million years ago (IPCC AR6 WGI Ch. 2)
 PLIOCENE = {"ppm_low": 360, "ppm_high": 420, "low": 5.0, "high": 25.0}
 
@@ -185,7 +179,6 @@ def climate_meta():
         "future_years": FUTURE_YEARS,
         "san_diego_future": SAN_DIEGO_FUTURE,
         "high_tide_m": round(HIGH_TIDE_M, 3),
-        "sea_2000_years": SEA_2000_YEARS,
         "pliocene": PLIOCENE,
     }
 
@@ -621,7 +614,7 @@ def _font(name, size):
 
 
 def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
-    """CO2 above sea level, from three million years ago to 2,000 years from now.
+    """CO2 above sea level, from three million years ago to the next century.
 
     The sea-level fill uses the map's elevation ramp: each depth drowned when the curve
     rose past it, so the fill reads as the map's colors by age. The columns have their own
@@ -636,8 +629,8 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     curve = np.interp(ages, *zip(*sorted(SEA_LEVEL_CURVE)))
     fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
     fig.patch.set_facecolor(bg)
-    ax = fig.subplots(2, 4, sharex="col", gridspec_kw={
-        "width_ratios": [1.1, 4.6, 3.9, 2.0], "height_ratios": [1, 1.35], "wspace": 0.17, "hspace": 0.30})
+    ax = fig.subplots(2, 3, sharex="col", gridspec_kw={
+        "width_ratios": [1.1, 5.2, 5.0], "height_ratios": [1, 1.35], "wspace": 0.17, "hspace": 0.30})
     fig.subplots_adjust(left=0.065, right=0.995, top=0.90, bottom=0.115)
     for a in ax.flat:
         a.set_facecolor(bg)
@@ -649,7 +642,7 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
         a.set_axisbelow(True)
     air, sea = ax
     floor = -140
-    for k in range(4):
+    for k in range(3):
         air[k].set_ylim(0, 1300)
         air[k].set_yticks([0, 400, 800, 1200])
         air[k].set_yticklabels(["0", "400", "800", "1,200 ppm"] if k == 0 else [])
@@ -690,7 +683,6 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     sea[1].set_xticks([20, 15, 10, 5, 0.6])
     sea[1].set_xticklabels(["20,000\nyears ago", "15,000", "10,000", "5,000", "today"])
 
-    x = np.arange(3)
     tones = ["#a9cdec", "#6fb0e6", "#3f86d0", "#f0a860"]
     names = ["low emissions", "middle", "very high", "very high, and ice sheets fail fast"]
     middle = SAN_DIEGO_FUTURE[1]
@@ -718,17 +710,6 @@ def _legend_png(path, width_px, height_px, bg_rgb, dpi=200):
     sea[2].set_xticks([2025, 2050, 2075, 2100, 2125])
     air[2].set_title("The next century  ·  labels give 2100", **head)
     sea[2].set_title("San Diego, up close: new scale", **head)
-    for k, r in enumerate(SEA_2000_YEARS):
-        sea[3].plot([k, k], [r["low"], r["high"]], color=blue, lw=5, solid_capstyle="butt")
-        sea[3].text(k, -12, f"+{r['low']:.0f}–{r['high']:.0f} m", ha="center", **text)
-    sea[3].set_xlim(-0.6, 2.6)
-    sea[3].set_xticks(x)
-    sea[3].set_xticklabels([r["name"] + ("\nof warming" if k == 1 else "") for k, r in enumerate(SEA_2000_YEARS)])
-    air[3].grid(False)
-    air[3].spines["bottom"].set_visible(False)
-    air[3].set_title("Over 2,000 years", **head)
-    air[3].text(-0.55, 1090, "Ice sheets take centuries to\nanswer the air. The sea has\nnot caught up with today's\nCO₂ yet.",
-                color=mute, fontsize=9, va="top", linespacing=1.4)
     fig.savefig(path, facecolor=bg)
 
 
@@ -881,7 +862,7 @@ def compose_poster(output_dir):
         f"3D relief, vertical exaggeration {meta['vertical_exaggeration']:.1f}×. "
         "Elevation: USGS CoNED Southern California topobathymetric model (multibeam and lidar, via "
         "NOAA), elsewhere AWS Terrain Tiles (USGS 3DEP; NOAA CRM / GEBCO offshore). Sea level: approximate global curve after Lambeck et al. 2014 and Fairbanks 1989. "
-        "Past CO₂: Bereiter et al. 2015, NOAA. Future: IPCC AR6 for the San Diego tide gauge (SSP1-2.6, 2-4.5, 5-8.5); 2,000 years is global. "
+        "Past CO₂: Bereiter et al. 2015, NOAA. Future: IPCC AR6 for the San Diego tide gauge (SSP1-2.6, 2-4.5, 5-8.5). "
         "Ages assume today's seafloor and a global curve: local isostatic rebound, tectonic uplift "
         "and post-flooding sediment are not modeled, so treat dates as approximate.  "
         "Made with terrain-maker."

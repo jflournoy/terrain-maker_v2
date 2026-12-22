@@ -28,7 +28,7 @@ header.quiet p{opacity:0}
 #note{margin:6px 0 0;color:var(--mute);font-size:13px;min-height:4.5em}
 #next{display:grid;grid-template-columns:repeat(12,1fr);gap:4px 6px;margin-top:6px;font-size:13px;color:var(--mute)}
 #next span{white-space:nowrap}
-#soon,#later,#ago3{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
+#soon,#ago3{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
 #next button{min-width:0;height:44px;padding:2px;border-radius:8px;background:transparent;border:1px solid var(--line);color:var(--ink);font:500 13px/1.3 Inter,sans-serif;white-space:nowrap}
 #next button small{display:block;color:var(--mute);font-size:12px;font-weight:400}
 #next button[aria-pressed=true]{border-color:var(--sea);background:rgba(95,159,214,.2)}
@@ -83,10 +83,9 @@ input[type=range]{flex:1;accent-color:var(--amber);height:44px;margin:0}
   <p id="note" aria-live="polite"></p>
   <div id="next">
     <span style="grid-column:1/-1">San Diego by 2100, if CO₂ is</span><div id="soon" style="grid-column:1/-1"></div>
-    <span style="grid-column:1/9">Still rising in 2,000 years, after</span><span style="grid-column:9/-1">3M years ago</span>
-    <div id="later" style="grid-column:1/9"></div><div id="ago3" style="grid-column:9/-1"></div>
+    <span style="grid-column:1/-1">Where the sea settled last time CO₂ was near today's</span><div id="ago3" style="grid-column:1/-1"></div>
   </div>
-  <svg id="curve" role="img" aria-label="Carbon dioxide and global sea level: three million years ago, the last 21,000 years, 2100, and 2,000 years from now"></svg>
+  <svg id="curve" role="img" aria-label="Carbon dioxide and global sea level: three million years ago, the last 21,000 years, and to 2150"></svg>
   <div id="key"><span><i class="ramp"></i>land by elevation, from the ice-age shore up</span><span><i style="background:#2b5f96"></i>never land</span><span><i class="shore"></i>shoreline at the chosen time</span></div>
   <label id="ve">Vertical exaggeration <input id="vex" type="range" min="1" max="12" step="0.5" value="5"> <span id="vev">5×</span></label>
 </div>
@@ -141,7 +140,7 @@ const fmtM = m => (m < 0 ? "−" : m > 0 ? "+" : "") + Math.abs(m).toFixed(Math.
 const between = (a, b) => a === b ? a : (a + b) / 2;
 const levelNow = () => future ? future.m : ahead ? onPath(meta.san_diego_future[path], "m", ahead) : levelAt(years);
 // Levels are changes from today's mean sea, which is not zero in the height data
-const atHighTide = () => $("hi").checked && years < 0.05 && !(future && future.when.startsWith("3 million"));
+const atHighTide = () => $("hi").checked && years < 0.05 && !future;
 const seaElevation = () => levelNow() + meta.mean_sea_elevation_m + (atHighTide() ? meta.high_tide_m : 0);
 
 const AHEAD_MAX = 2150, YEAR_NOW = 2025, FOOT = 0.3;
@@ -161,15 +160,12 @@ function passes(r, m) {
 // The paths to 2150, then the long run
 function futures() {
   const soon = meta.san_diego_future.map((r, k) => ({
-    path: k, tag: r.low ? `${r.ppm[8].toLocaleString("en-US")} ppm` : "ice fails fast",
+    path: k, tag: r.low ? `${r.ppm[8].toLocaleString("en-US")} ppm` : "1,135 worst",
     sub: `+${onPath(r, "m", 2100).toFixed(2)} m`}));
-  const later = meta.sea_2000_years.map(r => ({
-    m: between(r.low, r.high), tag: r.name, sub: `+${r.low}–${r.high} m`, when: "In 2,000 years", co2: `${r.name} of warming`,
-    note: `If warming stops at ${r.name}, the sea keeps rising for 2,000 years, by ${r.low}–${r.high} m. Drawn at the middle of that range.`}));
   const p = meta.pliocene;
-  later.push({m: between(p.low, p.high), tag: `${p.ppm_low}–${p.ppm_high} ppm`, sub: `+${p.low}–${p.high} m`, when: "3 million years ago", co2: `CO₂ ${p.ppm_low}–${p.ppm_high} ppm`,
-    note: `The last time the air held about as much CO₂ as now, the sea stood ${p.low}–${p.high} m higher. Drawn at the middle of that range, on today's land.`});
-  return {soon, later};
+  const ago3 = [{m: between(p.low, p.high), tag: `${p.ppm_low}–${p.ppm_high} ppm`, sub: `3 million years ago, +${p.low}–${p.high} m`, when: "3 million years ago", co2: `CO₂ ${p.ppm_low}–${p.ppm_high} ppm`,
+    note: `The last time the air held about as much CO₂ as now, the sea stood ${p.low}–${p.high} m higher. Drawn at the middle of that range, on today's land.`}];
+  return {soon, ago3};
 }
 
 function aheadNote(r, year) {
@@ -343,21 +339,17 @@ function drawCurve() {
   if (ahead && !future) return drawAhead();
   const svg = $("curve"), w = svg.clientWidth, h = svg.clientHeight, narrow = w < 460;
   const airTop = 13, airH = (h - 44) * 0.42, seaTop = airTop + airH + 15, seaH = h - seaTop - 15;
-  const x0 = w * 0.19, x1 = w * 0.76;                       // the last 21,000 years
-  const laterX = k => w * (0.90 + 0.04 * k), plioX = w * 0.07;
+  const x0 = w * 0.19, x1 = w * 0.98;                       // the last 21,000 years
+  const plioX = w * 0.07;
   const x = ka => x0 + (1 - ka / 21) * (x1 - x0);
   const air = p => airTop + (1 - p / 1200) * airH, y = m => seaTop + (28 - m) / 168 * seaH;
   const line = (c, get, at) => c.filter(p => p.ka <= 21).map(p => x(p.ka) + "," + at(p[get])).join(" ");
   const pts = line(meta.sea_level_curve, "m", y);
   const co2 = line([{ka: 0, ppm: meta.co2_now.ppm}, ...meta.co2_curve], "ppm", air);
-  const {later, plio} = {later: meta.sea_2000_years, plio: meta.pliocene};
+  const plio = meta.pliocene;
   const bar = (cx, a, b, color) => `<line x1="${cx}" x2="${cx}" y1="${a}" y2="${Math.min(b, a - 2)}" stroke="${color}" stroke-width="5"/>`;
   const dot = (cx, cy, color) => `<circle cx="${cx}" cy="${cy}" r="3" fill="${color}"/>`;
-  let cx = x(years);
-  if (future) {
-    const b = chips.later.indexOf(future);
-    cx = b < later.length ? laterX(b) : plioX;
-  }
+  const cx = future ? plioX : x(years);
   const label = (tx, ty, text, anchor = "middle") => `<text x="${tx}" y="${ty}" text-anchor="${anchor}">${text}</text>`;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.innerHTML =
@@ -367,12 +359,10 @@ function drawCurve() {
     `<polyline points="${pts}" fill="none" stroke="#ece8de" stroke-width="1.5"/>` +
     `<polyline points="${co2}" fill="none" stroke="#ece8de" stroke-width="1.5"/>` + dot(x(0), air(meta.co2_now.ppm), "#ece8de") +
     bar(plioX, air(plio.ppm_low), air(plio.ppm_high), "#ece8de") + bar(plioX, y(plio.low), y(plio.high), "#5f9fd6") +
-    later.map((r, k) => bar(laterX(k), y(r.low), y(r.high), "#5f9fd6")).join("") +
     (future ? "" : `<circle cx="${cx}" cy="${y(levelNow())}" r="4.5" fill="#5f9fd6" stroke="#0b0f17" stroke-width="2"/>`) +
     label(x0, 10, narrow ? "CO₂" : "CO₂ in the air", "start") + label(x1 - 6, air(meta.co2_now.ppm) - 5, "now " + meta.co2_now.ppm + " ppm", "end") +
     label(x0, seaTop + 6, "Sea level", "start") +
-    label(0, h - 3, "3M yr ago", "start") + label(x0, h - 3, "21,000 yr", "start") + label(x(0), h - 3, "today", "end") +
-    label(w, h - 3, "+2,000 yr", "end");
+    label(0, h - 3, "3M yr ago", "start") + label(x0, h - 3, "21,000 yr", "start") + label(x(0), h - 3, "today", "end");
 }
 
 // 2025 to 2150 on its own scale, because a metre is invisible beside the ice age
@@ -403,7 +393,7 @@ function update() {
   $("ago").textContent = future ? future.when : ahead ? Math.round(ahead) : fmtAgo(years);
   $("lvl").textContent = "sea level " + fmtM(m) + (atHighTide() ? ", at high tide" : "");
   $("co2").textContent = future ? future.co2 : `CO₂ ${Math.round(ahead ? onPath(meta.san_diego_future[path], "ppm", ahead) : co2At(years)).toLocaleString("en-US")} ppm`;
-  for (const f of [...chips.soon, ...chips.later]) f.el.setAttribute("aria-pressed", f === future || (!future && ahead > 0 && f.path === path));
+  for (const f of [...chips.soon, ...chips.ago3]) f.el.setAttribute("aria-pressed", f === future || (!future && ahead > 0 && f.path === path));
   if (single) measure(single);
   $("note").textContent = single ? single.text : future ? future.note : ahead ? aheadNote(meta.san_diego_future[path], ahead) : years < 0.05 ? `Today's air: ${meta.co2_now.year} average at Mauna Loa.` : "";
   $("t").value = ahead ? 21 + 7 * (ahead - YEAR_NOW) / (AHEAD_MAX - YEAR_NOW) : 21 - years;
@@ -661,7 +651,7 @@ renderer.domElement.addEventListener("pointerup", e => {
 });
 function makeChips() {
   const all = futures();
-  for (const row of ["soon", "later"]) for (const f of all[row]) {
+  for (const row of ["soon", "ago3"]) for (const f of all[row]) {
     f.el = document.createElement("button");
     f.el.type = "button";
     f.el.textContent = f.tag;
@@ -673,7 +663,7 @@ function makeChips() {
       else { future = future === f ? null : f; ahead = 0; }
       update();
     });
-    $(f.when && f.when.startsWith("3 million") ? "ago3" : row).appendChild(f.el);
+    $(row).appendChild(f.el);
   }
   return all;
 }
