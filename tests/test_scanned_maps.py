@@ -90,3 +90,37 @@ def test_moving_a_map_north_moves_its_join(sheets):
 def test_a_sheet_off_the_grid_is_an_error(sheets):
     with pytest.raises(ValueError, match="does not reach"):
         load_sheets(sheets, from_origin(-110, 40, 0.001, 0.001), (10, 10), "EPSG:4267")
+
+
+class TestMappedWater:
+    """A square bay outlined in blue, with a small break in the outline and a marsh beside it."""
+
+    @pytest.fixture
+    def ink(self):
+        ink = np.zeros((200, 200))
+        ink[50:150, 50:53] = ink[50:150, 147:150] = ink[50:53, 50:150] = ink[147:150, 50:150] = 0.8
+        ink[50:53, 98:102] = 0
+        ink[60:110, 160:195] = 0.5
+        return ink
+
+    def test_water_stops_at_the_coast_despite_a_break(self, ink):
+        from terrain_maker.terrain.scanned_maps import mapped_water
+        water, _ = mapped_water(ink, [(100, 100)], 8.0)
+        assert water[60:140, 60:140].all()
+        assert not water[:44].any() and not water[:, :44].any()
+
+    def test_marsh_is_patches_and_not_lines(self, ink):
+        from terrain_maker.terrain.scanned_maps import mapped_water
+        _, marsh = mapped_water(ink, [(100, 100)], 8.0)
+        assert marsh[85, 178] and not marsh[:, :140].any()
+
+    def test_seed_on_the_coast_is_an_error(self, ink):
+        from terrain_maker.terrain.scanned_maps import mapped_water
+        with pytest.raises(ValueError, match="Seeds on ink"):
+            mapped_water(ink, [(100, 51)], 8.0)
+
+    def test_blue_ink_counts_and_black_does_not(self):
+        from terrain_maker.terrain.scanned_maps import water_ink
+        paper = np.full((1, 2, 3), 0.9)
+        ink = water_ink(np.array([[[0.3, 0.5, 0.8], [0.1, 0.1, 0.1]]]), paper)
+        assert ink[0, 0] > 0.5 and ink[0, 1] == 0

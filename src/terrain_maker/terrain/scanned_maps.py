@@ -87,6 +87,46 @@ def contour_ink(rgb, paper) -> np.ndarray:
     return np.where(np.isfinite(rgb).all(axis=2), brown, 0)
 
 
+def water_ink(rgb, paper) -> np.ndarray:
+    """How much blue ink each cell has (coastlines, streams, marsh): it takes red light out but leaves blue."""
+    density = np.log((paper + 0.02) / (np.nan_to_num(rgb, nan=1.0) + 0.02))
+    return np.where(np.isfinite(rgb).all(axis=2), np.clip(density[..., 0] - density[..., 2], 0, 1), 0)
+
+
+def mapped_water(ink, seeds: Sequence[Tuple[int, int]], cell: float, inside=None,
+                 threshold: float = 0.04, gap: float = 40.0, marsh_width: float = 200.0):
+    """Open water and marsh drawn on an old map, from its blue ink.
+
+    Open water is flooded from seeds up to the inked coastline; marsh is wide patches of blue ink.
+
+    Args:
+        ink: Blue ink (water_ink).
+        seeds: (row, col) cells known to be open water, at least one in each body of water.
+        cell: Cell size in metres.
+        inside: Mask of the cells the map covers. Default: all.
+        gap: Openings in the coastline up to twice this wide (m) are closed.
+        marsh_width: Patches of ink narrower than this (m) are lines, not marsh.
+
+    Returns:
+        (water, marsh) masks.
+    """
+    inside = np.ones(ink.shape, bool) if inside is None else np.asarray(inside, bool)
+    steps = max(1, round(gap / cell))
+    coast = ndimage.gaussian_filter(ink, 12 / cell) > threshold
+    coast = ndimage.binary_closing(coast, iterations=steps) | ~inside
+    bodies, _ = ndimage.label(ndimage.binary_erosion(~coast, iterations=steps))
+    found = [bodies[row, col] for row, col in seeds]
+    if 0 in found:
+        raise ValueError(f"Seeds on ink, or within {gap:g} m of it: {[s for s, k in zip(seeds, found) if k == 0]}")
+    # Grow back what the erosion took, and on to the middle of the coastline
+    water = ndimage.binary_dilation(np.isin(bodies, found), iterations=steps + max(1, round(32 / cell))) & inside
+    # Marsh symbols are close-set dashes: join them, and what is still narrow is a line
+    patches = ndimage.binary_closing(ndimage.gaussian_filter(ink, 8 / cell) > 1.5 * threshold,
+                                     iterations=max(1, round(32 / cell)))
+    marsh = ndimage.binary_opening(patches, iterations=max(1, round(marsh_width / 2 / cell))) & inside & ~water
+    return water, marsh
+
+
 def measure_shifts(ink, dem, transform, window: int = 300, max_shift: float = 480.0,
                    min_relief: float = 0.03) -> Shifts:
     """Match contour ink to the slope of dem, window by window.
