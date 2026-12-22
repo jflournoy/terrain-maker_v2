@@ -8,7 +8,8 @@ also irons out the bends that a canyon or a pass forced on the road.
 This module smooths by an amount that depends on the terrain. Each stretch of road is
 scored for how far the ground dictates its line (canyon walls, a hillside bench, a ridge
 top, a pass). Open ground gets long, calm curves; dictated stretches keep their shape, and
-their bends can be exaggerated a little so the reason for them reads at a glance.
+their bends can be exaggerated a little so the reason for them reads at a glance. Where a
+road winds up a grade, the surveyed line itself is the story, so nearly all of it is kept.
 
 All coordinates are in a projected CRS in metres, shared by the roads and the DEM.
 
@@ -66,7 +67,8 @@ def route_centerlines(lines, *, merge_m=60.0, cell_m=20.0, min_length_m=2000.0):
 
     Args:
         lines: Coordinate arrays (n, 2) in metres, all from the same route.
-        merge_m: Half the largest gap to close between carriageways.
+        merge_m: Half the largest gap to close between carriageways; one value, or one per
+            line. Keep it small for undivided roads, or tight switchbacks fuse.
         cell_m: Working raster cell; the result is accurate to about one cell.
         min_length_m: Drop pieces shorter than this (ramps, interchange loops).
 
@@ -82,7 +84,8 @@ def route_centerlines(lines, *, merge_m=60.0, cell_m=20.0, min_length_m=2000.0):
 
     if not lines:
         raise ValueError("No lines given")
-    shape = union_all([LineString(l) for l in lines]).buffer(merge_m)
+    merge = np.broadcast_to(np.asarray(merge_m, dtype=float), len(lines))
+    shape = union_all([LineString(l).buffer(m) for l, m in zip(lines, merge)])
     left, bottom, right, top = shape.bounds
     left, top = left - 2 * cell_m, top + 2 * cell_m
     w = int(np.ceil((right - left) / cell_m)) + 2
@@ -141,7 +144,8 @@ def _sample(dem, transform, x, y):
 
 def _side_relief(xy, dem, transform, reach_m, step_m=50.0):
     """Road elevation, and greatest rise and fall within reach on each side of it."""
-    t = np.gradient(ndimage.gaussian_filter1d(xy, 3, axis=0, mode="nearest"), axis=0)
+    t = np.gradient(ndimage.gaussian_filter1d(
+        xy, 150.0 / np.hypot(*np.diff(xy, axis=0).T).mean(), axis=0, mode="nearest"), axis=0)
     t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
     normal = np.column_stack([-t[:, 1], t[:, 0]])
     z = _sample(dem, transform, *xy.T)
@@ -177,6 +181,36 @@ def terrain_control(xy, dem, transform, *, reach_m=600.0, relief_m=(25.0, 100.0)
     return ndimage.gaussian_filter1d(c, blend_m / 2 / spacing, mode="nearest")
 
 
+def climb_winding(xy, dem, transform, *, window_m=1500.0, turn_deg_km=(70.0, 160.0),
+                  climb_m_km=(12.0, 30.0)):
+    """How far each point is part of a winding climb, from 0 to 1.
+
+    Both must hold over the window: the road turns a lot for its length, and it gains or
+    loses height steadily. City grids turn without climbing; straight grades climb without
+    turning; neither scores.
+
+    Args:
+        xy: Evenly spaced road points (n, 2), from resample_line.
+        window_m: Length of road over which turning and climbing are averaged.
+        turn_deg_km: Turning, in degrees per km, where the score starts and is complete.
+            Freeways run about 20-60; mountain grades 100-300.
+        climb_m_km: Height change, in metres per km, where it starts and is complete.
+    """
+    spacing = np.hypot(*np.diff(xy, axis=0).T).mean()
+    # Raster centerlines carry one-cell jitter, which would count as turning
+    line = ndimage.gaussian_filter1d(xy, 40.0 / spacing, axis=0, mode="nearest")
+    d = np.gradient(line, axis=0)
+    turn = np.abs(np.gradient(np.unwrap(np.arctan2(d[:, 1], d[:, 0]))))
+    z = ndimage.gaussian_filter1d(_sample(dem, transform, *xy.T), 150.0 / spacing, mode="nearest")
+    climb = np.abs(np.gradient(z))
+
+    def score(per_step, limits):
+        per_km = ndimage.gaussian_filter1d(per_step, window_m / 4 / spacing, mode="nearest") * 1000 / spacing
+        return np.clip((per_km - limits[0]) / (limits[1] - limits[0]), 0, 1)
+
+    return score(np.degrees(turn), turn_deg_km) * score(climb, climb_m_km)
+
+
 def _whittaker(xy, wavelength_m, spacing, pinned):
     """Second-difference penalized smoother with a wavelength per point.
 
@@ -193,16 +227,18 @@ def _whittaker(xy, wavelength_m, spacing, pinned):
     return np.column_stack([spsolve(A.tocsc(), fidelity * xy[:, k]) for k in (0, 1)])
 
 
-def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0, exaggerate=0.35,
-                 max_shift_m=400.0, pins=None):
+def stylize_road(xy, control, winding=None, *, open_m=8000.0, dictated_m=900.0, detail_m=250.0,
+                 round_m=1200.0, exaggerate=0.35, max_shift_m=400.0, pins=None):
     """Smooth a road hard on open ground and lightly where the terrain dictates it.
 
     Args:
         xy: Evenly spaced road points (n, 2), from resample_line.
         control: Per-point values from terrain_control.
+        winding: Per-point values from climb_winding. None means no winding climbs.
         open_m, dictated_m: Smoothing wavelength where control is 0 and where it is 1:
             bends of that length keep half their amplitude, shorter ones lose more.
-        round_m: Final light smoothing everywhere, so no corner is left sharp.
+        detail_m: Smoothing wavelength where winding is 1; short, to show the surveyed line.
+        round_m: Final light smoothing outside winding climbs, so no corner is left sharp.
         exaggerate: Extra amplitude, as a fraction, for bends the terrain dictates.
         max_shift_m: No point moves farther than this from the surveyed road (on top of any
             shift carried from pins). Smoothing relaxes around any point that would.
@@ -219,6 +255,9 @@ def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0
         return xy.copy()
     if control.min() < 0 or control.max() > 1:
         raise ValueError("control must lie in [0, 1]")
+    winding = np.zeros(len(xy)) if winding is None else np.asarray(winding, dtype=float)
+    if len(winding) != len(xy) or winding.min() < 0 or winding.max() > 1:
+        raise ValueError("winding needs one value in [0, 1] per point")
     step = np.hypot(*np.diff(xy, axis=0).T)
     spacing = step.mean()
     pinned, target = np.zeros(len(xy), dtype=bool), xy.copy()
@@ -227,16 +266,19 @@ def stylize_road(xy, control, *, open_m=8000.0, dictated_m=900.0, round_m=1200.0
         # Carry each pin's displacement along the road, fading, so it is not a jump
         idx = np.nonzero(pinned)[0]
         if len(idx):
-            nearest = idx[np.abs(np.arange(len(xy))[:, None] - idx[None, :]).argmin(axis=1)]
+            nearest = ndimage.distance_transform_edt(~pinned, return_distances=False,
+                                                     return_indices=True)[0]
             fade = np.exp(-0.5 * ((np.arange(len(xy)) - nearest) * spacing / (open_m / 3)) ** 2)
             target = xy + fade[:, None] * (pins[1] - xy)[nearest]
     pinned[[0, -1]] = True
     log_wave = (1 - control) * np.log(open_m) + control * np.log(dictated_m)
+    log_wave = (1 - winding) * log_wave + winding * np.log(detail_m)
+    rounding = round_m ** (1 - winding) * detail_m ** winding
     trend = _whittaker(target, np.full(len(xy), open_m), spacing, pinned)
     for _ in range(60):
         smooth = _whittaker(target, np.exp(log_wave), spacing, pinned)
         out = smooth + exaggerate * control[:, None] * (smooth - trend)
-        out = _whittaker(out, np.full(len(xy), round_m), spacing, pinned)
+        out = _whittaker(out, rounding, spacing, pinned)
         shift = np.hypot(*(out - target).T)
         if shift.max() <= max_shift_m:
             return out
@@ -264,8 +306,8 @@ def stylize_network(roads, dem, transform, *, join_m=1000.0, beside_m=125.0, sha
         style: Passed to stylize_road.
 
     Returns:
-        List of dicts with "surveyed" (with any extension), "styled" and "control", in
-        input order.
+        List of dicts with "surveyed" (with any extension), "styled", "control" and
+        "winding", in input order.
     """
     from scipy.spatial import cKDTree
 
@@ -298,9 +340,88 @@ def stylize_network(roads, dem, transform, *, join_m=1000.0, beside_m=125.0, sha
                 if not mask[end] and gap <= spacing:
                     mask[end] = True
                     targets[end] = after[near]
-        done.append({"surveyed": xy, "control": control,
-                     "styled": stylize_road(xy, control, pins=(mask, targets), **style)})
+        winding = climb_winding(xy, dem, transform)
+        done.append({"surveyed": xy, "control": control, "winding": winding,
+                     "styled": stylize_road(xy, control, winding, pins=(mask, targets), **style)})
     return done
+
+
+def road_coverage(lines, widths_m, transform, shape, *, supersample=4):
+    """Fraction of each grid cell covered by roads, for coloring roads on the mesh.
+
+    Args:
+        lines: Road point arrays (n, 2) in the grid's CRS.
+        widths_m: Drawn width of each: one value, or one per point to taper along the road.
+        transform, shape: The grid, usually the DEM's.
+        supersample: Sub-cells per side; edges are smooth to 1 / supersample**2.
+
+    Returns:
+        float32 array in [0, 1].
+    """
+    from rasterio import Affine
+    from rasterio.features import rasterize
+    from shapely import LineString
+
+    from terrain_maker.terrain._memory import check_memory
+
+    if len(lines) != len(widths_m):
+        raise ValueError(f"{len(lines)} lines but {len(widths_m)} widths")
+    if not lines:
+        return np.zeros(shape, dtype=np.float32)
+    h, w = shape
+    check_memory(h * w * supersample ** 2, 1, "road coverage raster")
+    shapes = []
+    for xy, width in zip(lines, widths_m):
+        width = np.broadcast_to(np.asarray(width, dtype=float), len(xy))
+        if np.ptp(width) == 0:
+            shapes.append(LineString(xy).buffer(width[0] / 2))
+        else:
+            shapes += [LineString(xy[k:k + 2]).buffer((width[k] + width[k + 1]) / 4)
+                       for k in range(len(xy) - 1)]
+    fine = rasterize(shapes, out_shape=(h * supersample, w * supersample),
+                     transform=transform * Affine.scale(1 / supersample), dtype="uint8")
+    return fine.reshape(h, supersample, w, supersample).mean(axis=(1, 3), dtype=np.float32)
+
+
+def grade_roads(dem, transform, lines, *, width_m=150.0, shoulder_m=120.0, max_cut_m=20.0):
+    """Cut and fill the terrain so roads lie on a level bench, as built roads do.
+
+    The bench catches the light in a render, so a road across a slope reads as part of it.
+
+    Args:
+        dem: Elevation in metres. It is not modified.
+        lines: Road point arrays (n, 2) in the DEM's CRS.
+        width_m: Width of the flat bench.
+        shoulder_m: Distance beyond its edge over which the ground returns to natural.
+        max_cut_m: Largest change in height. Generalized roads stray from the real
+            roadbed, and without a limit they would trench through spurs.
+
+    Returns:
+        New elevation array, same shape.
+    """
+    from rasterio.features import rasterize
+    from scipy.spatial import cKDTree
+    from shapely import LineString
+
+    if not lines:
+        return dem.copy()
+    points, heights = [], []
+    for xy in lines:
+        fine = resample_line(xy, 20.0)
+        points.append(fine)
+        heights.append(ndimage.gaussian_filter1d(_sample(dem, transform, *fine.T), 150.0 / 20.0,
+                                                 mode="nearest"))
+    reach = width_m / 2 + shoulder_m
+    near = rasterize([LineString(l).buffer(reach) for l in lines],
+                     out_shape=dem.shape, transform=transform, dtype="uint8").astype(bool)
+    rows, cols = np.nonzero(near)
+    x, y = transform * (cols + 0.5, rows + 0.5)
+    gap, at = cKDTree(np.vstack(points)).query(np.column_stack([x, y]))
+    t = np.clip(1 - (gap - width_m / 2) / shoulder_m, 0, 1)
+    change = np.clip(np.concatenate(heights)[at] - dem[near], -max_cut_m, max_cut_m)
+    out = dem.copy()
+    out[near] += (t * t * (3 - 2 * t) * change).astype(dem.dtype)
+    return out
 
 
 def find_passes(xy, dem, transform, *, reach_m=1200.0, min_climb_m=60.0, min_wall_m=40.0):

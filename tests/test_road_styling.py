@@ -5,7 +5,8 @@ import pytest
 from rasterio.transform import from_origin
 
 from terrain_maker.terrain.road_styling import (
-    find_passes, resample_line, route_centerlines, stylize_network, stylize_road, terrain_control)
+    climb_winding, find_passes, grade_roads, resample_line, road_coverage, route_centerlines,
+    stylize_network, stylize_road, terrain_control)
 
 CELL = 50.0
 T = from_origin(0, 20_000, CELL, CELL)
@@ -55,6 +56,47 @@ def test_smoothing_wavelength_is_the_half_amplitude_point():
     road = wiggly(4000, amplitude=40)
     out = stylize_road(road, np.zeros(len(road)), open_m=4000)
     assert amplitude(out) == pytest.approx(20, rel=0.05)
+
+
+def test_winding_needs_both_turning_and_climbing():
+    bends = wiggly(800, amplitude=200)
+    straight = resample_line([[3000, 10_000], [37_000, 10_000]], 50)
+    slope = 0.08 * X
+    middle = slice(60, -60)
+    assert climb_winding(bends, slope, T)[middle].min() > 0.9
+    assert climb_winding(bends, np.zeros(X.shape), T).max() == 0
+    assert climb_winding(straight, slope, T).max() < 0.01
+
+
+def test_winding_climbs_keep_the_surveyed_line():
+    road = resample_line(wiggly(800, amplitude=120), 25)
+    kept = stylize_road(road, np.ones(len(road)), np.ones(len(road)), exaggerate=0)
+    lost = stylize_road(road, np.ones(len(road)), exaggerate=0)
+    assert amplitude(kept) > 0.9 * 120
+    assert amplitude(lost) < 0.5 * 120
+
+
+def test_coverage_measures_road_area():
+    # Oblique, so sub-cell edges average out instead of all rounding the same way
+    road = np.array([[1000.0, 10_000.0], [9000.0, 12_345.0]])
+    c = road_coverage([road], [120.0], T, X.shape)
+    assert 0 <= c.min() and c.max() <= 1
+    length = np.hypot(8000, 2345)
+    assert c.sum() * CELL ** 2 == pytest.approx(length * 120 + np.pi * 60 ** 2, rel=0.03)
+    line = resample_line(road, 50)
+    taper = road_coverage([line], [np.linspace(40, 200, len(line))], T, X.shape)
+    assert taper[:, 150:].sum() > 2 * taper[:, 20:50].sum()
+
+
+def test_grading_levels_the_road_and_leaves_the_rest():
+    road = resample_line([[3000, 10_000], [37_000, 10_000]], 50)
+    hillside = 0.3 * Y
+    out = grade_roads(hillside, T, [road], width_m=200, shoulder_m=150, max_cut_m=100)
+    bench = np.abs(Y - 10_000) < 100
+    inside = (X > 4000) & (X < 36_000)
+    assert np.ptp(out[bench & inside]) < 1
+    assert np.array_equal(out[np.abs(Y - 10_000) > 260], hillside[np.abs(Y - 10_000) > 260])
+    assert np.abs(grade_roads(hillside, T, [road], max_cut_m=5) - hillside).max() <= 5 + 1e-6
 
 
 def test_exaggeration_grows_dictated_bends():
