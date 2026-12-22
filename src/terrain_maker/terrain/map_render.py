@@ -1,8 +1,9 @@
 """
-Straight-down map renders, and where any point on the ground lands in the image.
+Map renders, and where any point on the ground lands in the image.
 
-render_map wraps the usual scene (one terrain, orthographic camera overhead, sky and sun, flat
-background) and returns a MapImage, which places labels and lines drawn on top of the render.
+render_map looks straight down (one terrain, orthographic camera, sky and sun, flat background)
+and returns a MapImage. render_view looks across the terrain in perspective and returns a
+ViewImage. Both place labels and lines drawn on top of the render.
 """
 
 import json
@@ -12,12 +13,13 @@ from pathlib import Path
 import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Vector
 from pyproj import Transformer
 
 from terrain_maker.terrain.materials import apply_colormap_material
 from terrain_maker.terrain.rendering import render_scene_to_file, setup_render_settings
 from terrain_maker.terrain.scene_setup import (
-    clear_scene, create_background_plane, frame_camera_to_objects, setup_hdri_lighting)
+    clear_scene, create_background_plane, frame_camera_to_objects, setup_camera, setup_hdri_lighting)
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,73 @@ class MapImage:
         return cls(**json.loads(Path(path).read_text()))
 
 
+class ViewImage:
+    """Maps points on or above the ground to pixels (x right, y down) in a perspective render.
+
+    Attributes:
+        matrix: 3x4 array; (u, v, w) = matrix @ [x, y, height, 1], and pixels = (u / w, v / w).
+        crs: CRS of x and y. Heights are in the terrain's own units, after its transforms.
+        size: Image (width, height) in pixels.
+    """
+
+    def __init__(self, matrix, crs: str, size):
+        self.matrix = np.asarray(matrix, dtype=float).reshape(3, 4)
+        self.crs = crs
+        self.size = tuple(int(v) for v in size)
+        self._from_lonlat = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+
+    def xyz(self, x, y, height) -> np.ndarray:
+        """Pixels of projected coordinates and heights; NaN behind the camera."""
+        x, y, height = np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in (x, y, height)))
+        uvw = np.stack([x, y, height, np.ones_like(x)], axis=-1) @ self.matrix.T
+        w = np.where(uvw[..., 2:] > 0, uvw[..., 2:], np.nan)
+        return uvw[..., :2] / w
+
+    def lonlat(self, lon, lat, height) -> np.ndarray:
+        """Pixels of WGS84 coordinates and heights."""
+        return self.xyz(*self._from_lonlat.transform(lon, lat), height)
+
+    def save(self, path):
+        Path(path).write_text(json.dumps(
+            {"matrix": self.matrix.tolist(), "crs": self.crs, "size": self.size}))
+
+    @classmethod
+    def load(cls, path):
+        return cls(**json.loads(Path(path).read_text()))
+
+
+def _world_from_map(terrain, mesh):
+    """4x4 matrix from (x, y, height, 1) in the terrain's CRS and units to Blender's world."""
+    info = terrain.data_layers["dem"]
+    rows, cols = np.asarray(terrain.y_valid), np.asarray(terrain.x_valid)
+    pick = np.linspace(0, len(rows) - 1, 400).astype(int)
+    x, y = info["transformed_transform"] * (cols[pick] + 0.5, rows[pick] + 0.5)
+    here = np.column_stack([x, y, info["transformed_data"][rows[pick], cols[pick]]]).astype(float)
+    there = np.array([mesh.matrix_world @ mesh.data.vertices[int(k)].co for k in pick])
+    mid, span = here.mean(axis=0), np.abs(here - here.mean(axis=0)).max(axis=0)
+    if span.min() == 0:
+        raise ValueError("The terrain is flat, so heights cannot be placed")
+    design = np.column_stack([(here - mid) / span, np.ones(len(here))])
+    fit, *_ = np.linalg.lstsq(design, there, rcond=None)
+    worst = np.abs(design @ fit - there).max() / np.ptp(there, axis=0).max()
+    if worst > 1e-3:
+        raise RuntimeError(f"The mesh is not a scaled copy of the map (off by {worst:.2%})")
+    linear = (fit[:3] / span[:, None]).T
+    out = np.eye(4)
+    out[:3, :3], out[:3, 3] = linear, fit[3] - linear @ mid
+    return out
+
+
+def _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
+                      sun_intensity, sky_strength):
+    setup_hdri_lighting(sun_elevation=sun_elevation, sun_rotation=sun_azimuth,
+                        sun_intensity=sun_intensity, sky_strength=sky_strength, air_density=0.3)
+    setup_render_settings(use_gpu=use_gpu, samples=samples, use_denoising=True, denoiser="OPENIMAGEDENOISE")
+    if render_scene_to_file(output_path=path, width=width, height=height, file_format="PNG",
+                            color_mode="RGB", save_blend_file=False) is None:
+        raise RuntimeError(f"Rendering {path} failed; see the log")
+
+
 def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 100.0,
                height_scale: float = 10.0, sun_elevation: float = 35.0, sun_azimuth: float = 315.0,
                sun_intensity: float = 0.14, sky_strength: float = 0.25, samples: int = 48,
@@ -132,12 +201,54 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
     apply_colormap_material(mesh.data.materials[0], terrain_material=material)
     camera = frame_camera_to_objects([mesh], width=width, height=height, padding=padding)
     create_background_plane(camera, [mesh], color=background, flat_color=True)
-    setup_hdri_lighting(sun_elevation=sun_elevation, sun_rotation=sun_azimuth,
-                        sun_intensity=sun_intensity, sky_strength=sky_strength, air_density=0.3)
-    setup_render_settings(use_gpu=use_gpu, samples=samples, use_denoising=True, denoiser="OPENIMAGEDENOISE")
-    if render_scene_to_file(output_path=path, width=width, height=height, file_format="PNG",
-                            color_mode="RGB", save_blend_file=False) is None:
-        raise RuntimeError(f"Rendering {path} failed; see the log")
+    _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
+                      sun_intensity, sky_strength)
     image = MapImage.from_render(terrain, mesh, camera, width, height)
     image.save(path.with_suffix(".map.json"))
+    return image
+
+
+def render_view(terrain, path, width: int, height: int, *, look_at, heading: float = 0.0,
+                pitch: float = 35.0, distance: float, focal_length: float = 50.0,
+                scale_factor: float = 100.0, height_scale: float = 10.0,
+                sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
+                sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell",
+                use_gpu: bool = False, **mesh_options) -> ViewImage:
+    """Render a perspective view across a terrain, replacing whatever is in the Blender scene.
+
+    Nothing is drawn behind the terrain, so the background is black.
+
+    Args:
+        terrain: Terrain with its transforms applied and color mapping set.
+        path: PNG to write. The ViewImage is saved beside it as <name>.view.json.
+        look_at: (x, y) in the terrain's CRS, at height 0, that lands in the image center.
+        heading: Compass direction the camera faces, in degrees (90 looks east).
+        pitch: Degrees the camera looks below the horizon.
+        distance: From the camera to look_at, in CRS units (usually metres).
+        Other arguments are as in render_map.
+
+    Returns:
+        ViewImage placing map coordinates and heights in the render.
+    """
+    path = Path(path)
+    clear_scene()
+    mesh = terrain.create_mesh(scale_factor=scale_factor, height_scale=height_scale, center_model=True,
+                               **{"boundary_extension": False, **mesh_options})
+    apply_colormap_material(mesh.data.materials[0], terrain_material=material)
+    world = _world_from_map(terrain, mesh)
+    target = (world @ [*look_at, 0, 1])[:3]
+    h, p = np.radians([heading, pitch])
+    facing = world[:3, :2] @ [np.sin(h), np.cos(h)]
+    scale = np.linalg.norm(facing)
+    facing = facing / scale * np.cos(p) - np.array([0, 0, np.sin(p)])
+    turn = Vector(facing).to_track_quat("-Z", "Y").to_euler()
+    camera = setup_camera(turn, target - facing * distance * scale, 1.0, focal_length=focal_length)
+    _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
+                      sun_intensity, sky_strength)
+    bpy.context.view_layer.update()
+    clip = np.array(camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=width, y=height)
+                    @ camera.matrix_world.inverted()) @ world
+    to_px = np.array([[width / 2, 0, 0, width / 2], [0, -height / 2, 0, height / 2], [0, 0, 0, 1]])
+    image = ViewImage(to_px @ clip, str(terrain.data_layers["dem"]["transformed_crs"]), (width, height))
+    image.save(path.with_suffix(".view.json"))
     return image

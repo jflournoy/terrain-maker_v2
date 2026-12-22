@@ -190,24 +190,57 @@ def test_map_image_refuses_a_perspective_view():
         MapImage.from_points(xy, [[0, 100], [100, 100], [20, 0], [80, 0]], UTM, (100, 100))
 
 
-def test_render_map_places_a_landmark_where_it_is_drawn(tmp_path):
+def _landmark_terrain(tf):
+    """A plain with one red block, on cells 50-55 across and 10-15 down."""
     from terrain_maker.terrain.core import Terrain, flip_raster
-    from terrain_maker.terrain.map_render import render_map
 
     dem = np.zeros((60, 80), np.float32)
     dem[10:16, 50:56] = 1.0
-    tf = Affine(100, 0, 480000, 0, -100, 3650000)
     terrain = Terrain(dem, tf, dem_crs=UTM)
     terrain.add_transform(flip_raster(axis="horizontal"))
     terrain.apply_transforms()
     terrain.set_color_mapping(
         lambda z: np.stack([255 * (z > 0.5), 0 * z, 0 * z], -1).astype(np.uint8), source_layers=["dem"])
-    path = tmp_path / "map.png"
-    ground = render_map(terrain, path, 320, 240, samples=4, height_scale=0.1)
+    return terrain
+
+
+def _redness(path):
     red = np.asarray(Image.open(path).convert("RGB")).astype(float)
     red = red[..., 0] - red[..., 2]
-    red = np.where(red > red.max() / 2, red, 0)
+    return np.where(red > red.max() / 2, red, 0)
+
+
+def _red_center(path):
+    red = _redness(path)
     y, x = np.indices(red.shape) + 0.5
-    drawn = np.array([(x * red).sum(), (y * red).sum()]) / red.sum()
-    assert np.allclose(ground.cells(53, 13, tf), drawn, atol=2.5)
+    return np.array([(x * red).sum(), (y * red).sum()]) / red.sum()
+
+
+def test_render_map_places_a_landmark_where_it_is_drawn(tmp_path):
+    from terrain_maker.terrain.map_render import render_map
+
+    tf = Affine(100, 0, 480000, 0, -100, 3650000)
+    terrain = _landmark_terrain(tf)
+    path = tmp_path / "map.png"
+    ground = render_map(terrain, path, 320, 240, samples=4, height_scale=0.1)
+    assert np.allclose(ground.cells(53, 13, tf), _red_center(path), atol=2.5)
     assert (tmp_path / "map.map.json").exists()
+
+
+def test_render_view_places_a_landmark_where_it_is_drawn(tmp_path):
+    from terrain_maker.terrain.map_render import ViewImage, render_view
+
+    tf = Affine(100, 0, 480000, 0, -100, 3650000)
+    path = tmp_path / "view.png"
+    view = render_view(_landmark_terrain(tf), path, 320, 240, samples=4, height_scale=0.1,
+                       look_at=tf * (40, 30), heading=60, pitch=40, distance=9000, focal_length=40)
+    corners = [tf * (c, r) for c in (50.5, 55.5) for r in (10.5, 15.5)]
+    top, foot = (np.array([view.xyz(x, y, h) for x, y in corners]) for h in (1.0, 0.0))
+    rows, cols = np.nonzero(_redness(path))
+    assert np.allclose([cols.min(), cols.max() + 1], [top[:, 0].min(), top[:, 0].max()], atol=4)
+    assert np.allclose([rows.min(), rows.max() + 1], [top[:, 1].min(), foot[:, 1].max()], atol=4)
+    assert np.allclose(view.xyz(*(tf * (40, 30)), 0), (160, 120), atol=0.5)
+    x, y = tf * (40, 30)
+    assert np.isnan(view.xyz(x - 20000, y - 12000, 0)).all()
+    again = ViewImage.load(tmp_path / "view.view.json")
+    assert np.allclose(again.matrix, view.matrix)
