@@ -1,14 +1,15 @@
 #!/usr/bin/env python
 """
-No Other Way: twelve stretches of road around San Diego whose route the land decides.
+The Way Through: how the land around San Diego shapes its roads, old and new.
 
-A small map shows where they are; each close-up is a tilted block of terrain along one stretch,
-turned so that the road runs across the picture.
+A map shows the whole road system and picks out twelve stretches; each close-up is a tilted
+block of terrain along one of them, turned so that the road runs across the picture. Where a
+stretch replaced an older road, what is left of that one is drawn as a white dashed line.
 
 Requires bpy, networkx, pyarrow and a network connection the first time. Usage:
-    python examples/san_diego_no_other_way.py
-    python examples/san_diego_no_other_way.py --only s6 cp     # re-render some close-ups
-    python examples/san_diego_no_other_way.py --compose-only
+    python examples/san_diego_the_way_through.py
+    python examples/san_diego_the_way_through.py --only s6 cp     # re-render some close-ups
+    python examples/san_diego_the_way_through.py --compose-only
 """
 
 import argparse
@@ -19,9 +20,8 @@ from typing import NamedTuple, Optional, Tuple
 
 import networkx as nx
 import numpy as np
-import pyarrow as pa
-import pyarrow.compute as pc
 import shapely
+import shapely.ops
 from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio import Affine
@@ -45,12 +45,12 @@ from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import grade_roads, resample_line, road_coverage  # noqa: E402
 
 BBOX = (32.52, -117.33, 33.54, -115.96)   # south, west, north, east
-DATA_DIR = project_root / "data" / "san_diego_no_other_way"
+DATA_DIR = project_root / "data" / "san_diego_the_way_through"
 ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
-PITCH = 47.0
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
 ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.08, .08, .10), (.36, .76, .72), (.45, .85, .80), (.3, .3, .32)
+OLD_RGB = (1.0, 0.99, 0.95)
 
 
 class Stretch(NamedTuple):
@@ -62,22 +62,30 @@ class Stretch(NamedTuple):
     flip: Optional[bool] = None   # which side to look from; None: the lower side
     river: Optional[str] = None   # a river to draw as a line
     aspect: float = 0.776         # picture height / width; above 1 the sides are cropped
+    pitch: float = 47.0           # how steeply the camera looks down
+    old: Tuple[str, ...] = ()     # names or "network|number" of the road it replaced
+    old_note: str = ""
 
 
 STRETCHES = {
-    "cp": Stretch("US:I|15", (33.405, -117.158), (33.482, -117.143), "Interstate 15",
-                  "The gap that holds the Border Patrol checkpoint", flip=False),
+    "cp": Stretch("US:I|15", (33.390, -117.167), (33.482, -117.143), "Interstate 15",
+                  "The gap that holds the Border Patrol checkpoint", flip=False,
+                  old=("US:US:Historic|395", "Rainbow Valley Boulevard", "Rainbow Canyon Road"),
+                  old_note="US 395 through Rainbow Canyon, until the late 1940s"),
     "mv": Stretch("US:I|8", (32.757, -117.225), (32.783, -117.085), "Interstate 8",
-                  "Mission Valley, beside the San Diego River", river="San Diego River"),
+                  "Mission Valley, beside the San Diego River", river="San Diego River",
+                  old=("US:US:Historic|80",), old_note="US 80 on the mesa, bypassed in 1953"),
     "mg": Stretch("Mission Gorge Road", (32.785, -117.095), (32.842, -117.01), "Mission Gorge Road",
                   "Through the hills with the San Diego River", river="San Diego River"),
     "tp": Stretch("North Torrey Pines Road", (32.9335, -117.2605), (32.893, -117.243), "N Torrey Pines Road",
-                  "Over the lagoon and up to the mesa"),
+                  "Over the lagoon and up to the mesa",
+                  old=("Torrey Pines Park Road",), old_note="the 1915 coast highway, bypassed in 1933"),
     "sp": Stretch("US:CA|78", (33.09, -117.01), (33.045, -116.875), "Highway 78", "San Pasqual Valley to Ramona"),
     "s6": Stretch("US:CA:CR|S6", (33.283, -116.905), (33.325, -116.87), "South Grade Road, S6",
                   "Up Palomar Mountain", aspect=1.0),
-    "s78": Stretch("US:CA|78", (33.0785, -116.602), (33.098, -116.475), "Highway 78",
-                   "Banner Grade, Julian to the desert floor", flip=False),
+    "s78": Stretch("US:CA|78", (33.0785, -116.602), (33.069, -116.543), "Highway 78",
+                   "Banner Grade, Julian down to Banner", flip=True, pitch=60.0, aspect=0.9,
+                   old=("Old Banner Toll Road Trail",), old_note="the 1870s toll road, now a trail"),
     "s22": Stretch("US:CA:CR|S22", (33.205, -116.515), (33.252, -116.375), "Montezuma Grade, S22",
                    "Ranchita to Borrego Springs"),
     "s1": Stretch("US:CA:CR|S1", (32.84, -116.49), (32.96, -116.50), "Sunrise Highway, S1", "Along the Laguna crest"),
@@ -86,7 +94,9 @@ STRETCHES = {
     "s2": Stretch("US:CA:CR|S2", (33.03, -116.43), (32.90, -116.26), "Great Southern Overland, S2",
                   "Box Canyon and the old stage route"),
     "i8e": Stretch("US:I|8", (32.617, -116.17), (32.742, -115.985), "Interstate 8",
-                   "In-Ko-Pah Gorge, down to the desert"),
+                   "In-Ko-Pah Gorge, down to the desert",
+                   old=("US:US:Historic|80", "Old Highway 80", "In-Ko-Pah Park Road", "Mountain Springs Road",
+                        "Abandoned US 80"), old_note="what is left of US 80"),
 }
 
 to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
@@ -106,13 +116,20 @@ class Features:
                                      DATA_DIR / f"{kind}_{OVERTURE_RELEASE}.parquet")
 
         table = get("transportation", "segment", ["geometry", "class", "subclass", "routes", "names"])
-        self.lines, self.tags = [], []
-        for road in table.filter(pc.is_in(table["class"], value_set=pa.array(MAIN_ROADS))).to_pylist():
-            if road["subclass"] == "link":
+        replaced = {tag for s in STRETCHES.values() for tag in s.old}
+        self.lines, self.tags, self.classes, self.old = [], [], [], {tag: [] for tag in replaced}
+        for road in table.select(["geometry", "class", "subclass", "routes", "names"]).to_pylist():
+            tags = {f"{r['network']}|{r['ref']}" for r in road["routes"] or []} | {(road["names"] or {}).get("primary")}
+            main = road["class"] in MAIN_ROADS and road["subclass"] != "link"
+            if not main and not tags & replaced:
                 continue
-            self.lines.append(utm(shapely.from_wkb(road["geometry"])))
-            self.tags.append({f"{r['network']}|{r['ref']}" for r in road["routes"] or []}
-                             | {(road["names"] or {}).get("primary")})
+            line = utm(shapely.from_wkb(road["geometry"]))
+            for tag in tags & replaced:   # old roads survive as anything from highways to trails
+                self.old[tag].append(line)
+            if main:
+                self.lines.append(line)
+                self.tags.append(tags)
+                self.classes.append(road["class"])
         self.road_index = shapely.STRtree(self.lines)
         self.water, self.rivers = [], {}
         for body in get("base", "water", ["geometry", "subtype", "names"]).to_pylist():
@@ -183,6 +200,16 @@ def block_dem(tf, shape, cell):
     return dem, shapely.Polygon(corners)
 
 
+def dashes(lines, on_m, off_m):
+    """Pieces of lines, on_m long and off_m apart, with lines that meet joined first."""
+    merged = shapely.line_merge(shapely.union_all(lines))
+    pieces = []
+    for line in getattr(merged, "geoms", [merged]):
+        for start in np.arange(0, line.length, on_m + off_m):
+            pieces.append(shapely.get_coordinates(shapely.ops.substring(line, start, min(start + on_m, line.length))))
+    return pieces
+
+
 def paint(rgb, cover, color, opacity=1.0):
     part = opacity * np.clip(cover, 0, 1)[..., None]
     return rgb * (1 - part) + np.array(color) * part
@@ -221,25 +248,35 @@ def render_close_up(name, features, path, width, samples, cells):
         raise RuntimeError(f"No {stretch.river} near {stretch.title}")
     water = [to_local(shapely.make_valid(features.water[i])) for i in features.water_index.query(outline)]
     road_m = max(chord / 130, 2.2 * cell)
+    # Leave out where the old road is under the new one
+    beside = shapely.LineString(route).buffer(1.2 * road_m)
+    old = [shapely.difference(shapely.LineString(xy), to_local(beside))
+           for tag in stretch.old for line in features.old[tag] for xy in clip(line)]
+    old = [part for line in old for part in getattr(line, "geoms", [line]) if part.length > 0]
+    if stretch.old and not old:
+        raise RuntimeError(f"No {stretch.old} near {stretch.title}")
+    old = dashes(old, 5 * road_m, 2.6 * road_m) if old else []
 
     def cover(lines, line_m):
         return road_coverage(lines, [line_m] * len(lines), local, shape)
 
     graded = grade_roads(dem, local, main, width_m=road_m, shoulder_m=road_m, max_cut_m=25)
     layers = {"water": (rasterize(water, out_shape=shape, transform=local) if water else np.zeros(shape)).astype(np.float32),
-              "others": cover(others, 0.28 * road_m), "river": cover(river, 0.9 * road_m), "main": cover(main, road_m)}
+              "others": cover(others, 0.28 * road_m), "river": cover(river, 0.9 * road_m), "main": cover(main, road_m),
+              "old_edge": cover(old, 1.35 * road_m), "old": cover(old, 0.75 * road_m)}
 
-    def colors(z, water, others, river, main):
+    def colors(z, water, others, river, main, old_edge, old):
         rgb = shoreline_colormap(z / ELEV_SCALE, np.zeros(z.shape), **roads_map.COLORS) / 255.0
         rgb = paint(paint(rgb, water, WATER_RGB), others, OTHER_RGB, 0.35)
-        return (paint(paint(rgb, river, RIVER_RGB), main, ROAD_RGB) * 255).astype(np.uint8)
+        rgb = paint(paint(paint(rgb, river, RIVER_RGB), old_edge, ROAD_RGB, 0.45), old, OLD_RGB)
+        return (paint(rgb, main, ROAD_RGB) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, local, UTM_CRS, colors, layers, target_vertices=int(1.1 * dem.size),
                                 elevation_scale=ELEV_SCALE)
     # Aim at the middle of the block's surface rather than of its sea level
-    lift, tilt, across = float(np.median(dem)) * EXAGGERATION, np.radians(PITCH), shape[1] * cell
+    lift, tilt, across = float(np.median(dem)) * EXAGGERATION, np.radians(stretch.pitch), shape[1] * cell
     render_perspective(terrain, path, width, round(width * stretch.aspect),
-                       look_at=(across / 2, shape[0] * cell / 2 + lift / np.tan(tilt)), pitch=PITCH,
+                       look_at=(across / 2, shape[0] * cell / 2 + lift / np.tan(tilt)), pitch=stretch.pitch,
                        distance=2.6 * across + lift / np.sin(tilt), focal_length=74,
                        height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples, sun_elevation=34,
                        sun_azimuth=300, sun_intensity=.10, sky_strength=.17, boundary_extension=True)
@@ -247,17 +284,22 @@ def render_close_up(name, features, path, width, samples, cells):
 
 
 def render_overview(features, path, width, samples):
-    """The small map, with nothing on it but the chosen stretches."""
+    """The map of the whole road system, with the chosen stretches picked out."""
     dem, tf, _ = tile_dem(BBOX, 12, UTM_CRS, 40.0, TILE_CACHE, resampling=Resampling.average,
                           path=DATA_DIR / "dem_40m.tif")
     sea = detect_ocean_mask(dem, 1.0, borders=("left",), min_island_cells=3000).astype(np.float32)
     routes = [features.route(s) for s in STRETCHES.values()]
     graded = grade_roads(np.where(sea > 0, 0, dem), tf, routes, width_m=300, shoulder_m=150, max_cut_m=30)
-    layers = {"roads": road_coverage(routes, [520.0] * len(routes), tf, dem.shape), "sea": sea}
+    drawn_m = {"motorway": 300.0, "trunk": 240.0, "primary": 170.0, "secondary": 110.0, "tertiary": 70.0}
+    layers = {"system": road_coverage([shapely.get_coordinates(line) for line in features.lines],
+                                      [drawn_m[c] for c in features.classes], tf, dem.shape),
+              "edge": road_coverage(routes, [1000.0] * len(routes), tf, dem.shape),
+              "roads": road_coverage(routes, [560.0] * len(routes), tf, dem.shape), "sea": sea}
 
-    def colors(z, roads, sea):
-        return (paint(shoreline_colormap(z / ELEV_SCALE, sea, **roads_map.COLORS) / 255.0, roads, (.07, .06, .09))
-                * 255).astype(np.uint8)
+    def colors(z, system, edge, roads, sea):
+        rgb = shoreline_colormap(z / ELEV_SCALE, sea, **roads_map.COLORS) / 255.0
+        rgb = paint(paint(rgb, system, roads_map.ROAD_RGB, 0.7), edge, OLD_RGB, 0.85)
+        return (paint(rgb, roads, (.07, .06, .09)) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, tf, UTM_CRS, colors, layers, target_vertices=6_000_000, elevation_scale=ELEV_SCALE)
     render_map(terrain, path, width, round(width * dem.shape[0] / dem.shape[1]), height_scale=7.5, samples=samples,
@@ -266,7 +308,7 @@ def render_overview(features, path, width, samples):
 
 def compose(folder, stretches, width=4500):
     """Title and overview on top, then the close-ups three to a row."""
-    margin, gap, columns, caption = 170, 90, 3, 300
+    margin, gap, columns, caption = 170, 90, 3, 360
     cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
     blocks = []
     for name in STRETCHES:
@@ -297,9 +339,15 @@ def compose(folder, stretches, width=4500):
         d.text((x, y), str(i + 1), font=font("-SemiBold", 38), fill=(*PAPER, 215), anchor="mm")
     poster.paste(veil, mask=veil)
     d = ImageDraw.Draw(poster)
-    d.text((margin, 150), "NO\nOTHER\nWAY", font=font("Display-Bold", 430), fill=PAPER, spacing=10)
-    d.text((margin + 8, 1650), "Around San Diego, the land\ndecides where the road goes.", font=font("-Light", 92),
+    d.text((margin, 150), "THE\nWAY\nTHROUGH", font=font("Display-Bold", 340), fill=PAPER, spacing=10)
+    d.text((margin + 8, 1330), "How the land around San Diego\nshapes its roads, old and new.", font=font("-Light", 88),
            fill=PAPER, spacing=26)
+    d.line([margin + 8, 1760, margin + 208, 1760], fill=(0, 0, 0), width=22)
+    d.rectangle([margin + 2, 1743, margin + 214, 1777], outline=MUTED, width=2)
+    for x in (0, 76, 152):
+        d.line([margin + 8 + x, 1850, margin + 56 + x, 1850], fill=PAPER, width=16)
+    d.text((margin + 250, 1760), "The road today", font=font("-Regular", 50), fill=PAPER, anchor="lm")
+    d.text((margin + 250, 1850), "The road before it", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     y = top
     for row, height in enumerate(heights):
         for col in range(columns):
@@ -312,15 +360,19 @@ def compose(folder, stretches, width=4500):
             d.text((x + 100, base + 76), s.note, font=font("-Regular", 44), fill=PAPER)
             d.text((x + 100, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
                    "straight line", font=font("-Light", 44), fill=MUTED)
+            if s.old_note:
+                for k in range(3):
+                    d.line([x + 102 + 30 * k, base + 218, x + 120 + 30 * k, base + 218], fill=PAPER, width=8)
+                d.text((x + 206, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
         y += height + caption
     d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "
-           "wider than life. Data: Overture Maps, Terrain Tiles.", font=font("-Regular", 38), fill=MUTED)
+           "wider than life. Old roads are shown where they survive. Data: Overture Maps, Terrain Tiles.", font=font("-Regular", 38), fill=MUTED)
     return poster
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_no_other_way")
+    p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_the_way_through")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last renders again")
     p.add_argument("--only", nargs="+", choices=[*STRETCHES, "overview"], help="Render just these again")
     p.add_argument("--close-up-width", type=int, default=1700)
@@ -348,7 +400,7 @@ def main():
         print(f"Still to render before the poster can be laid out: {missing}")
         return 0
     poster = compose(folder, stretches)
-    out = folder / "san_diego_no_other_way.png"
+    out = folder / "san_diego_the_way_through.png"
     poster.save(out)
     print(f"Poster: {out} {poster.size}")
     return 0

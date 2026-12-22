@@ -1,0 +1,92 @@
+"""Scanned maps: joining sheets on a grid, and finding how far a survey sits from the ground."""
+
+import numpy as np
+import pytest
+import rasterio
+from rasterio.transform import from_origin
+from scipy import ndimage
+
+from terrain_maker.terrain.scanned_maps import (
+    Sheet, Shifts, contour_ink, fit_shift, load_sheets, measure_shifts, paper_color)
+
+CELL = 8.0
+GRID = from_origin(480000, 3630000, CELL, CELL)
+SHAPE = (900, 900)
+
+
+@pytest.fixture(scope="module")
+def ground():
+    rng = np.random.default_rng(4)
+    rough = ndimage.gaussian_filter(rng.normal(size=SHAPE), 18)
+    return (rough / rough.std() * 45 + 200).astype(np.float32)
+
+
+def survey(dem, east, north, interval=8.0):
+    """A paper map of dem with brown contours, drawn (east, north) metres away from the truth."""
+    level = np.floor(dem / interval)
+    line = (np.diff(level, axis=0, prepend=level[:1]) != 0) | (np.diff(level, axis=1, prepend=level[:, :1]) != 0)
+    line = ndimage.shift(line.astype(np.float32), (-north / CELL, east / CELL), order=0, mode="nearest")
+    paper, ink = np.array([.96, .92, .78], np.float32), np.array([.70, .42, .22], np.float32)
+    return paper + (ink - paper) * line[..., None]
+
+
+def test_a_displaced_survey_is_moved_back(ground):
+    rgb = survey(ground, east=-160, north=-96)
+    shifts = measure_shifts(contour_ink(rgb, paper_color(rgb)), ground, GRID)
+    (east, north), rms = fit_shift(shifts, GRID, SHAPE)
+    assert np.abs(east - 160).max() < 24 and np.abs(north - 96).max() < 24
+    assert rms < 16
+
+
+def test_one_wild_window_does_not_change_the_fit():
+    x, y = (a.ravel() for a in np.meshgrid(np.arange(5) * 1000.0 + 480500, 3629500 - np.arange(5) * 1000.0))
+    east, north = np.full(25, 150.0), np.full(25, 180.0)
+    east[7], north[7] = -400, 300
+    (e, n), rms = fit_shift(Shifts(x, y, east, north, np.full(25, 0.6)), GRID, (50, 50))
+    np.testing.assert_allclose(e, 150, atol=1e-2)
+    np.testing.assert_allclose(n, 180, atol=1e-2)
+    assert rms < 1e-6
+
+
+def test_disagreeing_windows_are_refused():
+    n = np.arange(6.0)
+    with pytest.raises(ValueError, match="too few"):
+        fit_shift(Shifts(n, n, n * 300, -n * 300, np.full(6, 0.6)), GRID, (5, 5))
+
+
+def test_flat_ground_has_nothing_to_match():
+    with pytest.raises(ValueError, match="relief"):
+        measure_shifts(np.ones((400, 400)), np.zeros((400, 400)), GRID)
+
+
+@pytest.fixture
+def sheets(tmp_path):
+    """Two sheets that meet at 32.75 N, red to the north and blue to the south, with margins."""
+    out = []
+    for name, south, color in (("north", 32.75, (200, 0, 0)), ("south", 32.50, (0, 0, 200))):
+        path = tmp_path / f"{name}.tif"
+        with rasterio.open(path, "w", driver="GTiff", width=300, height=300, count=3, dtype="uint8",
+                           crs="EPSG:4267", transform=from_origin(-117.30, south + 0.30, 0.0012, 0.0012)) as dst:
+            for band, value in enumerate(color):
+                dst.write(np.full((300, 300), value, np.uint8), band + 1)
+        out.append(Sheet(str(path), (south, -117.25, south + 0.25, -117.0)))
+    return out
+
+
+def test_sheets_are_cut_at_their_frames_and_joined(sheets):
+    grid, shape = from_origin(-117.27, 32.80, 0.001, 0.001), (100, 60)
+    rgb = load_sheets(sheets, grid, shape, "EPSG:4267")
+    assert np.isnan(rgb[:, :19]).all()                    # west of the frame
+    assert (rgb[:49, 21:, 0] > .7).all() and (rgb[51:, 21:, 2] > .7).all()
+
+
+def test_moving_a_map_north_moves_its_join(sheets):
+    grid, shape = from_origin(-117.20, 32.80, 0.001, 0.001), (100, 20)
+    move = np.zeros(shape), np.full(shape, 0.02)
+    rgb = load_sheets(sheets, grid, shape, "EPSG:4267", move)
+    assert (rgb[:29, :, 0] > .7).all() and (rgb[31:, :, 2] > .7).all()
+
+
+def test_a_sheet_off_the_grid_is_an_error(sheets):
+    with pytest.raises(ValueError, match="does not reach"):
+        load_sheets(sheets, from_origin(-110, 40, 0.001, 0.001), (10, 10), "EPSG:4267")

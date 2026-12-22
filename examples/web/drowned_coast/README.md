@@ -15,7 +15,7 @@ projections, and the warming at which global tipping points could be crossed.
 
 "Hundred-year storm" fills the dry channels with their estimated 1-in-100-year peak flow, small
 creeks first. It needs `storm.png`, written after the heightmap by
-`python examples/san_diego_dry_rivers.py --storm-dir examples/web/drowned_coast`.
+`python examples/san_diego_river_whiplash.py --storm-dir examples/web/drowned_coast`.
 
 The terrain is not a fixed mesh. The page loads the elevation as an image and builds the
 mesh on the GPU every frame: a quadtree of 32×32 patches, finer near the camera, whose

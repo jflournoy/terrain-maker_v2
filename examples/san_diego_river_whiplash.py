@@ -1,6 +1,10 @@
 #!/usr/bin/env python
 """
-Dry Rivers: where San Diego's water goes in a big storm, and which of it people do not expect.
+River Whiplash: where water goes when a dry region gets a big storm, and which of it people do not
+expect.
+
+The name echoes "hydroclimate whiplash", the term of Daniel Swain and colleagues for fast swings
+between very dry and very wet (https://doi.org/10.1038/s43017-024-00624-z).
 
 Seen from over the ocean, with streets and buildings: the rivers people know, FEMA's 100-year
 and 500-year flood zones, and "hidden" channels, which carry a serious flow in a 100-year storm
@@ -13,9 +17,9 @@ and dams. This is not a hazard map. FEMA and USGS data stop at the border, so Me
 Also writes storm.png, the 100-year flows in the web viewer (--storm-dir).
 
 Requires bpy, pyarrow and a network connection the first time. Usage:
-    python examples/san_diego_dry_rivers.py
-    python examples/san_diego_dry_rivers.py --compose-only
-    python examples/san_diego_dry_rivers.py --storm-dir examples/web/drowned_coast
+    python examples/san_diego_river_whiplash.py
+    python examples/san_diego_river_whiplash.py --compose-only
+    python examples/san_diego_river_whiplash.py --storm-dir examples/web/drowned_coast
 """
 
 import argparse
@@ -62,7 +66,7 @@ MIN_KM2 = 0.7
 
 CITY_BBOX = (32.50, -117.30, 33.00, -116.80)
 CITY_CELL_M = 15.0
-DATA_DIR = project_root / "data" / "san_diego_dry_rivers"
+DATA_DIR = project_root / "data" / "san_diego_river_whiplash"
 NHD_STREAMS = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/6"
 MIN_FLOW = 5.0         # m3/s in the 100-year storm
 NEAR_CHANNEL_M = 30.0
@@ -324,7 +328,7 @@ def compose(render, view, counts):
     image = np.asarray(glow(render, w / 4200)).astype(np.float32)
     fade = px(420)
     image[:fade] *= np.linspace(0, 1, fade)[:, None, None] ** 1.3
-    poster = Image.new("RGB", (w, render.height + top + px(760)))
+    poster = Image.new("RGB", (w, render.height + top + px(800)))
     poster.paste(Image.fromarray(image.astype(np.uint8)), (0, top))
 
     labels, shadow = [], Image.new("L", poster.size)
@@ -350,9 +354,9 @@ def compose(render, view, counts):
     for text, at, face, color, anchor in labels:
         d.text(at, text, font=face, fill=color, anchor=anchor)
 
-    d.text((margin, px(130)), "DRY RIVERS", font=font("Display-Bold", 250), fill=INK)
-    d.text((margin, px(430)), "Many of these streams sit dry for most of the year.\n"
-           "This is where the water goes in a big storm.", font=font("-Light", 74), fill=INK, spacing=px(16))
+    d.text((margin, px(130)), "RIVER WHIPLASH", font=font("Display-Bold", 250), fill=INK)
+    d.text((margin, px(430)), "In a dry region, many streams sit empty most of the year.\n"
+           "Then one big storm fills them, and the ground around them.", font=font("-Light", 74), fill=INK, spacing=px(16))
     y = top + render.height + px(70)
     legend = [((205, 242, 255), "Known rivers", "Named creeks and rivers on\nthe national stream map"),
               ((70, 150, 240), f"{counts['zone100']:,} buildings", "in FEMA's 100-year flood zone:\na 1-in-100 chance every year"),
@@ -368,13 +372,14 @@ def compose(render, view, counts):
     d.text((margin, y + px(470)), "Orange channels are modeled from the shape of the land: at least 5 m³/s in a 100-year flood, "
            "not on a named stream. The model leaves out storm drains, so this is not a hazard map.\nCounts cover the US side of "
            "32.50–33.00° N, 117.30–116.80° W. Heights ×4. Data: FEMA NFHL, USGS NHD and peak-flow equations, PRISM, WorldClim, "
-           "Overture Maps, Terrain Tiles.", font=font("-Regular", 36), fill=MUTED, spacing=px(12))
+           "Overture Maps, Terrain Tiles.\nThe title echoes “hydroclimate whiplash”, climate scientist Daniel Swain's term for fast swings "
+           "between very dry and very wet (Swain et al. 2025).", font=font("-Regular", 36), fill=MUTED, spacing=px(12))
     return poster
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_dry_rivers")
+    p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_river_whiplash")
     p.add_argument("--compose-only", action="store_true", help="Redraw the lettering on the last render")
     p.add_argument("--storm-dir", type=Path, help="Only write storm.png for the web viewer whose "
                    "heightmap is in this folder")
@@ -398,7 +403,7 @@ def main():
         return 0
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    render = args.output_dir / "dry_rivers_render.png"
+    render = args.output_dir / "river_whiplash_render.png"
     counted = args.output_dir / "counts.json"
     if args.compose_only:
         view, counts = ViewImage.load(render.with_suffix(".view.json")), json.loads(counted.read_text())
@@ -414,7 +419,7 @@ def main():
                                   pitch=args.pitch, distance=args.distance_km * 1000,
                                   focal_length=args.focal_length, **roads_map.light(args))
     poster = compose(Image.open(render).convert("RGB"), view, counts)
-    out = args.output_dir / "san_diego_dry_rivers.png"
+    out = args.output_dir / "san_diego_river_whiplash.png"
     poster.save(out)
     print(f"Map: {out} {poster.size}")
     return 0
