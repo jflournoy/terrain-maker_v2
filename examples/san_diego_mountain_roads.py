@@ -210,7 +210,8 @@ def road_layers(roads, dem, tf, which):
 def map_colors(dem_scaled, minor, major):
     """Land by elevation, with roads as a warm tint of the ground they cross."""
     t = np.clip(dem_scaled / ELEV_SCALE / 1900.0, 0, 1) ** 0.8
-    rgb = LAND_CMAP(t)[..., :3]
+    # High ground is held back from white, so the pale roads still show on it
+    rgb = LAND_CMAP(t)[..., :3] * (1 - 0.42 * t)[..., None]
     for cover, tint in ((minor, ROAD_RGB), (major, INTERSTATE_RGB)):
         a = ROAD_ALPHA * np.clip(cover, 0, 1)[..., None]
         rgb = rgb * (1 - a) + np.array(tint) * a
@@ -282,9 +283,9 @@ def main():
     p.add_argument("--samples", type=int, default=48)
     p.add_argument("--width", type=int, default=3200)
     p.add_argument("--height", type=int, default=1984)
-    p.add_argument("--sun-elevation", type=float, default=32.0)
-    p.add_argument("--sun-intensity", type=float, default=0.2)
-    p.add_argument("--sky-strength", type=float, default=0.2)
+    p.add_argument("--sun-elevation", type=float, default=42.0)
+    p.add_argument("--sun-intensity", type=float, default=0.14)
+    p.add_argument("--sky-strength", type=float, default=0.25)
     p.add_argument("--sun-azimuth", type=float, default=315.0)
     args = p.parse_args()
     args.target_vertices = int(args.target_vertices)
