@@ -13,7 +13,9 @@ from pathlib import Path
 import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
+from PIL import Image
 from pyproj import Transformer
+from scipy import ndimage
 
 from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation
 from terrain_maker.terrain.materials import apply_colormap_material
@@ -165,6 +167,37 @@ class ViewImage:
     @classmethod
     def load(cls, path):
         return cls(**json.loads(Path(path).read_text()))
+
+
+def cut_out(image, threshold: int = 14, trim: float = 1.5):
+    """Lift a render_perspective image off its black background, to lay on paper of any color.
+
+    Only black that reaches the frame counts as background, so dark ground stays solid.
+
+    Args:
+        image: RGB image of terrain on black.
+        threshold: Brightest a background pixel may be in any channel, 0-255.
+        trim: Pixels taken off the edge, where the render blends into black.
+
+    Returns:
+        (RGBA image cropped to the terrain with a smooth edge, (left, top) of the crop).
+    """
+    rgb = np.asarray(image.convert("RGB"))
+    ground = ndimage.binary_fill_holes(rgb.max(axis=2) > threshold)
+    labels, count = ndimage.label(ground)
+    if count == 0:
+        raise ValueError("The image is all background")
+    ground = labels == 1 + np.argmax(np.bincount(labels.ravel())[1:])
+    # Distance to the background gives an edge one pixel wide, without steps
+    inside = ndimage.distance_transform_edt(np.pad(ground, 1))[1:-1, 1:-1]
+    smooth = ndimage.gaussian_filter(np.minimum(inside, 6).astype(np.float32), 0.8)
+    alpha = np.clip(smooth - trim, 0, 1)
+    rows, cols = np.flatnonzero(alpha.any(axis=1)), np.flatnonzero(alpha.any(axis=0))
+    if len(rows) == 0:
+        raise ValueError(f"Nothing is left after trimming {trim} pixels")
+    box = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    rgba = np.dstack([rgb, np.round(255 * alpha).astype(np.uint8)])[box]
+    return Image.fromarray(rgba), (int(cols[0]), int(rows[0]))
 
 
 def _world_from_map(terrain, mesh):

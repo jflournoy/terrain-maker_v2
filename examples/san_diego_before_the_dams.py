@@ -31,13 +31,14 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
+from poster_style import Page  # noqa: E402
 from san_diego_1769 import (  # noqa: E402
-    BG, DATA_DIR, HABITATS, INK, MUTED, RIVER_OPACITY, habitat_layers, plain, river_mouth, streams)
+    DATA_DIR, HABITATS, RIVER_OPACITY, habitat_layers, plain, river_mouth, streams)
 from san_diego_1904 import DATA_DIR as SCAN_DIR, SCANS  # noqa: E402
-from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font, topobathy_grid  # noqa: E402
+from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, topobathy_grid  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.drained_lakes import drain_lake  # noqa: E402
-from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 from terrain_maker.terrain.scanned_maps import Sheet, contour_ink, load_sheets, paper_color, water_ink  # noqa: E402
@@ -244,26 +245,14 @@ def render(path, width, cell, samples):
 
 
 def compose(path):
-    image = Image.open(path).convert("RGB")
-    solid = np.asarray(image).max(axis=2) > 8
-    rows, cols = np.flatnonzero(solid.any(axis=1)), np.flatnonzero(solid.any(axis=0))
-    top, left = rows[0], cols[0]
-    box = (left, top, cols[-1] + 1, rows[-1] + 1)
-    image, mask = image.crop(box), Image.fromarray(solid).crop(box)
-    k = image.width / 4200          # laid out on a page 4400 wide
-
-    def px(v):
-        return round(v * k)
-
-    margin, head, foot = px(100), px(560), px(260)
-    poster = Image.new("RGB", (image.width + 2 * margin, head + image.height + foot), BG)
-    poster.paste(image, (margin, head), mask)
-    d = ImageDraw.Draw(poster)
-    d.text((margin - px(12), px(90)), "SAN DIEGO, 1769", font=_font("InterDisplay-Bold.otf", px(330)), fill=INK)
-    d.multiline_text((margin, poster.height - px(195)), "An approximation. Faint outlines show where today's reservoirs and filled shore are.\n"
-                     "Valleys: USGS surveys of 1901\N{EN DASH}03. Shore: U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN). Seafloor: USGS CoNED, today's. Also Overture Maps, Terrain Tiles. "
-                     f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}.", font=_font("Inter-Regular.otf", px(44)), fill=MUTED, spacing=px(16))
-    return poster
+    image, _ = cut_out(Image.open(path))
+    page = Page.around(image.width, image.height)
+    page.image.paste(image, (page.margin, page.top), image)
+    page.heading("San Diego, 1769")
+    return page.finish(page.bottom + page.px(13), "An approximation. Faint outlines show where today's reservoirs and filled shore are.\n"
+               "Valleys: USGS surveys of 1901\N{EN DASH}03. Shore: U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN). "
+               "Seafloor: USGS CoNED, today's. Also Overture Maps, Terrain Tiles. "
+               f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}.")
 
 
 def main():

@@ -36,13 +36,14 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
+from poster_style import INK, MUTED, Page  # noqa: E402
 from san_diego_drowned_coast import (  # noqa: E402
-    MAIN_ROADS, OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font)
+    MAIN_ROADS, OVERTURE_RELEASE, TILE_CACHE, UTM_CRS)
 from terrain_maker.terrain.color_mapping import shoreline_colormap  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import bbox_tiles, tile_block, tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
 from terrain_maker.terrain.map_render import (  # noqa: E402
-    MapImage, render_map, render_perspective, terrain_from_grid)
+    MapImage, cut_out, render_map, render_perspective, terrain_from_grid)
 from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import grade_roads, resample_line, road_coverage  # noqa: E402
 
@@ -50,7 +51,7 @@ BBOX = (32.52, -117.33, 33.54, -115.96)   # south, west, north, east
 DATA_DIR = project_root / "data" / "san_diego_the_way_through"
 ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
-BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
+GROUND_KEY = (164, 48, 104)   # the close-ups' ground, behind the roads in the key
 WATER_RGB, RIVER_RGB, OTHER_RGB = (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
 WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (14, 12, 16)
 OLD_EDGE = (255, 253, 248)   # a thin white edge keeps the dark road clear of dark land
@@ -509,7 +510,7 @@ def lay_bands(image, lines, width, opacity, shadow=0.0, color=(255, 255, 255), h
 def finished_close_up(folder, name):
     """A close-up with its roads laid over it, cropped to the block."""
     image = Image.open(folder / f"{name}.png").convert("RGB")
-    ground_cover = np.asarray(image).max(axis=2) > 14
+    ground, (left, top) = cut_out(image)
     roads = json.loads((folder / f"{name}.roads.json").read_text())
     # See-through, and lit and shaded like the ground they lie on
     width = THINNER * roads["width"]
@@ -520,20 +521,30 @@ def finished_close_up(folder, name):
     lay_bands(image, roads["old"], 1.4 * width, EDGE_OPACITY, color=lit_edge, hollow=0.85 * width)
     lay_bands(image, roads["old"], 0.85 * width, OLD_OPACITY, color=OLD_KEY)
     lay_bands(image, roads["today"], 0.9 * width, NEW_OPACITY, color=lit_new)
-    image = np.asarray(image) * ground_cover[..., None]
-    rows, cols = np.nonzero(ground_cover)
-    return Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])
+    image = image.crop((left, top, left + ground.width, top + ground.height))
+    image.putalpha(ground.getchannel("A"))
+    return image
+
+
+def road_swatch(size, old):
+    """How a road looks on the close-ups, on a chip of their ground."""
+    chip = Image.new("RGB", size, GROUND_KEY)
+    d, middle, wide = ImageDraw.Draw(chip), size[1] / 2, size[1] * (0.34 if old else 0.26)
+    if old:
+        d.rectangle([0, middle - 0.72 * wide, size[0], middle + 0.72 * wide], fill=OLD_EDGE)
+    d.rectangle([0, middle - wide / 2, size[0], middle + wide / 2], fill=OLD_KEY if old else NEW_KEY)
+    return chip
 
 
 def compose(folder, stretches, whole_roads, names, first=1, width=4500):
     """One page: title and overview on top, then the named close-ups three to a row, numbered from first."""
-    margin, gap, columns, caption = 170, 90, 3, 360
+    margin, gap, columns, caption = round(width * Page.MARGIN / 1000), 90, 3, 360
     cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
     blocks = []
     for name in names:
         image = finished_close_up(folder, name)
         image = image.resize((cell_w, round(image.height * cell_w / image.width)), Image.LANCZOS)
-        blocks.append((image, Image.fromarray((np.asarray(image).max(axis=2) > 14).astype(np.uint8) * 255)))
+        blocks.append(image)
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
     land = overview.copy()
@@ -546,57 +557,49 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 0.0, shadow=0.7)
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 1.0, color=land)
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, HIGHLIGHT_OPACITY, color=NEW_KEY)
-    map_w = 2350
+    map_w = 2280
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
-    heights = [max(b.height for b, _ in blocks[i:i + columns]) for i in range(0, len(blocks), columns)]
-    map_x, map_y = width - margin - map_w, 170
+    heights = [max(b.height for b in blocks[i:i + columns]) for i in range(0, len(blocks), columns)]
+    map_x, map_y = width - margin - map_w, 200
     top = map_y + overview.height + 140
-    poster = Image.new("RGB", (width, top + sum(heights) + len(heights) * caption + 170), BG)
+    page = Page(width, top + sum(heights) + len(heights) * caption - Page(width, 0).top)
+    poster, d = page.image, page.draw
     poster.paste(overview, (map_x, map_y))
-
-    def font(name, size):
-        return _font(f"Inter{name}.otf", size)
-
     veil = Image.new("RGBA", poster.size)
-    d = ImageDraw.Draw(veil)
+    pen = ImageDraw.Draw(veil)
     for i, name in enumerate(names, first):
         x, y = np.array(ground.lonlat(*to_lonlat.transform(*stretches[name]["middle"]))) * k + (map_x + 52, map_y - 40)
-        d.ellipse([x - 30, y - 30, x + 30, y + 30], fill=(*BG, 120))
-        d.text((x, y), str(i), font=font("-SemiBold", 38), fill=(*PAPER, 215), anchor="mm")
+        pen.ellipse([x - 32, y - 32, x + 32, y + 32], fill=(13, 9, 17, 130))
+        pen.text((x, y - 2), str(i), font=page.font(10.5, 500), fill=(255, 250, 242, 235), anchor="mm")
     poster.paste(veil, mask=veil)
-    d = ImageDraw.Draw(poster)
-    d.text((margin, 150), "THE\nWAY\nTHROUGH", font=font("Display-Bold", 340), fill=PAPER, spacing=10)
-    d.text((margin + 8, 1330), "How the land around San Diego\nshapes its roads, old and new.", font=font("-Light", 88),
-           fill=PAPER, spacing=26)
-    d.line([margin + 8, 1760, margin + 208, 1760], fill=NEW_KEY, width=22)
-    d.line([margin + 8, 1850, margin + 208, 1850], fill=OLD_KEY, width=22)
-    d.rectangle([margin + 2, 1833, margin + 214, 1867], outline=OLD_EDGE, width=5)
-    d.text((margin + 250, 1760), "The road today", font=font("-Regular", 50), fill=PAPER, anchor="lm")
-    d.text((margin + 250, 1850), "The road before it", font=font("-Regular", 50), fill=PAPER, anchor="lm")
-    d.line([margin + 8, 1940, margin + 208, 1940], fill=WATER_KEY, width=18)
-    d.text((margin + 250, 1940), "Water", font=font("-Regular", 50), fill=PAPER, anchor="lm")
+    for i, word in enumerate(("The", "Way", "Through")):
+        d.text((margin - 14, 470 + 360 * i), word, font=page.font(96, 500), fill=INK, anchor="ls")
+    d.text((margin, 1360), "How the land around San Diego\nshapes its roads, old and new.", font=page.font(23), fill=INK, spacing=26)
+    chip = (190, 64)
+    for i, (key, text) in enumerate((("new", "The road today"), ("old", "The road before it"), ("water", "Water"))):
+        y = 1720 + 100 * i
+        poster.paste(Image.new("RGB", chip, WATER_KEY) if key == "water" else road_swatch(chip, key == "old"), (margin, y))
+        d.text((margin + 235, y + 30), text, font=page.font(page.KEY), fill=INK, anchor="lm")
     y = top
     for row, height in enumerate(heights):
         for col in range(columns):
             i = row * columns + col
-            name, (block, mask), x = names[i], blocks[i], margin + col * (cell_w + gap)
+            name, block, x = names[i], blocks[i], margin + col * (cell_w + gap)
             s = STRETCHES[name]
-            poster.paste(block, (x, y + height - block.height), mask)
-            base = y + height + 34
-            d.text((x, base), str(i + first), font=font("-Light", 66), fill=MUTED)
-            d.text((x + 116, base), s.title, font=font("-SemiBold", 58), fill=PAPER)
-            d.text((x + 116, base + 76), s.note, font=font("-Regular", 44), fill=PAPER)
-            d.text((x + 116, base + 134), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
-                   "straight line", font=font("-Light", 44), fill=MUTED)
+            poster.paste(block, (x, y + height - block.height), block)
+            base = y + height + 78
+            d.text((x, base), str(i + first), font=page.font(17), fill=MUTED, anchor="ls")
+            d.text((x + 116, base), s.title, font=page.font(17, 500), fill=INK, anchor="ls")
+            d.text((x + 116, base + 66), s.note, font=page.font(12.5), fill=INK, anchor="ls")
+            d.text((x + 116, base + 126), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
+                   "straight line", font=page.font(12.5), fill=MUTED, anchor="ls")
             if s.old_note:
-                d.line([x + 118, base + 218, x + 196, base + 218], fill=OLD_KEY, width=18)
-                d.rectangle([x + 112, base + 206, x + 202, base + 230], outline=OLD_EDGE, width=4)
-                d.text((x + 222, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
+                poster.paste(road_swatch((90, 34), True), (x + 116, base + 154))
+                d.text((x + 226, base + 186), s.old_note[0].upper() + s.old_note[1:], font=page.font(11.8), fill=INK, anchor="ls")
         y += height + caption
-    d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "
-           "wider than life. Where today's road replaced the old one, they are drawn side by side. Data: Overture Maps, Terrain Tiles.", font=font("-Regular", 38), fill=MUTED)
-    return poster
+    return page.finish(page.bottom - page.px(2), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn wider "
+               "than life. Where today's road replaced the old one, they are drawn side by side. Data: Overture Maps, Terrain Tiles.")
 
 
 def main():

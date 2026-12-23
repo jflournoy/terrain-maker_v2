@@ -39,6 +39,7 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
+from poster_style import INK, MUTED, PAPER, Page  # noqa: E402
 from san_diego_drowned_coast import ELEV_SCALE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
@@ -55,8 +56,9 @@ DATA_DIR = project_root / "data" / "san_diego_roads"
 PACIFIC, SALTON, OFF_MAP = 1, 2, 3
 LAGUNA_CREST = (32.87, -116.42)
 
-INK = (11, 15, 20)
-PAPER = (236, 232, 222)
+NIGHT = (11, 15, 20)
+CHALK = (236, 232, 222)
+SEA = (221, 227, 233)      # on Ridgelines
 RIVER, RIDGE = "#58b9de", "#e9a854"
 
 
@@ -132,10 +134,10 @@ def trees(args):
     mh = round(mw * (rows.stop - rows.start) / (cols.stop - cols.start))
     size = (args.width, mh + top + bottom)
     fig = Figure(figsize=(mw / 200, mh / 200), dpi=200)
-    fig.patch.set_facecolor(np.array(INK) / 255)
+    fig.patch.set_facecolor(np.array(NIGHT) / 255)
     ax = fig.add_axes([0, 0, 1, 1])
-    ground = np.array(INK) / 255 * (0.75 + 0.75 * hill[..., None])
-    ground[~land] = np.array(INK) / 255 * 0.7
+    ground = np.array(NIGHT) / 255 * (0.75 + 0.75 * hill[..., None])
+    ground[~land] = np.array(NIGHT) / 255 * 0.7
     ax.imshow(np.clip(ground, 0, 1), interpolation="bilinear")
     scale = mw / 3200
     for tree, area, color in ((ridges, ridge_area, RIDGE), (rivers, river_area, RIVER)):
@@ -155,14 +157,14 @@ def trees(args):
     map_path = args.output_dir / "trees_map.png"
     fig.savefig(map_path, facecolor=fig.get_facecolor())
 
-    poster = Image.new("RGB", size, INK)
+    poster = Image.new("RGB", size, NIGHT)
     poster.paste(Image.open(map_path).convert("RGB").resize((mw, mh)), (margin, top))
     d = ImageDraw.Draw(poster)
     muted = (165, 170, 176)
-    d.text((margin, 150), "TWO TREES", font=_font("InterDisplay-Bold.otf", 150), fill=PAPER)
+    d.text((margin, 150), "TWO TREES", font=_font("InterDisplay-Bold.otf", 150), fill=CHALK)
     light_font = _font("Inter-Light.otf", 58)
     x = margin
-    for text, color in (("Every river", RIVER), (" and every ", PAPER), ("ridge", RIDGE), (" around San Diego", PAPER)):
+    for text, color in (("Every river", RIVER), (" and every ", CHALK), ("ridge", RIDGE), (" around San Diego", CHALK)):
         d.text((x, 335), text, font=light_font, fill=color)
         x += d.textlength(text, font=light_font)
 
@@ -173,22 +175,22 @@ def trees(args):
         px = margin + (c - cols.start) / (cols.stop - cols.start) * mw
         py = top + (r - rows.start) / (rows.stop - rows.start) * mh
         if dot:
-            d.ellipse([px - 9, py - 9, px + 9, py + 9], fill=color, outline=INK, width=3)
+            d.ellipse([px - 9, py - 9, px + 9, py + 9], fill=color, outline=NIGHT, width=3)
             px += 22
         d.text((px, py), text, font=_font("Inter-Italic.otf" if italic else "Inter-SemiBold.otf", 38),
-               fill=color, anchor="lm" if dot else "mm", stroke_width=6, stroke_fill=INK, align="center")
+               fill=color, anchor="lm" if dot else "mm", stroke_width=6, stroke_fill=NIGHT, align="center")
 
     place("Pacific Ocean", 32.86, -117.47, "#7f98a8", italic=True)
     place("Salton\nSea", 33.42, -115.985, "#7f98a8", italic=True)
-    place("Toro Peak", 33.5236, -116.4253, PAPER, dot=True)
-    place("San Diego", 32.716, -117.161, PAPER, dot=True)
+    place("Toro Peak", 33.5236, -116.4253, CHALK, dot=True)
+    place("San Diego", 32.716, -117.161, CHALK, dot=True)
     y = top + mh + 70
     body = _font("Inter-Regular.otf", 38)
     for line in ("Rivers gather downhill, toward the Pacific or the Salton Sea. Ridges gather uphill, crest to crest, "
                  "until they all meet at Toro Peak, the highest point here.",
                  "The heaviest gold line is the divide: rain on its west side runs to the ocean, and rain on its "
                  "east side runs into the desert."):
-        d.text((margin, y), line, font=body, fill=PAPER)
+        d.text((margin, y), line, font=body, fill=CHALK)
         y += 58
     d.text((margin, y + 40), "Line weight shows the area gathered. Computed from bare terrain: no dams, pipes or "
            "soaking in. Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). Made with terrain-maker.",
@@ -205,7 +207,7 @@ BASINS = [("Santa Margarita", 33.45, -116.93), ("San Luis Rey", 33.315, -116.93)
 
 
 def basins(args):
-    """Ridgelines alone, drawn only where they part one basin from the next."""
+    """Ridgelines alone, drawn only where they part one basin from the next, in ink on the paper."""
     dem, tf = load_dem()
     pacific, salton = water_bodies(dem)
     sea = pacific | salton
@@ -219,36 +221,35 @@ def basins(args):
     rows, cols = view_window(tf)
     inside = ((lines > (cols.start, rows.start)) & (lines < (cols.stop, rows.stop))).all(axis=(1, 2))
     lines, km2 = lines[keep & inside], km2[keep & inside]
-    margin, top, bottom = 200, 520, 330
-    mw = args.width - 2 * margin
+    mw = round(args.width * (1 - 2 * Page.MARGIN / 1000))
     mh = round(mw * (rows.stop - rows.start) / (cols.stop - cols.start))
-    fig = Figure(figsize=(mw / 200, mh / 200), dpi=200, facecolor=np.array(INK) / 255)
+    fig = Figure(figsize=(mw / 200, mh / 200), dpi=200, facecolor=np.array(PAPER) / 255)
     ax = fig.add_axes([0, 0, 1, 1])
-    ax.imshow(np.where(sea[..., None], np.array([19, 33, 43]) / 255, np.array(INK) / 255), interpolation="bilinear")
+    ax.imshow(np.where(sea[..., None], np.array(SEA) / 255, np.array(PAPER) / 255), interpolation="bilinear")
     rank = np.clip(np.log(km2 / 4) / np.log(1500 / 4), 0, 1)
     order = np.argsort(rank, kind="stable")
     ax.add_collection(LineCollection(lines[order] - 0.5, linewidths=(0.35 + 5.2 * rank ** 1.8)[order] * mw / 3200,
-                                     colors=colormaps["inferno"](0.40 + 0.55 * rank)[order], capstyle="round"))
+                                     colors=colormaps["inferno"](0.80 - 0.62 * rank)[order], capstyle="round"))
     ax.set_xlim(cols.start, cols.stop)
     ax.set_ylim(rows.stop, rows.start)
     ax.axis("off")
     map_path = args.output_dir / "basins_map.png"
     fig.savefig(map_path, facecolor=fig.get_facecolor())
-    poster = Image.new("RGB", (args.width, mh + top + bottom), INK)
+    page = Page.around(mw, mh, "Only the high ground that parts one river from the next. The open space between the lines is the basins.")
+    margin, top, poster, d = page.margin, page.top, page.image, page.draw
     poster.paste(Image.open(map_path).convert("RGB").resize((mw, mh)), (margin, top))
-    d = ImageDraw.Draw(poster)
-    d.text((margin, 150), "RIDGELINES", font=_font("InterDisplay-Bold.otf", 150), fill=PAPER)
-    d.text((margin, 335), "Only the high ground that parts one river from the next. The dark between the lines is the basins.",
-           font=_font("Inter-Light.otf", 58), fill=PAPER)
+    page.heading("Ridgelines")
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     for text, lat, lon in (*BASINS, ("Pacific Ocean", 32.90, -117.47), ("Salton Sea", 33.36, -115.99)):
         c, r = ~tf * to_utm.transform(lon, lat)
         x, y = margin + (c - cols.start) / (cols.stop - cols.start) * mw, top + (r - rows.start) / (rows.stop - rows.start) * mh
-        d.text((x, y), text, font=_font("Inter-SemiBold.otf", 40), fill=PAPER, anchor="mm", stroke_width=7, stroke_fill=INK)
-    d.text((margin, top + mh + 70), "The thicker and brighter the line, the larger the basins it parts. The long bright line "
-           "running north to south is the divide between the Pacific and the desert.", font=_font("Inter-Regular.otf", 38), fill=PAPER)
-    d.text((margin, top + mh + 150), "Smallest basin outlined: 4 km². Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). "
-           "Made with terrain-maker.", font=_font("Inter-Regular.otf", 28), fill=(165, 170, 176))
+        water = text in ("Pacific Ocean", "Salton Sea")
+        d.text((x, y), text, font=page.font(14.5, 400 if water else 500, italic=water), fill=INK, anchor="mm",
+               stroke_width=page.px(2.4), stroke_fill=SEA if water else PAPER)
+    d.text((margin, page.bottom + page.px(12)), "The thicker and darker the line, the larger the basins it parts. The long dark line "
+           "running north to south is the divide between the Pacific and the desert.", font=page.font(13.5), fill=INK)
+    poster = page.finish(page.bottom + page.px(36), "Smallest basin outlined: 4 km². Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). "
+               "Made with terrain-maker.")
     out = args.output_dir / "san_diego_ridgelines.png"
     poster.save(out)
     print(f"Map: {out} {poster.size}")
@@ -315,8 +316,9 @@ def drops(args):
                                     target_vertices=args.target_vertices, elevation_scale=roads_map.ELEV_SCALE)
         ground = render_map(terrain, render, args.width, args.height, **roads_map.light(args))
     relief = Image.open(render).convert("RGB")
-    margin, top, bottom = 200, 520, 460
-    poster = Image.new("RGB", (relief.width + 2 * margin, relief.height + top + bottom), INK)
+    page = Page.around(relief.width, relief.height, "They land side by side on the Laguna crest. "
+                       "One reaches the Pacific. The other never sees the ocean.")
+    margin, top, poster, d = page.margin, page.top, page.image, page.draw
     area = accumulate(tree.flow_direction(), ~sea * (CELL_M ** 2 / 1e6))
     streams = flow_lines(tree, area, args.min_km2, dem)
     far = np.clip(dist.ravel()[streams.cell] / 1000 / FAR_KM, 0, 1)
@@ -326,37 +328,32 @@ def drops(args):
     veil = Image.new("RGBA", relief.size, (0, 0, 0, 0))
     vd = ImageDraw.Draw(veil)
     lines = [[tuple(q) for q in ground.xy(*path.T)] for _, path in routes]
-    for width, color in ((13, (*INK, 120)), (6, (255, 255, 250, 235))):
+    for width, color in ((13, (*NIGHT, 120)), (6, (255, 255, 250, 235))):
         for line in lines:
             vd.line(line, fill=color, width=width, joint="curve")
     relief.paste(veil, (0, 0), veil)
     poster.paste(relief, (margin, top))
-    d = ImageDraw.Draw(poster)
-
-    d.text((margin, 150), "TWO RAINDROPS", font=_font("InterDisplay-Bold.otf", 150), fill=PAPER)
-    d.text((margin, 335), "They land side by side on the Laguna crest. One reaches the Pacific. The other never sees the ocean.",
-           font=_font("Inter-Light.otf", 54), fill=PAPER)
-    bold = _font("Inter-SemiBold.otf", 40)
+    page.heading("Two Raindrops")
+    bold = page.font(16, 500)
     start = np.array(lines[0][0]) + (margin, top)
-    d.ellipse([start[0] - 13, start[1] - 13, start[0] + 13, start[1] + 13], fill="white", outline=INK, width=4)
+    d.ellipse([start[0] - 13, start[1] - 13, start[0] + 13, start[1] + 13], fill="white", outline=NIGHT, width=4)
     # (share of the way along, offset) that keeps each label clear of its line and the frame
     places = ((0.40, (35, 0), "lm"), (0.26, (0, -60), "lm"))
     for (km, _), line, name, (at, off, anchor) in zip(routes, lines, ("the Pacific", "the Salton Sea"), places):
         x, y = np.array(line[int(at * len(line))]) + (margin, top) + off
         d.text((x, y), f"{km:.0f} km to {name}", font=bold, fill="white", anchor=anchor,
-               stroke_width=6, stroke_fill=INK)
-    y = top + relief.height + 80
-    label = _font("Inter-Regular.otf", 36)
+               stroke_width=6, stroke_fill=NIGHT)
+    y = page.bottom + page.px(14)
+    label = page.font(13.5)
     for text, cmap in (("Water that reaches the Pacific", PACIFIC_CMAP), ("Water that ends in the desert", DESERT_CMAP)):
         ramp = (cmap(np.linspace(0, 1, 700))[None, :, :3] * 255).astype(np.uint8).repeat(34, axis=0)
         poster.paste(Image.fromarray(ramp), (margin, y))
-        d.text((margin + 730, y + 17), text, font=label, fill=PAPER, anchor="lm")
+        d.text((margin + 730, y + 17), text, font=label, fill=INK, anchor="lm")
         y += 62
-    d.text((margin, y), "0", font=label, fill=(165, 170, 176))
-    d.text((margin + 700, y), f"{FAR_KM:.0f} km still to go", font=label, fill=(165, 170, 176), anchor="ra")
-    d.text((margin, y + 100), "Line weight shows the area gathered. Paths over bare terrain: no dams, pipes, evaporation or soaking in, so most real drops "
-           "never finish the trip. Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). Made with terrain-maker.",
-           font=_font("Inter-Regular.otf", 28), fill=(165, 170, 176))
+    d.text((margin, y), "0", font=label, fill=MUTED)
+    d.text((margin + 700, y), f"{FAR_KM:.0f} km still to go", font=label, fill=MUTED, anchor="ra")
+    poster = page.finish(y + page.px(24), "Line weight shows the area gathered. Paths over bare terrain: no dams, pipes, evaporation or soaking in, "
+               "so most real drops never finish the trip. Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). Made with terrain-maker.")
     out = args.output_dir / "san_diego_two_raindrops.png"
     poster.save(out)
     print(f"Map: {out} {poster.size}")

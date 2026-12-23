@@ -31,9 +31,10 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
+from poster_style import INK, Page  # noqa: E402
+from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
-from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.scanned_maps import (  # noqa: E402
     Sheet, Shifts, contour_ink, fit_shift, follow_line, load_sheets, mapped_water, measure_shifts, paper_color, water_ink)
@@ -76,7 +77,6 @@ WATER_SEEDS = [(32.655, -117.20), (32.72, -117.205), (32.7279, -117.1859), (32.6
 HERE = (32.71095, -117.16632)    # 500 W Harbor Drive, where the map hangs: a small point of light
 LIGHT_RGB, POINT_R = (255, 252, 240), 3.2
 HEADING, PITCH = 0.0, 56.0
-BG, INK, MUTED = (12, 11, 14), (240, 232, 214), (172, 164, 148)
 # The road from the city by the mission and Murphy Canyon to Poway, which US 395 came to follow in the 1930s
 POWAY_ROAD = [
     (32.94872, -117.06245), (32.92789, -117.05396), (32.91648, -117.05137), (32.89663, -117.05865),
@@ -293,55 +293,42 @@ def compose(path):
     view = ViewImage.load(path.with_suffix(".view.json"))
     facts = json.loads(path.with_suffix(".facts.json").read_text())
     made_km2, style = facts["made_km2"], facts["style"]
-    solid = np.asarray(image).max(axis=2) > 12
-    rows, cols = np.flatnonzero(solid.any(axis=1)), np.flatnonzero(solid.any(axis=0))
-    top, left = rows[0], cols[0]
-    image = image.crop((left, top, cols[-1] + 1, rows[-1] + 1))
-    k = image.width / 4200          # everything is laid out on a page 4400 wide
-
-    def px(v):
-        return round(v * k)
-
-    def font(name, size):
-        return _font(f"Inter{name}.otf", px(size))
-
-    margin, head, foot = px(100), px(800), px(310)
-    at_x = margin
-    poster = Image.new("RGB", (image.width + 2 * margin, head + image.height + foot), BG)
-    poster.paste(image, (at_x, head), Image.fromarray(solid[top:rows[-1] + 1, left:cols[-1] + 1]))
-    x, y = view.lonlat(HERE[1], HERE[0], 0) + (at_x - left, head - top)
+    image, (left, top) = cut_out(image)
+    subtitle = ("The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
+                "About 17,700 people lived here in 1900.")
+    page = Page.around(image.width, image.height, subtitle)
+    page.image.paste(image, (page.margin, page.top), image)
+    page.heading("San Diego, 1904")
+    x, y = view.lonlat(HERE[1], HERE[0], 0) + (page.margin - left, page.top - top)
     # A small point of light on the spot
-    row, col = np.mgrid[:poster.height, :poster.width]
-    away = np.hypot(col - x, row - y) / k
+    row, col = np.mgrid[:page.image.height, :page.image.width]
+    away = np.hypot(col - x, row - y) / (image.width / 4200)
     halo = 0.75 * np.exp(-(away / (2.2 * POINT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * POINT_R)) ** 2)
     light = np.clip(np.maximum(halo, POINT_R + 0.5 - away), 0, 1)
-    poster.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
-    d = ImageDraw.Draw(poster)
-    d.text((margin - px(12), px(90)), "SAN DIEGO, 1904", font=font("Display-Bold", 350), fill=INK)
-    d.multiline_text((margin, px(500)), "The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
-                     "About 17,700 people lived here in 1900.", font=font("-Light", 84), fill=INK, spacing=px(22))
-    y = poster.height - px(225)
+    page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
+
+    d, px = page.draw, page.px
+    x, y, wide, high = page.margin, page.bottom + px(16), px(28), px(15)
     now, then = (tuple(int(v) for v in np.array(t) * (199, 201, 189)) for t in TINTS[style])
-    box = (margin, y, margin + px(120), y + px(66))
-    d.rectangle(box, fill=then)
+    swatch = Image.new("RGB", (wide, high), then)
+    pen = ImageDraw.Draw(swatch)
     if style == "hatch":
-        swatch = Image.new("RGB", (px(120), px(66)), then)
-        pen = ImageDraw.Draw(swatch)
-        for x in range(0, px(200), px(22)):
-            pen.line([x, 0, x - px(66), px(66)], fill=(70, 62, 62), width=px(6))
-        poster.paste(swatch, box[:2])
+        for at in range(0, wide + high, px(5)):
+            pen.line([at, 0, at - high, high], fill=(70, 62, 62), width=px(1.4))
     if style == "line":
-        d.line([margin, y + px(33), margin + px(120), y + px(33)], fill=tuple(int(SHORE_OPACITY * a + (1 - SHORE_OPACITY) * b) for a, b in zip((33, 26, 30), then)), width=px(12))
-    lost = {"line": f"Today's shore. About {made_km2:.0f} km\u00b2 of the old water and marsh is land now"}.get(
-        style, f"Water or marsh then, land today: about {made_km2:.0f} km\u00b2")
-    for x, text in ((margin, lost),) if style == "line" else ((margin, lost), (margin + px(1720), "Water today")):
-        if x != margin:
-            d.rectangle([x, y, x + px(120), y + px(66)], fill=now)
-        d.text((x + px(155), y + px(33)), text, font=font("-SemiBold", 56), fill=INK, anchor="lm")
-    d.text((margin, y + px(100)), f"Map: USGS La Jolla, El Cajon and Cuyamaca (1903) and San Diego (1904, reprinted 1908), surveyed 1901\N{EN DASH}02, moved "
-           f"to fit today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}. Data: Terrain Tiles, Overture Maps.",
-           font=font("-Regular", 42), fill=MUTED)
-    return poster
+        shore = tuple(int(SHORE_OPACITY * a + (1 - SHORE_OPACITY) * b) for a, b in zip((33, 26, 30), then))
+        pen.line([0, high // 2, wide, high // 2], fill=shore, width=px(2.8))
+    keys = [(swatch, f"Today's shore. About {made_km2:.0f} km\u00b2 of the old water and marsh is land now")]
+    if style != "line":
+        keys = [(swatch, f"Water or marsh then, land today: about {made_km2:.0f} km\u00b2"),
+                (Image.new("RGB", swatch.size, now), "Water today")]
+    for picture, text in keys:
+        page.image.paste(picture, (x, y))
+        d.text((x + wide + px(8), y + high // 2), text, font=page.font(page.KEY), fill=INK, anchor="lm")
+        x += px(430)
+    return page.finish(y + px(27), "Map: USGS La Jolla, El Cajon and Cuyamaca (1903) and San Diego (1904, reprinted 1908), surveyed "
+               "1901\N{EN DASH}02, moved to fit today's terrain. "
+               f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}. Data: Terrain Tiles, Overture Maps.")
 
 
 def main():

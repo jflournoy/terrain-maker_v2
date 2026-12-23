@@ -269,3 +269,46 @@ class TestViewVisibility:
         ground[50:52] = 30.0                      # y from 48 to 50
         seen = view.visible([50, 50, 50], [20, 60, 60], [0, 0, 35], ground, from_origin(0, 100, 1, 1))
         assert seen.tolist() == [True, False, True]
+
+
+class TestCutOut:
+    @staticmethod
+    def picture():
+        """A bright block on black, with black ground inside it and a stray speck outside."""
+        rgb = np.zeros((60, 80, 3), np.uint8)
+        rgb[10:50, 20:70] = (180, 120, 60)
+        rgb[25:35, 40:50] = 0
+        rgb[3:5, 3:5] = 200
+        return rgb
+
+    def test_keeps_dark_ground_and_drops_the_background(self):
+        from PIL import Image
+
+        from terrain_maker.terrain.map_render import cut_out
+
+        image, (left, top) = cut_out(Image.fromarray(self.picture()))
+        rgba = np.asarray(image)
+        assert (left, top) == pytest.approx((20, 10), abs=1)
+        assert rgba.shape[:2] == pytest.approx((40, 50), abs=2)
+        assert (rgba[30 - top, 45 - left] == (0, 0, 0, 255)).all()
+
+    def test_on_white_paper_no_dark_edge_is_left(self):
+        from PIL import Image
+
+        from terrain_maker.terrain.map_render import cut_out
+
+        rgb = self.picture()
+        rgb[9, 20:70] = rgb[50, 20:70] = (40, 27, 13)    # the render's soft edge
+        image, at = cut_out(Image.fromarray(rgb))
+        paper = Image.new("RGB", (80, 60), "white")
+        paper.paste(image, at, image)
+        column = np.asarray(paper)[:, 30, 0]
+        assert column.min() >= 178 and column[0] == 255
+
+    def test_empty_picture_raises(self):
+        from PIL import Image
+
+        from terrain_maker.terrain.map_render import cut_out
+
+        with pytest.raises(ValueError, match="background"):
+            cut_out(Image.new("RGB", (20, 20)))

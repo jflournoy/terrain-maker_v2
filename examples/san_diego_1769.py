@@ -23,7 +23,7 @@ import numpy as np
 import pyogrio
 import requests
 import shapely
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 import seaborn as sns
 from matplotlib import colormaps
 from pyproj import Transformer
@@ -34,11 +34,12 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
+from poster_style import INK, MUTED, Page  # noqa: E402
+from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.accumulation import accumulate  # noqa: E402
 from terrain_maker.terrain.hydrology.drainage_tree import drainage_tree  # noqa: E402
-from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 from terrain_maker.terrain.visualization.flow_lines import flow_lines  # noqa: E402
@@ -74,7 +75,6 @@ LAND_FROM, LAND_TO, LAND_TOP_M = .42, .97, 420.0
 MAKO_FLAT, MAKO_MARSH = .95, .5          # flats as the palest water; marsh as this much of it over low land
 OLD_BED_NORTH = 3625000.0        # UTM; T363's other river channel, Tecolote Creek, is north of this
 LAND_LOW, LAND_HIGH = np.array([.085, .085, .11]), np.array([.33, .33, .39])
-BG, INK, MUTED = (9, 7, 13), (250, 240, 228), (176, 160, 178)
 LABELS = [
     ("False Bay", "Mission Bay today", 32.787, -117.2215, (0, .085)),
     ("San Diego River", "It emptied into San Diego\nBay, and later False Bay", 32.7575, -117.1985, (0, .185)),
@@ -270,54 +270,50 @@ def plain(z, lines, rivers, flow, far, land_top_m=LAND_TOP_M, sea_far=SEA_FAR, *
 
 
 def compose(path, wetlands):
-    image = Image.open(path).convert("RGB")
     view = ViewImage.load(path.with_suffix(".view.json"))
-    solid = np.asarray(image).max(axis=2) > 8
-    rows, cols = np.flatnonzero(solid.any(axis=1)), np.flatnonzero(solid.any(axis=0))
-    top, left = rows[0], cols[0]
-    box = (left, top, cols[-1] + 1, rows[-1] + 1)
-    image, mask = image.crop(box), Image.fromarray(solid).crop(box)
-    k = image.width / 3560          # laid out on a page 4500 wide
-
-    def px(v):
-        return round(v * k)
-
-    def font(name, size):
-        return _font(f"Inter{name}.otf", px(size))
-
-    margin, head, foot = px(150), px(930 if wetlands else 620), px(400 if wetlands else 300)
-    page = px(4500) if wetlands else image.width + 2 * margin
-    at_x = page - margin - image.width
-    poster = Image.new("RGB", (page, head + image.height + foot), BG)
-    poster.paste(image, (at_x, head), mask)
-    d = ImageDraw.Draw(poster)
+    image, (left, top) = cut_out(Image.open(path))
     if not wetlands:
-        d.text((margin - px(12), px(130)), "SAN DIEGO, 1769", font=font("Display-Bold", 350), fill=INK)
-        d.text((margin, poster.height - px(190)), "An approximation from the survey of 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), Overture Maps and today's terrain.",
-               font=font("-Regular", 46), fill=MUTED)
-        return poster
-    for title, note, lat, lon, (tx, ty) in LABELS:
-        x, y = view.lonlat(lon, lat, 0) + (at_x - left, head - top)
-        tx, ty = margin + tx, head + ty * image.height
-        end = d.textbbox((tx, ty), title, font=font("-SemiBold", 66))[2]
-        d.line([(end + px(24), ty + px(42)), (x, y)], fill=INK, width=px(5))
-        d.ellipse([x - px(14), y - px(14), x + px(14), y + px(14)], fill=INK, outline=BG, width=px(4))
-        d.text((tx, ty), title, font=font("-SemiBold", 66), fill=INK)
-        d.multiline_text((tx, ty + px(80)), note, font=font("-Regular", 50), fill=MUTED, spacing=px(12))
-    d.text((margin - px(12), px(130)), "THE WETLANDS OF 1769", font=font("Display-Bold", 330), fill=INK)
-    d.multiline_text((margin, px(560)), "San Diego, Kumeyaay land, about when the Spanish arrived: an approximation.\n"
-                     "The bays had not been dredged or filled, and the river ran into San Diego Bay.", font=font("-Light", 84), fill=INK, spacing=px(22))
-    x, y = margin, poster.height - px(290)
-    for key, text in (("water", "Water"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune")):
-        color = next(tuple(int(255 * v) for v in c) for name, _, _, c in HABITATS if name == key)
-        d.rectangle([x, y, x + px(120), y + px(66)], fill=color)
-        d.text((x + px(150), y + px(33)), text, font=font("-SemiBold", 56), fill=INK, anchor="lm")
-        x += px(150) + d.textlength(text, font=font("-SemiBold", 56)) + px(110)
-    d.line([x, y + px(33), x + px(120), y + px(33)], fill=tuple(int(255 * v) for v in FLOW_RGB), width=px(14))
-    d.text((x + px(150), y + px(33)), "Streams that feed them", font=font("-SemiBold", 56), fill=INK, anchor="lm")
-    d.multiline_text((margin, y + px(115)), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth as surveyed.\n"
-                     f"Other rivers: today's courses (Overture Maps). Streams: modeled from today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED, spacing=px(12))
-    return poster
+        page = Page.around(image.width, image.height)
+        page.image.paste(image, (page.margin, page.top), image)
+        page.heading("San Diego, 1769")
+        return page.finish(page.bottom + page.px(13), "An approximation from the survey of 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), "
+                   "Overture Maps and today's terrain.")
+        return page.image
+    subtitle = ("San Diego, Kumeyaay land, about when the Spanish arrived: an approximation.\n"
+                "The bays had not been dredged or filled, and the river ran into San Diego Bay.")
+    page = Page(round(image.width / 0.78), image.height, subtitle)
+    d, px = page.draw, page.px
+    at = (page.image.width - page.margin - image.width, page.top)
+    page.image.paste(image, at, image)
+    page.heading("The Wetlands of 1769")
+    # Leaders are gray on the paper and white on the map
+    leaders = Image.new("L", page.image.size)
+    pen = ImageDraw.Draw(leaders)
+    for title, note, lat, lon, (_, ty) in LABELS:
+        x, y = view.lonlat(lon, lat, 0) + (at[0] - left, at[1] - top)
+        ty = page.top + ty * image.height
+        end = page.margin + d.textlength(title, font=page.font(18, 500))
+        pen.line([(end + px(6), ty + px(12)), (x, y)], fill=255, width=px(1.1))
+        pen.ellipse([x - px(3), y - px(3), x + px(3), y + px(3)], fill=255)
+        d.text((page.margin, ty), title, font=page.font(18, 500), fill=INK)
+        d.multiline_text((page.margin, ty + px(22)), note, font=page.font(13.5), fill=MUTED, spacing=px(2))
+    land = Image.new("L", page.image.size)
+    land.paste(image.getchannel("A"), at)
+    page.image.paste(INK, mask=ImageChops.subtract(leaders, land))
+    page.image.paste((250, 246, 238), mask=ImageChops.darker(leaders, land))
+    x, y, wide, high = page.margin, page.bottom + px(16), px(26), px(14)
+    for key, text in (("water", "Water"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune"),
+                      ("stream", "Streams that feed them")):
+        if key == "stream":
+            d.line([x, y + high / 2, x + wide, y + high / 2], fill=tuple(int(255 * v) for v in FLOW_RGB), width=px(3))
+        else:
+            color = next(tuple(int(255 * v) for v in c) for name, _, _, c in HABITATS if name == key)
+            d.rectangle([x, y, x + wide, y + high], fill=color)
+        d.text((x + wide + px(7), y + high / 2), text, font=page.font(page.KEY), fill=INK, anchor="lm")
+        x += wide + px(32) + round(d.textlength(text, font=page.font(page.KEY)))
+    return page.finish(y + px(27), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth as surveyed.\n"
+               "Other rivers: today's courses (Overture Maps). Streams: modeled from today's terrain. "
+               f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).")
 
 
 def main():
