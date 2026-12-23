@@ -53,6 +53,7 @@ TINTS = {"ghost": ((.42, .66, .76), (.80, .92, .95)),
          "hatch": ((.60, .78, .83), (.88, .93, .92)),
          "line": ((.56, .77, .84), (.56, .77, .84))}
 LINE_RGB = np.array([.13, .10, .12])
+SHORE_OPACITY = 0.6              # today's shore, over the old water
 # Open water in 1904: the ocean, San Diego Bay (three places), False Bay on both sides of Crown Point,
 # and Spanish Bight
 WATER_SEEDS = [(32.655, -117.20), (32.72, -117.205), (32.7279, -117.1859), (32.6782, -117.1346),
@@ -158,7 +159,7 @@ def render(path, width, cell, samples, style):
         # Today's shore, where it runs through what was water
         reach = round(45 / cell)
         near = ndimage.binary_dilation(made > 0.5, iterations=reach) & (np.abs(ndimage.gaussian_filter(water, 14 / cell) - 0.5) < 0.42)
-        pen = np.maximum(pen, ndimage.gaussian_filter(near.astype(np.float32), 0.6) * 0.95)
+        pen = np.maximum(pen, ndimage.gaussian_filter(near.astype(np.float32), 0.6) * SHORE_OPACITY)
     layers = {"pen": pen, "red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water}
 
     water_tint, made_tint = (np.array(t) for t in TINTS[style])
@@ -230,7 +231,7 @@ def compose(path):
             pen.line([x, 0, x - px(66), px(66)], fill=(70, 62, 62), width=px(6))
         poster.paste(swatch, box[:2])
     if style == "line":
-        d.line([margin, y + px(33), margin + px(120), y + px(33)], fill=(33, 26, 30), width=px(12))
+        d.line([margin, y + px(33), margin + px(120), y + px(33)], fill=tuple(int(SHORE_OPACITY * a + (1 - SHORE_OPACITY) * b) for a, b in zip((33, 26, 30), then)), width=px(12))
     lost = {"line": f"Today's shore. About {made_km2:.0f} km\u00b2 of the old water and marsh is land now"}.get(
         style, f"Water or marsh then, land today: about {made_km2:.0f} km\u00b2")
     for x, text in ((margin, lost),) if style == "line" else ((margin, lost), (margin + px(1720), "Water today")):
@@ -250,7 +251,7 @@ def main():
     p.add_argument("--width", type=int, default=4500)
     p.add_argument("--cell", type=float, default=7.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
-    p.add_argument("--made", choices=list(TINTS), default="ghost", help="How to show land that was water or marsh")
+    p.add_argument("--made", choices=list(TINTS), default="line", help="How to show land that was water or marsh")
     args = p.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "render.png"
