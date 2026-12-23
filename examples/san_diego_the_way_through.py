@@ -54,6 +54,7 @@ BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
 ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.95, .94, .92), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
 WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (14, 12, 16)
 OLD_EDGE = (255, 253, 248)   # a thin white edge keeps the dark road clear of dark land
+HIGHLIGHT_M, HIGHLIGHT_OPACITY = 520.0, 0.65   # the close-ups' stretches on the main map
 FEATURED_M = 330.0   # width of the featured roads on the main map
 
 
@@ -478,12 +479,16 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
         blocks.append((image, Image.fromarray((np.asarray(image).max(axis=2) > 14).astype(np.uint8) * 255)))
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
-    lay_bands(overview, [ground.xy(*np.array(stretches[name]["route"]).T) for name in names],
-              900.0 * ground.px_per_unit, 0.5)
+    land = overview.copy()
     # The featured roads stand out from the others along their whole length
     roads = {STRETCHES[name].road for name in names}
     lay_bands(overview, [ground.xy(*np.array(line).T) for road in sorted(roads) for line in whole_roads[road]],
               FEATURED_M * ground.px_per_unit, 0.85, color=(12, 8, 16))
+    # The close-ups' stretches: today's white, see-through, on the land itself rather than on the dark line
+    shown = [ground.xy(*np.array(stretches[name]["route"]).T) for name in names]
+    lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 0.0, shadow=0.7)
+    lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 1.0, color=land)
+    lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, HIGHLIGHT_OPACITY, color=NEW_KEY)
     map_w = 2350
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
