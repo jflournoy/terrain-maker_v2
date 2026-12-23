@@ -34,7 +34,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from poster_style import INK, MUTED, Page  # noqa: E402
+from poster_style import INK, MUTED, Page, save_print  # noqa: E402
 from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.accumulation import accumulate  # noqa: E402
@@ -77,7 +77,7 @@ OLD_BED_NORTH = 3625000.0        # UTM; T363's other river channel, Tecolote Cre
 LAND_LOW, LAND_HIGH = np.array([.085, .085, .11]), np.array([.33, .33, .39])
 LABELS = [
     ("False Bay", "Mission Bay today", 32.787, -117.2215, (0, .085)),
-    ("San Diego River", "It emptied into San Diego\nBay, and later False Bay", 32.7575, -117.1985, (0, .185)),
+    ("San Diego River", "It ran into\nSan Diego Bay", 32.7575, -117.1985, (0, .185)),
     ("Tidal flats", "The airport today", 32.7345, -117.1945, (0, .31)),
     ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, (0, .425)),
     ("Tijuana Estuary", "Still a marsh today", 32.556, -117.122, (0, .80)),
@@ -273,19 +273,13 @@ def compose(path, wetlands):
     view = ViewImage.load(path.with_suffix(".view.json"))
     image, (left, top) = cut_out(Image.open(path))
     if not wetlands:
-        page = Page.around(image, "San Diego, 1769")
-        page.image.paste(image, (page.margin, page.top), image)
-        page.heading()
-        return page.finish(page.bottom + page.px(13), "An approximation from the survey of 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), "
-                   "Overture Maps and today's terrain.")
-        return page.image
-    subtitle = ("San Diego, Kumeyaay land, about when the Spanish arrived: an approximation.\n"
-                "The bays had not been dredged or filled, and the river ran into San Diego Bay.")
-    page = Page(round(image.width / 0.82), image, "The Wetlands of 1769", subtitle)
+        page = Page((24, 20), image, "San Diego, 1769")
+        page.image.paste(image, (page.left, page.top), image)
+        return page.finish("An approximation. U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), Overture Maps, Terrain Tiles.")
+    page = Page((20, 20), image, "The Wetlands of 1769", below=26, widest=850)
     d, px = page.draw, page.px
     at = (page.left, page.top)
     page.image.paste(image, at, image)
-    page.heading()
     # Leaders are gray on the paper and white on the map
     leaders = Image.new("L", page.image.size)
     pen = ImageDraw.Draw(leaders)
@@ -301,19 +295,10 @@ def compose(path, wetlands):
     land.paste(image.getchannel("A"), at)
     page.image.paste(INK, mask=ImageChops.subtract(leaders, land))
     page.image.paste((250, 246, 238), mask=ImageChops.darker(leaders, land))
-    x, y, wide, high = page.margin, page.bottom + px(16), px(26), px(14)
-    for key, text in (("water", "Water"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune"),
-                      ("stream", "Streams that feed them")):
-        if key == "stream":
-            d.line([x, y + high / 2, x + wide, y + high / 2], fill=tuple(int(255 * v) for v in FLOW_RGB), width=px(3))
-        else:
-            color = next(tuple(int(255 * v) for v in c) for name, _, _, c in HABITATS if name == key)
-            d.rectangle([x, y, x + wide, y + high], fill=color)
-        d.text((x + wide + px(7), y + high / 2), text, font=page.font(page.KEY), fill=INK, anchor="lm")
-        x += wide + px(32) + round(d.textlength(text, font=page.font(page.KEY)))
-    return page.finish(y + px(27), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth as surveyed.\n"
-               "Other rivers: today's courses (Overture Maps). Streams: modeled from today's terrain. "
-               f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).")
+    keys = [(tuple(int(255 * v) for v in next(c for name, _, _, c in HABITATS if name == key)), words) for key, words in
+            (("water", "Water"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune"))]
+    page.keys(page.bottom + px(22), keys)
+    return page.finish("An approximation. U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), Overture Maps, Terrain Tiles.")
 
 
 def main():
@@ -330,8 +315,7 @@ def main():
     if not args.compose_only:
         render(path, args.width, args.cell, args.samples, args.wetlands)
     poster = compose(path, args.wetlands)
-    poster.save(args.output_dir / "san_diego_1769.png")
-    print(f"Poster: {args.output_dir / 'san_diego_1769.png'} {poster.size}")
+    save_print(poster, args.output_dir / "san_diego_1769.png")
 
 
 if __name__ == "__main__":

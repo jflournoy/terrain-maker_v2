@@ -459,18 +459,22 @@ def drowned_coast_colors(dem_scaled, seafloor_m):
     rgb = ground_colors(dem_scaled, seafloor_m)
     elev = seafloor_m
     land, lost, sea = classify(elev)
+    # Line widths were chosen on a grid 2,000 rows tall, and keep that share of the map on finer ones
+    k = max(1, round(elev.shape[0] / 2000))
 
     for ka in ISOCHRONES_KA:
         level = float(np.interp(ka, *zip(*sorted(SEA_LEVEL_CURVE))))
         line = _contour_mask(elev, level, lost)
+        if k > 1:
+            line = ndimage.binary_dilation(line, iterations=k - 1) & lost
         rgb[line] = 0.82 * rgb[line]
 
-    ice_coast = ndimage.binary_dilation(sea) & lost
+    ice_coast = ndimage.binary_dilation(sea, iterations=k) & lost
     rgb[ice_coast] = _over(rgb[ice_coast], ICE_COAST_RGB, COAST_ALPHA)
 
-    # Today's shoreline: 3 cells of white on the land side, cased in dark on both sides.
-    coast = ndimage.binary_dilation(lost | sea, iterations=3) & land
-    casing = (ndimage.binary_dilation(coast, iterations=1) & ~coast)
+    # Today's shoreline: 3 cells of white (times k) on the land side, cased in dark on both sides.
+    coast = ndimage.binary_dilation(lost | sea, iterations=3 * k) & land
+    casing = (ndimage.binary_dilation(coast, iterations=k) & ~coast)
     rgb[casing] = _over(rgb[casing], CASING_RGB, 0.35)
     rgb[coast] = _over(rgb[coast], COAST_RGB, COAST_ALPHA)
 
@@ -569,138 +573,91 @@ def _font(name, size):
     return ImageFont.truetype(str(path), size)
 
 
-def _legend_png(path, width_px, height_px, dpi=200):
-    """CO2 above sea level, from three million years ago to the next century.
+def _charts(width, height, unit):
+    """A strip of three small charts: carbon dioxide, the sea since the ice age, and the next century's sea.
 
-    The sea-level fill uses the map's elevation ramp: each depth drowned when the curve
-    rose past it, so the fill reads as the map's colors by age. The columns have their own
-    time scales; each row shares one value axis.
+    The sea-level fill uses the map's elevation ramp: each depth drowned when the curve rose past
+    it, so the fill reads as the map's colors by age.
     """
-    from poster_style import FONT_DIR, HAIRLINE, INK, MUTED, PAPER
+    import io
+
     from matplotlib import font_manager, rc_context
     from matplotlib.figure import Figure
     from matplotlib.patches import Polygon
+    from poster_style import FONT_DIR, HAIRLINE, INK, MUTED, PAPER
 
     bg, ink, mute, line = ("#%02x%02x%02x" % c for c in (PAPER, INK, MUTED, HAIRLINE))
-    blue = "#4a8fca"
     ages = np.linspace(21, 0, 600)
     curve = np.interp(ages, *zip(*sorted(SEA_LEVEL_CURVE)))
+    floor, dpi = -140, 72 * unit      # so that a point is a thousandth of the page
     font_manager.fontManager.addfont(FONT_DIR / "EBGaramond.ttf")
     with rc_context({"font.family": "EB Garamond"}):
-        fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
-        fig.patch.set_facecolor(bg)
-        ax = fig.subplots(2, 3, sharex="col", gridspec_kw={
-            "width_ratios": [1.1, 5.2, 5.0], "height_ratios": [1, 1.35], "wspace": 0.17, "hspace": 0.30})
-        fig.subplots_adjust(left=0.065, right=0.995, top=0.90, bottom=0.115)
-        for a in ax.flat:
+        fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi, facecolor=bg)
+        air, sea, soon = fig.subplots(1, 3)
+        fig.subplots_adjust(left=0.045, right=0.985, top=0.83, bottom=0.16, wspace=0.2)
+        for a in (air, sea, soon):
             a.set_facecolor(bg)
             for side in ("top", "right", "left"):
                 a.spines[side].set_visible(False)
             a.spines["bottom"].set_color(line)
-            a.tick_params(colors=mute, labelsize=10.5, length=0, pad=5)
+            a.tick_params(colors=mute, labelsize=10.5, length=0, pad=3)
             a.grid(axis="y", color=line, lw=0.5)
             a.set_axisbelow(True)
-        air, sea = ax
-        floor = -140
-        for k in range(3):
-            air[k].set_ylim(0, 1300)
-            air[k].set_yticks([0, 400, 800, 1200])
-            air[k].set_yticklabels(["0", "400", "800", "1,200 ppm"] if k == 0 else [])
-            if k != 2:
-                sea[k].set_ylim(floor, 30)
-                sea[k].set_yticks([-120, -80, -40, 0])
-                sea[k].set_yticklabels(["−120 m", "−80 m", "−40 m", "0 m"] if k == 0 else [])
-        head = dict(color=ink, fontsize=13, loc="left", pad=7)
-        air[1].set_title("Carbon dioxide in the air", **head)
-        sea[1].set_title("Sea level  ·  fill uses the map's colors", **head)
-        text = dict(color=ink, fontsize=10.5, va="center")
+        head = dict(color=ink, fontsize=13, loc="left", pad=5)
+        past = dict(xlim=(21, 0), xticks=[20, 10, 0.8], xticklabels=["20,000 years ago", "10,000", "today"])
+        air.set_title("Carbon dioxide", **head)
+        air.plot(*zip(*(CO2_CURVE + [(0.0, CO2_NOW["ppm"])])), color=ink, lw=1.3)
+        air.plot(0, CO2_NOW["ppm"], "o", color=ink, ms=4, clip_on=False, zorder=5)
+        air.text(0.8, CO2_NOW["ppm"], f"{CO2_NOW['ppm']} ppm", ha="right", va="center", color=ink, fontsize=11)
+        air.set(ylim=(0, 500), yticks=[200, 400], **past)
 
-        air[0].plot([0.5, 0.5], [PLIOCENE["ppm_low"], PLIOCENE["ppm_high"]], color=ink, lw=5, solid_capstyle="butt")
-        air[0].text(0.5, 500, f"{PLIOCENE['ppm_low']}–{PLIOCENE['ppm_high']}", ha="center", **text)
-        sea[0].plot([0.5, 0.5], [PLIOCENE["low"], PLIOCENE["high"]], color=blue, lw=5, solid_capstyle="butt")
-        sea[0].text(0.5, -10, f"+{PLIOCENE['low']:.0f} to {PLIOCENE['high']:.0f} m", ha="center", **text)
-        sea[0].set_xlim(0, 1)
-        sea[0].set_xticks([0.5])
-        sea[0].set_xticklabels(["3 million\nyears ago"])
-
-        air[1].plot(*zip(*(CO2_CURVE + [(0.0, CO2_NOW["ppm"])])), color=ink, lw=1.4)
-        air[1].plot(0, CO2_NOW["ppm"], "o", color=ink, ms=5, clip_on=False, zorder=5)
-        air[1].text(0.35, CO2_NOW["ppm"] + 95, f"now {CO2_NOW['ppm']}", ha="right", **text)
-        air[1].text(20.8, 285, "ice age 190", ha="left", **text)
-        air[1].text(7, 370, "before industry 280", ha="center", **text)
-        img = sea[1].imshow(earth_rgb(np.linspace(floor, 12, 400))[:, None, :], aspect="auto",
-                            extent=(21, 0, floor, 12), origin="lower", interpolation="bilinear",
-                            zorder=2)
+        sea.set_title("Sea level", **head)
+        img = sea.imshow(earth_rgb(np.linspace(floor, 12, 400))[:, None, :], aspect="auto", extent=(21, 0, floor, 12),
+                         origin="lower", interpolation="bilinear", zorder=2)
         area = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[curve, floor, floor]]), closed=True,
-                       transform=sea[1].transData, facecolor="none", edgecolor="none")
-        sea[1].add_patch(area)
+                       transform=sea.transData, facecolor="none", edgecolor="none")
+        sea.add_patch(area)
         img.set_clip_path(area)
-        sea[1].plot(ages, curve, color=ink, lw=1.4)
-        sea[1].plot(0, 0, "o", color=ink, ms=5, clip_on=False, zorder=5)
-        sea[1].text(20.8, -106, "−134 m", ha="left", **text)
-        sea[1].set_ylim(floor, 30)
-        sea[1].set_xlim(21, 0)
-        sea[1].set_xticks([20, 15, 10, 5, 0.6])
-        sea[1].set_xticklabels(["20,000\nyears ago", "15,000", "10,000", "5,000", "today"])
+        sea.plot(ages, curve, color=ink, lw=1.3)
+        sea.set(ylim=(floor, 12), yticks=[-120, -60, 0], yticklabels=["−120 m", "−60 m", "0"], **past)
 
-        tones = ["#86b4dc", "#4a8fca", "#1f5c9e", "#c56a1c"]
-        names = ["low emissions", "middle", "very high", "very high, and ice sheets fail fast"]
-        middle = SAN_DIEGO_FUTURE[1]
-        sea[2].fill_between(FUTURE_YEARS, middle["low"], middle["high"], color=tones[1], alpha=0.16, lw=0)
-        for r, tone, name in zip(SAN_DIEGO_FUTURE, tones, names):
-            fast = "low" not in r
-            sea[2].plot(FUTURE_YEARS, r["m"], color=tone, lw=1.8, ls=(0, (4, 2)) if fast else "-")
-            if not fast:
-                air[2].plot(FUTURE_YEARS, r["ppm"], color=tone, lw=1.6)
-                up = {"low emissions": -95, "middle": 95, "very high": 40}[name]
-                yr = 2071 if name == "very high" else 2134
-                air[2].text(yr, np.interp(yr, FUTURE_YEARS, r["ppm"]) + up, f"{name}  {r['ppm'][8]:,}", color=ink,
-                            fontsize=10.5, ha="right", va="center")
-        sea[2].text(2101, 2.05, names[3], color=ink, fontsize=10.5, ha="right", va="center")
-        for yr in (2050, 2100):
-            k = FUTURE_YEARS.index(yr)
-            a, b = SAN_DIEGO_FUTURE[0]["m"][k], SAN_DIEGO_FUTURE[2]["m"][k]
-            sea[2].text(yr, -0.16, f"+{a:.1f} to {b:.1f} m" if round(a, 1) != round(b, 1) else f"+{a:.1f} m",
-                        color=ink, fontsize=10.5, ha="center", va="center")
-        sea[2].set_ylim(-0.3, 2.5)
-        sea[2].set_yticks([0, 1, 2])
-        sea[2].set_yticklabels(["0", "1", "2 m"])
-        sea[2].tick_params(axis="y", pad=2)
-        sea[2].set_xlim(2020, 2135)
-        sea[2].set_xticks([2025, 2050, 2075, 2100, 2125])
-        air[2].set_title("The next century  ·  labels give 2100", **head)
-        sea[2].set_title("San Diego, up close: new scale", **head)
-        fig.savefig(path, facecolor=bg)
+        soon.set_title("San Diego's sea, by emissions", **head)
+        for r, tone, name in zip(SAN_DIEGO_FUTURE, ("#86b4dc", "#4a8fca", "#1f5c9e"), ("low", "middle", "very high")):
+            years = np.linspace(2020, 2100, 81)
+            soon.plot(years, np.interp(years, FUTURE_YEARS, r["m"]), color=tone, lw=1.6)
+            soon.text(2102, np.interp(2100, FUTURE_YEARS, r["m"]) + {"low": -0.05, "middle": 0.0, "very high": 0.05}[name],
+                      name, color=ink, fontsize=10.5, va="center")
+        soon.set(xlim=(2020, 2122), xticks=[2025, 2050, 2075, 2100], ylim=(0, 0.95), yticks=[0.25, 0.5, 0.75],
+                 yticklabels=["+0.25", "+0.5", "+0.75 m"])
+        out = io.BytesIO()
+        fig.savefig(out, facecolor=bg)
+    return Image.open(out).convert("RGB")
 
 
 def compose_poster(output_dir):
     from PIL import ImageDraw
 
-    from poster_style import INK, MUTED, Page
+    from poster_style import Page, save_print
 
     render = Image.open(output_dir / "drowned_coast_render.png").convert("RGB")
-    meta = json.loads((output_dir / "meta.json").read_text())
     ground = MapImage.load(output_dir / "drowned_coast_render.map.json")
     # The render leaves a plain border around the terrain
-    pixels = np.asarray(render).astype(int)
+    pixels = np.asarray(render).astype(np.int16)
     terrain = np.abs(pixels - pixels[4, 4]).max(axis=2) > 10
     rows, cols = np.flatnonzero(terrain.mean(axis=1) > 0.5), np.flatnonzero(terrain.mean(axis=0) > 0.5)
     left, up = cols[0] + 2, rows[0] + 2
     render = render.crop((left, up, cols[-1] - 1, rows[-1] - 1))
-    rw, rh = render.size
+    cut = Page.spare_rows((20, 30), render, below=128)     # off the north
+    render, up = render.crop((0, cut, *render.size)), up + cut
 
-    page = Page.around(render, "The Drowned Coast", "San Diego 20,000 years ago, when the sea stood 134 m lower.\n"
-                       "The ice-age shore lay at the edge of the blue. Everything seaward of the white line has drowned since.")
-    margin, top, poster, draw, px = page.margin, page.top, page.image, page.draw, page.px
-    poster.paste(render, (margin, top))
-    page.heading()
+    page = Page((20, 30), render, "The Drowned Coast", "20,000 years ago", below=128)
+    poster, draw, px = page.image, page.draw, page.px
+    poster.paste(render, (page.left, page.top))
 
     # Place labels: features from their own coordinates, through the render's affine
-    px_per_m = ground.px_per_unit
-
     def poster_px(lat, lon):
         x, y = ground.lonlat(lon, lat)
-        return margin + x - left, top + y - up
+        return page.left + x - left, page.top + y - up
 
     halo = (12, 14, 20)
     placed, leaders = {}, []
@@ -713,92 +670,42 @@ def compose_poster(output_dir):
             box = draw.textbbox((x, y), text, font=page.font(size, weight, italic), anchor="mm")
             half = np.array([(box[2] - box[0]) / 2 + px(3), (box[3] - box[1]) / 2 + px(3)])
             step = np.array([fx - x, fy - y])
-            step = step * min(1, *(half / np.maximum(np.abs(step), 1e-6)).clip(0).tolist()) if (np.abs(step) > half).any() else step
+            if (np.abs(step) > half).any():
+                step = step * (half / np.maximum(np.abs(step), 1e-6)).min()
             leaders.append((x + step[0], y + step[1], fx, fy))
         placed[text] = (x, y)
 
     veil = Image.new("RGBA", poster.size, (0, 0, 0, 0))
     vd = ImageDraw.Draw(veil)
     for seg in leaders:
-        vd.line(seg, fill=(*halo, 70), width=6)
+        vd.line(seg, fill=(*halo, 70), width=px(2.2))
     for seg in leaders:
-        vd.line(seg, fill=(*CHALK, 140), width=3)
+        vd.line(seg, fill=(*CHALK, 140), width=px(1.1))
     poster.paste(veil, (0, 0), veil)
+    r = px(2.6)
     for _, _, fx, fy in leaders:
-        draw.ellipse([fx - 6, fy - 6, fx + 6, fy + 6], fill=CHALK, outline=halo, width=2)
-
+        draw.ellipse([fx - r, fy - r, fx + r, fy + r], fill=CHALK, outline=halo, width=px(0.8))
     for text, lat, lon, kind, label_at in PLACES:
         size, weight, italic, fill = LABEL_STYLE[kind]
         x, y = placed[text]
+        anchor = "mm"
         if kind == "city":
-            draw.ellipse([x - 7, y - 7, x + 7, y + 7], fill=CHALK, outline=(20, 20, 24), width=3)
-            anchor, x = "lm", x + 16
-        else:
-            anchor = "mm"
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=CHALK, outline=(20, 20, 24), width=px(1))
+            anchor, x = "lm", x + px(6)
         draw.text((x, y), text, font=page.font(size, weight, italic), fill=fill, anchor=anchor,
-                  stroke_width=2, stroke_fill=(250, 238, 208) if fill == NIGHT else halo)
+                  stroke_width=px(0.8), stroke_fill=(250, 238, 208) if fill == NIGHT else halo)
 
-    # Callout on the most surprising thing in the frame
-    cbx, cby = placed["Coronado Bank"]
-    draw.multiline_text((cbx, cby + px(9)), "an island at the\nglacial maximum", font=page.font(11.5, italic=True),
-                        fill=(208, 218, 234), anchor="ma", align="center", stroke_width=2, stroke_fill=halo)
+    # Scale bar, bottom-left of the map
+    x0, y0, thick = page.left + px(16), page.bottom - px(18), px(3)
+    x1 = x0 + 10_000 * ground.px_per_unit
+    draw.rectangle([x0, y0, x1, y0 + thick], fill=CHALK)
+    draw.text(((x0 + x1) / 2, y0 - px(4)), "10 km", font=page.font(11.5, 500), fill=CHALK, anchor="mb")
 
-    # Scale bar and north arrow, bottom-left of the map
-    bar_m = 10_000
-    x0, y0 = margin + px(16), top + rh - px(18)
-    x1 = x0 + bar_m * px_per_m
-    draw.rectangle([x0, y0, (x0 + x1) / 2, y0 + 10], fill=CHALK)
-    draw.rectangle([(x0 + x1) / 2, y0, x1, y0 + 10], outline=CHALK, width=3)
-    small = page.font(11.5, 500)
-    for xx, t in ((x0, "0"), ((x0 + x1) / 2, "5"), (x1, "10 km")):
-        draw.text((xx, y0 - 10), t, font=small, fill=CHALK, anchor="mb", stroke_width=3, stroke_fill=halo)
-    nx, ny = x0 + 20, y0 - 190
-    draw.polygon([(nx, ny), (nx - 20, ny + 62), (nx, ny + 46), (nx + 20, ny + 62)], fill=CHALK)
-    draw.text((nx, ny + 68), "N", font=small, fill=CHALK, anchor="ma")
-
-    # Legend
-    legend_path = output_dir / "legend.png"
-    _legend_png(legend_path, width_px=rw, height_px=px(320))
-    ly = page.bottom + px(16)
-    poster.paste(Image.open(legend_path).convert("RGB"), (margin, ly))
-
-    # Key to the colors and line work, in two columns under the legend
-    key_font, small_key = page.font(13.5), page.font(11)
-    kx, ky, high, bar_w = margin, ly + px(334), px(14), px(170)
-    # The bar is linear in colormap position, so 0 m sits where the map's ramp puts it
-    ramp = (np.asarray(EARTH_CMAP(np.linspace(0, 1, bar_w)))[:, :3] * 255).astype(np.uint8)
-    poster.paste(Image.fromarray(np.repeat(ramp[None], high, axis=0)), (kx, ky))
-    for elev, anchor in ((LGM_SEA_LEVEL, "la"), (0.0, "ma"), (LAND_MAX_M, "ra")):
-        xx = kx + float(earth_t(elev)) * bar_w
-        draw.line([xx, ky + high, xx, ky + high + px(3)], fill=MUTED, width=2)
-        draw.text((xx, ky + high + px(3)), f"{elev:,.0f} m".replace("-", "−"), font=small_key, fill=MUTED, anchor=anchor)
-    draw.text((kx + bar_w + px(9), ky + high / 2), "ice-age land, by elevation", font=key_font, fill=INK, anchor="lm")
-    y = ky + px(37)
-    draw.rectangle([kx, y, kx + px(26), y + high], fill=tuple(int(255 * c) for c in SEA_CMAP(0.6)[:3]))
-    draw.text((kx + px(35), y + high / 2), "ice-age sea (surface at −134 m)", font=key_font, fill=INK, anchor="lm")
-    kx = margin + rw // 2 + px(20)
-    chip = tuple(int(255 * c) for c in EARTH_CMAP(float(earth_t(-20.0)))[:3])
-    for y, color, width, text in ((ky, (255, 255, 255), 7, "today's coastline"),
-                                  (ky + px(37), (150, 90, 45), 3, "coast 16, 14, 12, 10, 8 thousand years ago")):
-        draw.rectangle([kx, y, kx + px(26), y + high], fill=chip)
-        draw.line([kx, y + high / 2, kx + px(26), y + high / 2], fill=color, width=width)
-        draw.text((kx + px(35), y + high / 2), text, font=key_font, fill=INK, anchor="lm")
-
-    poster = page.finish(
-        ky + px(66),
-        f"3D relief, vertical exaggeration {meta['vertical_exaggeration']:.1f}×. "
-        "Elevation: USGS CoNED Southern California topobathymetric model (multibeam and lidar, via "
-        "NOAA), elsewhere AWS Terrain Tiles (USGS 3DEP; NOAA CRM / GEBCO offshore). Sea level: approximate global curve after Lambeck et al. 2014 and Fairbanks 1989. "
-        "Past CO₂: Bereiter et al. 2015, NOAA. Future: IPCC AR6 for the San Diego tide gauge (SSP1-2.6, 2-4.5, 5-8.5). "
-        "Ages assume today's seafloor and a global curve: local isostatic rebound, tectonic uplift "
-        "and post-flooding sediment are not modeled, so treat dates as approximate. "
-        "Made with terrain-maker.")
-
+    poster.paste(_charts(px(1000) - 2 * page.margin, px(122), page.unit), (page.margin, page.bottom + px(10)))
+    poster = page.finish("White line: today's coast. Ages approximate. USGS CoNED, NOAA, Terrain Tiles; "
+                         "Lambeck 2014, Fairbanks 1989; Bereiter 2015; IPCC AR6.")
     out = output_dir / "san_diego_drowned_coast_poster.png"
-    poster.save(out)
-    poster.resize((poster.width // 2, poster.height // 2), Image.LANCZOS).save(
-        output_dir / "san_diego_drowned_coast_poster_small.jpg", quality=90)
-    print(f"Poster: {out} ({poster.width}x{poster.height})")
+    save_print(poster, out)
     return out
 
 

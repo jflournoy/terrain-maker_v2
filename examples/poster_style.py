@@ -23,47 +23,22 @@ def font(size, weight=400, italic=False):
     return face
 
 
-class Page:
-    """A sheet of the paper with the shared margins and type sizes, all in thousandths of its width.
+class Sheet:
+    """A blank sheet of the paper in a print size.
 
-    Every poster is laid out with the same numbers, so side by side they line up at any size.
+    Type sizes and margins are in thousandths of the page's width, and the same on every poster.
     """
 
-    MARGIN, TITLE, SUBTITLE, KEY, NOTE = 30, 70, 20, 15.5, 11.5
-    TITLE_BASE, SUBTITLE_BASE, LEADING, GAP = 75, 116, 26, 14
-    FOOT = 600      # room under the picture, until finish() trims it
+    MARGIN, TITLE, ASIDE, KEY, CREDIT = 24, 62, 26, 14, 8.5
+    TITLE_BASE, GAP = 68, 12
 
-    def __init__(self, width, picture, title="", subtitle=""):
-        """A page width pixels wide with a heading, and its picture against the right margin.
-
-        picture is only measured here; the caller pastes it at (self.left, self.top). One with an
-        alpha channel is moved up until its skyline nears the words.
-        """
-        self.unit = width / 1000
+    def __init__(self, inches, unit):
+        """inches is the (width, height) of the print, and unit the pixels in a thousandth of its width."""
+        self.inches, self.unit = inches, unit
+        self.tall = 1000 * inches[1] / inches[0]
         self.margin = self.px(self.MARGIN)
-        self.title, self.lines = title, subtitle.split("\n") if subtitle else []
-        words = [(self.TITLE_BASE + 0.25 * self.TITLE, self.font(self.TITLE, 500).getlength(title))] if title else []
-        words += [(self.SUBTITLE_BASE + self.LEADING * i + 0.25 * self.SUBTITLE, self.font(self.SUBTITLE).getlength(line))
-                  for i, line in enumerate(self.lines)]
-        gap = self.px(self.GAP)
-        self.left = width - self.margin - picture.width
-        self.top = max([self.margin, *(self.px(low) + gap for low, _ in words)])
-        if picture.mode == "RGBA":
-            solid = np.asarray(picture.getchannel("A")) > 0
-            sky = np.where(solid.any(axis=0), solid.argmax(axis=0), solid.shape[0])
-            self.top = self.margin
-            for low, length in words:
-                under = sky[:max(0, round(self.margin + length + gap - self.left))]
-                if len(under):
-                    self.top = max(self.top, self.px(low) + gap - int(under.min()))
-        self.bottom = self.top + picture.height
-        self.image = Image.new("RGB", (width, self.bottom + self.px(self.FOOT)), PAPER)
+        self.image = Image.new("RGB", (self.px(1000), self.px(self.tall)), PAPER)
         self.draw = ImageDraw.Draw(self.image)
-
-    @classmethod
-    def around(cls, picture, title="", subtitle=""):
-        """A page whose margins just hold this picture."""
-        return cls(round(picture.width / (1 - 2 * cls.MARGIN / 1000)), picture, title, subtitle)
 
     def px(self, units):
         return round(units * self.unit)
@@ -71,27 +46,88 @@ class Page:
     def font(self, units, weight=400, italic=False):
         return font(units * self.unit, weight, italic)
 
-    def heading(self):
-        self.draw.text((self.margin - self.px(3), self.px(self.TITLE_BASE)), self.title, font=self.font(self.TITLE, 500),
-                       fill=INK, anchor="ls")
-        for i, line in enumerate(self.lines):
-            self.draw.text((self.margin, self.px(self.SUBTITLE_BASE + self.LEADING * i)), line,
-                           font=self.font(self.SUBTITLE), fill=INK, anchor="ls")
+    def keys(self, y, items):
+        """A line of (swatch image or color, words) from the left margin, with its middle at y."""
+        x, face = self.margin, self.font(self.KEY)
+        for swatch, words in items:
+            if not isinstance(swatch, Image.Image):
+                swatch = Image.new("RGB", (self.px(24), self.px(11)), swatch)
+            self.image.paste(swatch, (round(x), round(y - swatch.height / 2)))
+            x += swatch.width + self.px(7)
+            self.draw.text((x, y), words, font=face, fill=INK, anchor="lm")
+            x += self.draw.textlength(words, font=face) + self.px(22)
+        if x - self.px(22) > self.image.width - self.margin:
+            raise ValueError("The key is wider than the page")
 
-    def finish(self, y, notes):
-        """The finished sheet: notes in small print from y down, trimmed to the same foot on every poster."""
-        face, width = self.font(self.NOTE), self.image.width - 2 * self.margin
-        for paragraph in notes.split("\n"):
-            line = ""
-            for word in [*paragraph.split(), None]:
-                longer = f"{line} {word}".strip()
-                if word is not None and self.draw.textlength(longer, font=face) <= width:
-                    line = longer
-                    continue
-                self.draw.text((self.margin, y), line, font=face, fill=MUTED)
-                y += self.px(1.45 * self.NOTE)
-                line = word
-        height = round(y + self.px(18))
-        if height > self.image.height:
-            raise ValueError(f"The notes run past the foot of the page by {height - self.image.height} px")
-        return self.image.crop((0, 0, self.image.width, height))
+    def finish(self, credit):
+        """The sheet with its one line of credit."""
+        face = self.font(self.CREDIT)
+        if self.draw.textlength(credit, font=face) > self.image.width - 2 * self.margin:
+            raise ValueError(f"The credit is wider than the page: {credit}")
+        self.draw.text((self.margin, self.px(self.tall - self.MARGIN)), credit, font=face, fill=MUTED, anchor="ls")
+        self.image.info["dpi"] = (self.image.width / self.inches[0],) * 2
+        return self.image
+
+
+class Page(Sheet):
+    """A sheet of the paper in a print size, holding a title and the largest picture that fits."""
+
+    @classmethod
+    def room(cls, inches, below=0):
+        """Where a picture under the title may start and must end, in thousandths of the width."""
+        floor = 1000 * inches[1] / inches[0] - cls.MARGIN - 1.6 * cls.CREDIT - below - cls.GAP
+        return cls.TITLE_BASE + 0.22 * cls.TITLE + cls.GAP, floor
+
+    @classmethod
+    def spare_rows(cls, inches, picture, below=0):
+        """Rows to take off a flat map so that it fills the page from margin to margin."""
+        start, floor = cls.room(inches, below)
+        return max(0, int(np.ceil(picture.height - (floor - start) * picture.width / (1000 - 2 * cls.MARGIN))))
+
+    def __init__(self, inches, picture, title, aside="", below=0, widest=None):
+        """The heading is drawn here; the caller pastes picture, at its own resolution, at (left, top).
+
+        Args:
+            inches: (width, height) of the print.
+            picture: Image to make room for. One with an alpha channel moves up until its
+                skyline nears the title.
+            aside: A few small words after the title.
+            below: Height to keep free under the picture, above the credit.
+            widest: Most width the picture may take. It then sits against the right margin.
+        """
+        room = 1000 - 2 * self.MARGIN
+        end = self.MARGIN + font(1000, 500).getlength(title) * self.TITLE / 1000
+        aside_at = end + 16
+        if aside:
+            end = aside_at + font(1000).getlength(aside) * self.ASIDE / 1000
+        under_title, floor = self.room(inches, below)
+        sky = np.zeros(picture.width)
+        if picture.mode == "RGBA":
+            solid = np.asarray(picture.getchannel("A")) > 0
+            sky = np.where(solid.any(axis=0), solid.argmax(axis=0), solid.shape[0])
+        for wide in np.arange(min(room, widest or room), 200, -1.0):
+            scale = wide / picture.width
+            left = 1000 - self.MARGIN - wide if widest else (1000 - wide) / 2
+            under = sky[:max(1, round((end + self.GAP - left) / scale))]
+            top = max(self.MARGIN, under_title - scale * under.min())
+            if top + scale * picture.height <= floor:
+                break
+        else:
+            raise ValueError(f"No room for the picture on a {inches[0]}x{inches[1]} page")
+        # Whatever height is left over goes evenly above and below the picture
+        top += (floor - top - scale * picture.height) / 2
+        super().__init__(inches, 1 / scale)
+        self.left, self.top = self.px(left), self.px(top)
+        self.bottom = self.top + picture.height
+        base = self.px(self.TITLE_BASE)
+        self.draw.text((self.margin - self.px(2.5), base), title, font=self.font(self.TITLE, 500), fill=INK, anchor="ls")
+        self.draw.text((self.px(aside_at), base), aside, font=self.font(self.ASIDE), fill=INK, anchor="ls")
+
+
+def save_print(image, path):
+    """Save a finished sheet with its print size, and a JPEG beside it for the lab."""
+    path, dpi = Path(path), image.info["dpi"]
+    image.save(path, dpi=dpi)
+    image.save(path.with_suffix(".jpg"), quality=96, subsampling=0, dpi=tuple(round(v) for v in dpi))
+    print(f"Print: {path} {image.size[0]}x{image.size[1]} px, {image.size[0] / dpi[0]:.0f}x{image.size[1] / dpi[1]:.0f} in, "
+          f"{dpi[0]:.0f} ppi")

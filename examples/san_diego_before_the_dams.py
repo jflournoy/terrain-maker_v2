@@ -31,7 +31,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from poster_style import Page  # noqa: E402
+from poster_style import Page, save_print  # noqa: E402
 from san_diego_1769 import (  # noqa: E402
     DATA_DIR, HABITATS, RIVER_OPACITY, habitat_layers, plain, river_mouth, streams)
 from san_diego_1904 import DATA_DIR as SCAN_DIR, SCANS  # noqa: E402
@@ -246,13 +246,10 @@ def render(path, width, cell, samples):
 
 def compose(path):
     image, _ = cut_out(Image.open(path))
-    page = Page.around(image, "San Diego, 1769")
-    page.image.paste(image, (page.margin, page.top), image)
-    page.heading()
-    return page.finish(page.bottom + page.px(13), "An approximation. Faint outlines show where today's reservoirs and filled shore are.\n"
-               "Valleys: USGS surveys of 1901\N{EN DASH}03. Shore: U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN). "
-               "Seafloor: USGS CoNED, today's. Also Overture Maps, Terrain Tiles. "
-               f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}.")
+    page = Page((24, 20), image, "San Diego, 1769")
+    page.image.paste(image, (page.left, page.top), image)
+    return page.finish("An approximation. Faint outlines: today's shore and reservoirs. U.S. Coast Survey 1851\N{EN DASH}52 "
+                       "(SFEI, SCCWRP, CSUN), USGS, Overture Maps, Terrain Tiles.")
 
 
 def main():
@@ -268,8 +265,7 @@ def main():
     if not args.compose_only:
         render(path, args.width, args.cell, args.samples)
     poster = compose(path)
-    poster.save(args.output_dir / "san_diego_before_the_dams.png")
-    print(f"Poster: {args.output_dir / 'san_diego_before_the_dams.png'} {poster.size}")
+    save_print(poster, args.output_dir / "san_diego_before_the_dams.png")
 
 
 if __name__ == "__main__":

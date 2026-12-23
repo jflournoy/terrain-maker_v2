@@ -43,7 +43,7 @@ sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
 import san_diego_runoff as runoff  # noqa: E402
-from poster_style import INK, MUTED, Page  # noqa: E402
+from poster_style import INK, MUTED, Page, save_print  # noqa: E402
 from san_diego_drowned_coast import (  # noqa: E402
     BORDER, MAIN_ROADS, OVERTURE_RELEASE, TILE_CACHE, UTM_CRS)
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
@@ -300,8 +300,7 @@ def glow(image, px):
     return Image.fromarray((255 * (1 - (1 - rgb) * (1 - np.clip(halo, 0, 1)))).astype(np.uint8))
 
 # (text, line below, lat, lon, height in m, offset of the text in 1/4200ths of the width, anchor, size)
-STREAMS = [("San Diego River", "Spills across Mission Valley: about\n{valley100:,} buildings in its 100-year zone,\n"
-            "{valley500:,} more in its 500-year zone", 32.7713, -117.1510, 10, (230, 30), "ls", 54),
+STREAMS = [("San Diego River", None, 32.7713, -117.1510, 10, (230, 30), "ls", 54),
            ("Tijuana River", None, 32.5500, -117.0850, 5, (-330, 60), "rs", 46),
            ("El Cajon", None, 32.797, -116.962, 130, (250, -190), "ls", 54),
            ("Los Peñasquitos Creek", None, 32.9367, -117.1513, 60, (-70, -240), "ls", 46),
@@ -323,12 +322,9 @@ def compose(render, view, counts):
     fade = round(330 * k)
     alpha[:fade] *= (np.linspace(0, 1, fade) ** 1.2)[:, None]
     image.putalpha(Image.fromarray(alpha.astype(np.uint8)))
-    subtitle = ("In a dry region, many streams sit empty most of the year.\n"
-                "Then one big storm fills them, and the ground around them.")
-    page = Page.around(image, "River Whiplash", subtitle)
-    top, margin, px, d = page.top, page.margin, page.px, page.draw
+    page = Page((24, 20), image, "River Whiplash", below=48)
+    top, margin, px, d = page.top, page.left, page.px, page.draw
     page.image.paste(image, (margin, top), image)
-    page.heading()
 
     light, note_rgb, place_rgb = (247, 243, 235), (220, 230, 242), (184, 191, 201)
     labels, shadow = [], Image.new("L", page.image.size)
@@ -353,23 +349,17 @@ def compose(render, view, counts):
     for text, at, face, color, anchor in labels:
         d.text(at, text, font=face, fill=color, anchor=anchor)
 
-    y = page.bottom + px(20)
-    legend = [((142, 205, 232), "Known rivers", "Named creeks and rivers on\nthe national stream map"),
-              ((70, 150, 240), f"{counts['zone100']:,} buildings", "in FEMA's 100-year flood zone:\na 1-in-100 chance every year"),
-              ((42, 92, 150), f"{counts['zone500']:,} more", "only in the 500-year zone:\na 1-in-500 chance every year"),
-              ((255, 122, 40), f"{counts['hidden']:,} more", "outside both zones, but within\n30 m of a hidden storm channel")]
+    legend = [((142, 205, 232), "Known rivers", "on the national stream map"),
+              ((70, 150, 240), f"{counts['zone100']:,} buildings", "in the 100-year flood zone"),
+              ((42, 92, 150), f"{counts['zone500']:,} more", "in the 500-year zone"),
+              ((255, 122, 40), f"{counts['hidden']:,} more", "beside hidden storm channels")]
+    y = page.bottom + px(14)
     for i, (color, head, text) in enumerate(legend):
-        x = margin + i * (page.image.width - 2 * margin) // 4
-        d.rounded_rectangle([x, y, x + px(34), y + px(4)], px(2), fill=color)
-        d.text((x, y + px(28)), head, font=page.font(23, 500), fill=INK, anchor="ls")
-        d.text((x, y + px(36)), text, font=page.font(13.5), fill=MUTED, spacing=px(3))
-    d.text((margin, y + px(81)), f"White on roads: {counts['wet_road_km']} km of main road crosses the 100-year zone at "
-           "ground level.", font=page.font(13.5), fill=INK)
-    return page.finish(y + px(106), "Orange channels are modeled from the shape of the land: at least 5 m³/s in a 100-year flood, "
-               "not on a named stream. The model leaves out storm drains, so this is not a hazard map. Counts cover the US side of "
-               "32.50–33.00° N, 117.30–116.80° W. Heights ×4. Data: FEMA NFHL, USGS NHD and peak-flow equations, PRISM, WorldClim, "
-               "Overture Maps, Terrain Tiles. The title echoes “hydroclimate whiplash”, climate scientist Daniel Swain's term for "
-               "fast swings between very dry and very wet (Swain et al. 2025).")
+        x = page.margin + i * (page.image.width - 2 * page.margin) // 4
+        d.rounded_rectangle([x, y, x + px(30), y + px(3.5)], px(1.7), fill=color)
+        d.text((x, y + px(23)), head, font=page.font(20, 500), fill=INK, anchor="ls")
+        d.text((x, y + px(38)), text, font=page.font(12.5), fill=MUTED, anchor="ls")
+    return page.finish("Channels are modeled; this is not a hazard map. FEMA, USGS, PRISM, WorldClim, Overture Maps, Terrain Tiles.")
 
 
 def main():
@@ -414,9 +404,7 @@ def main():
                                   pitch=args.pitch, distance=args.distance_km * 1000,
                                   focal_length=args.focal_length, **roads_map.light(args))
     poster = compose(Image.open(render).convert("RGB"), view, counts)
-    out = args.output_dir / "san_diego_river_whiplash.png"
-    poster.save(out)
-    print(f"Map: {out} {poster.size}")
+    save_print(poster, args.output_dir / "san_diego_river_whiplash.png")
     return 0
 
 

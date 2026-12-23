@@ -31,7 +31,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from poster_style import INK, Page  # noqa: E402
+from poster_style import INK, Page, save_print  # noqa: E402
 from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid  # noqa: E402
@@ -294,12 +294,9 @@ def compose(path):
     facts = json.loads(path.with_suffix(".facts.json").read_text())
     made_km2, style = facts["made_km2"], facts["style"]
     image, (left, top) = cut_out(image)
-    subtitle = ("The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
-                "About 17,700 people lived here in 1900.")
-    page = Page.around(image, "San Diego, 1904", subtitle)
-    page.image.paste(image, (page.margin, page.top), image)
-    page.heading()
-    x, y = view.lonlat(HERE[1], HERE[0], 0) + (page.margin - left, page.top - top)
+    page = Page((20, 16), image, "San Diego, 1904", "pop. 17,000")
+    page.image.paste(image, (page.left, page.top), image)
+    x, y = view.lonlat(HERE[1], HERE[0], 0) + (page.left - left, page.top - top)
     # A small point of light on the spot
     row, col = np.mgrid[:page.image.height, :page.image.width]
     away = np.hypot(col - x, row - y) / (image.width / 4200)
@@ -307,28 +304,7 @@ def compose(path):
     light = np.clip(np.maximum(halo, POINT_R + 0.5 - away), 0, 1)
     page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
 
-    d, px = page.draw, page.px
-    x, y, wide, high = page.margin, page.bottom + px(16), px(28), px(15)
-    now, then = (tuple(int(v) for v in np.array(t) * (199, 201, 189)) for t in TINTS[style])
-    swatch = Image.new("RGB", (wide, high), then)
-    pen = ImageDraw.Draw(swatch)
-    if style == "hatch":
-        for at in range(0, wide + high, px(5)):
-            pen.line([at, 0, at - high, high], fill=(70, 62, 62), width=px(1.4))
-    if style == "line":
-        shore = tuple(int(SHORE_OPACITY * a + (1 - SHORE_OPACITY) * b) for a, b in zip((33, 26, 30), then))
-        pen.line([0, high // 2, wide, high // 2], fill=shore, width=px(2.8))
-    keys = [(swatch, f"Today's shore. About {made_km2:.0f} km\u00b2 of the old water and marsh is land now")]
-    if style != "line":
-        keys = [(swatch, f"Water or marsh then, land today: about {made_km2:.0f} km\u00b2"),
-                (Image.new("RGB", swatch.size, now), "Water today")]
-    for picture, text in keys:
-        page.image.paste(picture, (x, y))
-        d.text((x + wide + px(8), y + high // 2), text, font=page.font(page.KEY), fill=INK, anchor="lm")
-        x += px(430)
-    return page.finish(y + px(27), "Map: USGS La Jolla, El Cajon and Cuyamaca (1903) and San Diego (1904, reprinted 1908), surveyed "
-               "1901\N{EN DASH}02, moved to fit today's terrain. "
-               f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}. Data: Terrain Tiles, Overture Maps.")
+    return page.finish("USGS survey, 1901\N{EN DASH}02. The dark outline is today's shore. Terrain Tiles, Overture Maps.")
 
 
 def main():
@@ -346,8 +322,7 @@ def main():
     if not args.compose_only:
         render(path, args.width, args.cell, args.samples, args.made, args.plain)
     poster = compose(path)
-    poster.save(args.output_dir / "san_diego_1904.png")
-    print(f"Poster: {args.output_dir / 'san_diego_1904.png'} {poster.size}")
+    save_print(poster, args.output_dir / "san_diego_1904.png")
 
 
 if __name__ == "__main__":

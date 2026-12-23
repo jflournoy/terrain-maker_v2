@@ -39,7 +39,7 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
-from poster_style import INK, MUTED, PAPER, Page  # noqa: E402
+from poster_style import INK, PAPER, Page, save_print  # noqa: E402
 from san_diego_drowned_coast import ELEV_SCALE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask  # noqa: E402
@@ -236,10 +236,11 @@ def basins(args):
     map_path = args.output_dir / "basins_map.png"
     fig.savefig(map_path, facecolor=fig.get_facecolor())
     picture = Image.open(map_path).convert("RGB").resize((mw, mh))
-    page = Page.around(picture, "Ridgelines", "Only the high ground that parts one river from the next. The open space between the lines is the basins.")
-    margin, top, poster, d = page.margin, page.top, page.image, page.draw
-    poster.paste(picture, (margin, top))
-    page.heading()
+    cut = Page.spare_rows((24, 20), picture)     # off the north
+    picture = picture.crop((0, cut, mw, mh))
+    page = Page((24, 20), picture, "Ridgelines")
+    page.image.paste(picture, (page.left, page.top))
+    margin, top, d = page.left, page.top - cut, page.draw
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     for text, lat, lon in (*BASINS, ("Pacific Ocean", 32.90, -117.47), ("Salton Sea", 33.36, -115.99)):
         c, r = ~tf * to_utm.transform(lon, lat)
@@ -247,13 +248,8 @@ def basins(args):
         water = text in ("Pacific Ocean", "Salton Sea")
         d.text((x, y), text, font=page.font(14.5, 400 if water else 500, italic=water), fill=INK, anchor="mm",
                stroke_width=page.px(2.4), stroke_fill=SEA if water else PAPER)
-    d.text((margin, page.bottom + page.px(12)), "The thicker and darker the line, the larger the basins it parts. The long dark line "
-           "running north to south is the divide between the Pacific and the desert.", font=page.font(13.5), fill=INK)
-    poster = page.finish(page.bottom + page.px(36), "Smallest basin outlined: 4 km². Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). "
-               "Made with terrain-maker.")
-    out = args.output_dir / "san_diego_ridgelines.png"
-    poster.save(out)
-    print(f"Map: {out} {poster.size}")
+    save_print(page.finish("The heavier the line, the larger the basins it parts. Terrain Tiles."),
+               args.output_dir / "san_diego_ridgelines.png")
 
 
 # Both ramps stay light enough to read on the dark relief, all the way to the crest
@@ -317,9 +313,9 @@ def drops(args):
                                     target_vertices=args.target_vertices, elevation_scale=roads_map.ELEV_SCALE)
         ground = render_map(terrain, render, args.width, args.height, **roads_map.light(args))
     relief = Image.open(render).convert("RGB")
-    page = Page.around(relief, "Two Raindrops", "They land side by side on the Laguna crest. "
-                       "One reaches the Pacific. The other never sees the ocean.")
-    margin, top, poster, d = page.margin, page.top, page.image, page.draw
+    cut = Page.spare_rows((24, 20), relief, below=24)     # off the north
+    page = Page((24, 20), relief.crop((0, cut, relief.width, relief.height)), "Two Raindrops", below=24)
+    margin, top, poster, d = page.left, page.top - cut, page.image, page.draw
     area = accumulate(tree.flow_direction(), ~sea * (CELL_M ** 2 / 1e6))
     streams = flow_lines(tree, area, args.min_km2, dem)
     far = np.clip(dist.ravel()[streams.cell] / 1000 / FAR_KM, 0, 1)
@@ -329,35 +325,25 @@ def drops(args):
     veil = Image.new("RGBA", relief.size, (0, 0, 0, 0))
     vd = ImageDraw.Draw(veil)
     lines = [[tuple(q) for q in ground.xy(*path.T)] for _, path in routes]
-    for width, color in ((13, (*NIGHT, 120)), (6, (255, 255, 250, 235))):
+    for width, color in ((round(relief.width / 246), (*NIGHT, 120)), (round(relief.width / 533), (255, 255, 250, 235))):
         for line in lines:
             vd.line(line, fill=color, width=width, joint="curve")
     relief.paste(veil, (0, 0), veil)
-    poster.paste(relief, (margin, top))
-    page.heading()
+    poster.paste(relief.crop((0, cut, relief.width, relief.height)), (margin, page.top))
     bold = page.font(16, 500)
     start = np.array(lines[0][0]) + (margin, top)
-    d.ellipse([start[0] - 13, start[1] - 13, start[0] + 13, start[1] + 13], fill="white", outline=NIGHT, width=4)
+    dot = page.px(3.8)
+    d.ellipse([start[0] - dot, start[1] - dot, start[0] + dot, start[1] + dot], fill="white", outline=NIGHT, width=page.px(1.2))
     # (share of the way along, offset) that keeps each label clear of its line and the frame
-    places = ((0.40, (35, 0), "lm"), (0.26, (0, -60), "lm"))
+    places = ((0.40, (page.px(10), 0), "lm"), (0.26, (0, -page.px(18)), "lm"))
     for (km, _), line, name, (at, off, anchor) in zip(routes, lines, ("the Pacific", "the Salton Sea"), places):
         x, y = np.array(line[int(at * len(line))]) + (margin, top) + off
         d.text((x, y), f"{km:.0f} km to {name}", font=bold, fill="white", anchor=anchor,
-               stroke_width=6, stroke_fill=NIGHT)
-    y = page.bottom + page.px(14)
-    label = page.font(13.5)
-    for text, cmap in (("Water that reaches the Pacific", PACIFIC_CMAP), ("Water that ends in the desert", DESERT_CMAP)):
-        ramp = (cmap(np.linspace(0, 1, 700))[None, :, :3] * 255).astype(np.uint8).repeat(34, axis=0)
-        poster.paste(Image.fromarray(ramp), (margin, y))
-        d.text((margin + 730, y + 17), text, font=label, fill=INK, anchor="lm")
-        y += 62
-    d.text((margin, y), "0", font=label, fill=MUTED)
-    d.text((margin + 700, y), f"{FAR_KM:.0f} km still to go", font=label, fill=MUTED, anchor="ra")
-    poster = page.finish(y + page.px(24), "Line weight shows the area gathered. Paths over bare terrain: no dams, pipes, evaporation or soaking in, "
-               "so most real drops never finish the trip. Elevation: AWS Terrain Tiles (USGS 3DEP, NASA SRTM). Made with terrain-maker.")
-    out = args.output_dir / "san_diego_two_raindrops.png"
-    poster.save(out)
-    print(f"Map: {out} {poster.size}")
+               stroke_width=page.px(1.8), stroke_fill=NIGHT)
+    ramps = [(Image.fromarray((cmap(np.linspace(0, 1, page.px(120)))[None, :, :3] * 255).astype(np.uint8).repeat(page.px(8), axis=0)), words)
+             for words, cmap in (("Drains to the Pacific", PACIFIC_CMAP), ("Drains to the desert", DESERT_CMAP))]
+    page.keys(page.bottom + page.px(18), ramps)
+    save_print(page.finish("Paths over bare terrain. Terrain Tiles."), args.output_dir / "san_diego_two_raindrops.png")
 
 
 def main():

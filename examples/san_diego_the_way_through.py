@@ -36,7 +36,7 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(project_root / "examples"))
 
 import san_diego_mountain_roads as roads_map  # noqa: E402
-from poster_style import INK, MUTED, Page  # noqa: E402
+from poster_style import INK, MUTED, Sheet, font, save_print  # noqa: E402
 from san_diego_drowned_coast import (  # noqa: E402
     MAIN_ROADS, OVERTURE_RELEASE, TILE_CACHE, UTM_CRS)
 from terrain_maker.terrain.color_mapping import shoreline_colormap  # noqa: E402
@@ -132,7 +132,6 @@ STRETCHES = {
     "s22e": Stretch("US:CA:CR|S22", (33.27, -116.30), (33.29, -116.00), "Borrego Salton Seaway, S22",
                     "Along the edge of the badlands"),
 }
-PAGES = (list(STRETCHES)[:12], list(STRETCHES)[12:])
 
 to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
 to_lonlat = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
@@ -536,74 +535,74 @@ def road_swatch(size, old):
     return chip
 
 
-def compose(folder, stretches, whole_roads, names, first=1, width=4500):
-    """One page: title and overview on top, then the named close-ups three to a row, numbered from first."""
-    margin, gap, columns, caption = round(width * Page.MARGIN / 1000), 60, 3, 310
-    cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
+def compose(folder, stretches, whole_roads, unit=6.0):
+    """One 24x36 panel: the title beside the main map, then every close-up, four to a row."""
+    page = Sheet((24, 36), unit)
+    px, margin, gap, columns, d = page.px, page.margin, page.px(13), 4, page.draw
+    names, caption, between = list(STRETCHES), px(31), px(9)
+    cell_w = (page.image.width - 2 * margin - (columns - 1) * gap) // columns
     blocks = []
     for name in names:
         image = finished_close_up(folder, name)
-        image = image.resize((cell_w, round(image.height * cell_w / image.width)), Image.LANCZOS)
-        blocks.append(image)
+        blocks.append(image.resize((cell_w, round(image.height * cell_w / image.width)), Image.LANCZOS))
     # A very tall block would leave a hole beside it
     tallest = 1.35 * np.median([b.height for b in blocks])
     blocks = [b if b.height <= tallest else b.resize((round(b.width * tallest / b.height), round(tallest)), Image.LANCZOS)
               for b in blocks]
+    heights = [max(b.height for b in blocks[i:i + columns]) for i in range(0, len(blocks), columns)]
+
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
     land = overview.copy()
     # The featured roads stand out from the others along their whole length
-    roads = {STRETCHES[name].road for name in names}
-    lay_bands(overview, [ground.xy(*np.array(line).T) for road in sorted(roads) for line in whole_roads[road]],
+    lay_bands(overview, [ground.xy(*np.array(line).T) for road in sorted(whole_roads) for line in whole_roads[road]],
               FEATURED_M * ground.px_per_unit, 0.85, color=(12, 8, 16))
     # The close-ups' stretches: today's white, see-through, on the land itself rather than on the dark line
     shown = [ground.xy(*np.array(stretches[name]["route"]).T) for name in names]
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 0.0, shadow=0.7)
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 1.0, color=land)
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, HIGHLIGHT_OPACITY, color=NEW_KEY)
-    map_w = 2540
+    # The main map takes all the height the close-ups leave
+    foot = page.image.height - margin - px(1.6 * page.CREDIT)
+    map_h = foot - margin - sum(heights) - len(heights) * (caption + between)
+    map_w = round(overview.width * map_h / overview.height)
+    map_x, map_y = page.image.width - margin - map_w, margin
     k = map_w / overview.width
-    overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
-    heights = [max(b.height for b in blocks[i:i + columns]) for i in range(0, len(blocks), columns)]
-    map_x, map_y = width - margin - map_w, round(width * Page.MARGIN / 1000)
-    top = map_y + overview.height + 80
-    page = Page(width, Image.new("L", (width - 2 * margin, top + sum(heights) + len(heights) * caption - margin)))
-    poster, d = page.image, page.draw
-    poster.paste(overview, (map_x, map_y))
-    veil = Image.new("RGBA", poster.size)
+    page.image.paste(overview.resize((map_w, map_h), Image.LANCZOS), (map_x, map_y))
+    veil = Image.new("RGBA", page.image.size)
     pen = ImageDraw.Draw(veil)
-    for i, name in enumerate(names, first):
-        x, y = np.array(ground.lonlat(*to_lonlat.transform(*stretches[name]["middle"]))) * k + (map_x + 52, map_y - 40)
-        pen.ellipse([x - 32, y - 32, x + 32, y + 32], fill=(13, 9, 17, 130))
-        pen.text((x, y - 2), str(i), font=page.font(10.5, 500), fill=(255, 250, 242, 235), anchor="mm")
-    poster.paste(veil, mask=veil)
+    r = px(6.2)
+    spots = np.array([ground.lonlat(*to_lonlat.transform(*stretches[name]["middle"])) for name in names]) * k + (map_x + px(9), map_y - px(7))
+    # Numbers that touch move apart
+    for _ in range(50):
+        apart = spots[:, None] - spots[None]
+        far = np.hypot(*np.moveaxis(apart, 2, 0)) + np.eye(len(spots)) * 9 * r
+        spots += (apart / far[..., None] * np.clip(2.2 * r - far, 0, None)[..., None] / 2).sum(axis=1)
+    for i, (x, y) in enumerate(spots, 1):
+        pen.ellipse([x - r, y - r, x + r, y + r], fill=(13, 9, 17, 130))
+        pen.text((x, y - px(0.5)), str(i), font=page.font(9, 500), fill=(255, 250, 242, 235), anchor="mm")
+    page.image.paste(veil, mask=veil)
+
+    size = 0.93 * (map_x - margin) / font(1000, 500).getlength("Through") * 1000
     for i, word in enumerate(("The", "Way", "Through")):
-        d.text((margin - 14, 400 + 360 * i), word, font=page.font(96, 500), fill=INK, anchor="ls")
-    d.text((margin, 1300), "How the land around San Diego\nshapes its roads, old and new.", font=page.font(23), fill=INK, spacing=26)
-    chip = (190, 64)
-    for i, (key, text) in enumerate((("new", "The road today"), ("old", "The road before it"), ("water", "Water"))):
-        y = map_y + overview.height - 264 + 100 * i
-        poster.paste(Image.new("RGB", chip, WATER_KEY) if key == "water" else road_swatch(chip, key == "old"), (margin, y))
-        d.text((margin + 235, y + 30), text, font=page.font(page.KEY), fill=INK, anchor="lm")
-    y = top
+        d.text((margin - px(3), margin + (0.66 + 0.8 * i) * size), word, font=font(size, 500), fill=INK, anchor="ls")
+    chip = (px(34), px(12))
+    for i, (old, words) in enumerate(((False, "The road today"), (True, "The road before it"))):
+        y = map_y + map_h - px(12) - (1 - i) * px(21)
+        page.image.paste(road_swatch(chip, old), (margin, y))
+        d.text((margin + px(42), y + px(6)), words, font=page.font(page.KEY), fill=INK, anchor="lm")
+    y = map_y + map_h + between
     for row, height in enumerate(heights):
         for col in range(columns):
             i = row * columns + col
-            name, block, x = names[i], blocks[i], margin + col * (cell_w + gap)
-            s = STRETCHES[name]
-            poster.paste(block, (x + (cell_w - block.width) // 2, y + height - block.height), block)
-            base = y + height + 78
-            d.text((x, base), str(i + first), font=page.font(17), fill=MUTED, anchor="ls")
-            d.text((x + 116, base), s.title, font=page.font(17, 500), fill=INK, anchor="ls")
-            d.text((x + 116, base + 66), s.note, font=page.font(12.5), fill=INK, anchor="ls")
-            d.text((x + 116, base + 126), f"{stretches[name]['road_km']} km of road, {stretches[name]['line_km']} km in a "
-                   "straight line", font=page.font(12.5), fill=MUTED, anchor="ls")
-            if s.old_note:
-                poster.paste(road_swatch((90, 34), True), (x + 116, base + 154))
-                d.text((x + 226, base + 186), s.old_note[0].upper() + s.old_note[1:], font=page.font(11.8), fill=INK, anchor="ls")
-        y += height + caption
-    return page.finish(page.bottom, f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn wider "
-               "than life. Where today's road replaced the old one, they are drawn side by side. Data: Overture Maps, Terrain Tiles.")
+            s, block, x = STRETCHES[names[i]], blocks[i], margin + col * (cell_w + gap)
+            page.image.paste(block, (x + (cell_w - block.width) // 2, y + height - block.height), block)
+            base = y + height + px(13.5)
+            d.text((x, base), str(i + 1), font=page.font(12), fill=MUTED, anchor="ls")
+            d.text((x + px(17), base), s.title, font=page.font(12, 500), fill=INK, anchor="ls")
+            d.text((x + px(17), base + px(12)), s.note, font=page.font(9.5), fill=MUTED, anchor="ls")
+        y += height + caption + between
+    return page.finish(f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION}. Overture Maps, Terrain Tiles.")
 
 
 def main():
@@ -640,15 +639,11 @@ def main():
                 continue
             render_close_up(name, features, folder / f"{name}.png", args.close_up_width, args.samples, args.cells)
             print(f"  {name}: {stretches[name]['road_km']} km", flush=True)
-    for page, names in enumerate(PAGES, 1):
-        missing = [n for n in [*names, "overview"] if not (folder / f"{n}.png").exists()]
-        if missing:
-            print(f"Page {page} still needs: {missing}")
-            continue
-        poster = compose(folder, stretches, whole_roads, names, 1 + sum(map(len, PAGES[:page - 1])))
-        out = folder / f"san_diego_the_way_through_{page}.png"
-        poster.save(out)
-        print(f"Page {page}: {out} {poster.size}")
+    missing = [n for n in [*STRETCHES, "overview"] if not (folder / f"{n}.png").exists()]
+    if missing:
+        print(f"The panel still needs: {missing}")
+        return 0
+    save_print(compose(folder, stretches, whole_roads), folder / "san_diego_the_way_through.png")
     return 0
 
 
