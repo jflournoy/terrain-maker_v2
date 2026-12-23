@@ -3,7 +3,7 @@ San Diego, 1904: the government survey of 1901-02, laid over today's ground.
 
 Two USGS sheets surveyed in 1901-02 (La Jolla, edition of Dec. 1903, and San Diego, edition of
 June 1904 as reprinted in May 1908) are moved into place by matching their contours to a modern
-DEM, joined, and draped on that DEM. Land that was water or marsh in 1904 is tinted red.
+DEM, joined, and draped on that DEM. --made picks how land that was water or marsh in 1904 is shown.
 
 Usage:
     python examples/san_diego_1904.py
@@ -48,7 +48,11 @@ MATCH_CELL_M = 8.0
 ELEV_SCALE = 1e-4
 EXAGGERATION = 3.0
 PAPER_RGB = np.array([.975, .885, .690])
-WATER_TINT, MADE_TINT = np.array([.60, .78, .83]), np.array([1.0, .47, .34])   # multiply the paper
+# Tints multiply the paper. Water today, and water or marsh that is land today, by style
+TINTS = {"ghost": ((.42, .66, .76), (.80, .92, .95)),
+         "hatch": ((.60, .78, .83), (.88, .93, .92)),
+         "line": ((.56, .77, .84), (.56, .77, .84))}
+LINE_RGB = np.array([.13, .10, .12])
 # Open water in 1904: the ocean, San Diego Bay (three places), False Bay on both sides of Crown Point,
 # and Spanish Bight
 WATER_SEEDS = [(32.655, -117.20), (32.72, -117.205), (32.7279, -117.1859), (32.6782, -117.1346),
@@ -118,7 +122,7 @@ def todays_water():
             for w in table.to_pylist() if w["subtype"] == "ocean"]
 
 
-def render(path, width, cell, samples):
+def render(path, width, cell, samples, style):
     scans = sheets()
     move, made, water, match_tf = fit_survey(scans)
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
@@ -144,13 +148,27 @@ def render(path, width, cell, samples):
     made, water = on_grid(made), on_grid(water)
     made_km2 = float(made.sum()) * cell ** 2 / 1e6
     print(f"Land made since 1904: {made_km2:.1f} km2")
-    path.with_suffix(".facts.json").write_text(json.dumps({"made_km2": made_km2}))
-    layers = {"red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water}
+    path.with_suffix(".facts.json").write_text(json.dumps({"made_km2": made_km2, "style": style}))
+    pen = np.zeros(dem.shape, np.float32)
+    if style == "hatch":
+        row, col = np.mgrid[:dem.shape[0], :dem.shape[1]]
+        across = ((row + col) * cell / 2 ** 0.5) % 110.0   # a line every 110 m
+        pen = np.clip((22.0 - np.abs(across - 55.0)) / cell + 0.5, 0, 1).astype(np.float32) * made * 0.6
+    if style in ("hatch", "line"):
+        # Today's shore, where it runs through what was water
+        reach = round(45 / cell)
+        near = ndimage.binary_dilation(made > 0.5, iterations=reach) & (np.abs(ndimage.gaussian_filter(water, 14 / cell) - 0.5) < 0.42)
+        pen = np.maximum(pen, ndimage.gaussian_filter(near.astype(np.float32), 0.6) * 0.95)
+    layers = {"pen": pen, "red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water}
 
-    def colors(z, red, green, blue, made, water):
+    water_tint, made_tint = (np.array(t) for t in TINTS[style])
+
+    def colors(z, pen, red, green, blue, made, water):
         out = np.stack([red, green, blue], -1)
-        for cover, tint in ((water, WATER_TINT), (made, MADE_TINT)):
+        for cover, tint in ((water, water_tint), (made, made_tint)):
             out = out * (1 - np.clip(cover, 0, 1)[..., None] * (1 - tint))
+        part = np.clip(pen, 0, 1)[..., None]
+        out = out * (1 - part) + LINE_RGB * part
         return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(dem, tf, UTM_CRS, colors, layers, target_vertices=int(1.05 * dem.size),
@@ -166,7 +184,8 @@ def render(path, width, cell, samples):
 def compose(path):
     image = Image.open(path).convert("RGB")
     view = ViewImage.load(path.with_suffix(".view.json"))
-    made_km2 = json.loads(path.with_suffix(".facts.json").read_text())["made_km2"]
+    facts = json.loads(path.with_suffix(".facts.json").read_text())
+    made_km2, style = facts["made_km2"], facts["style"]
     solid = np.asarray(image).max(axis=2) > 12
     rows, cols = np.flatnonzero(solid.any(axis=1)), np.flatnonzero(solid.any(axis=0))
     top, left = rows[0], cols[0]
@@ -201,9 +220,22 @@ def compose(path):
     d.multiline_text((margin, px(545)), "The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
                      "About 17,700 people lived here in 1900.", font=font("-Light", 84), fill=INK, spacing=px(22))
     y = poster.height - px(290)
-    for x, tint, text in ((margin, (222, 92, 62), f"Water or marsh then, land today: about {made_km2:.0f} km\u00b2"),
-                          (margin + px(1720), (116, 160, 160), "Water today")):
-        d.rectangle([x, y, x + px(120), y + px(66)], fill=tint)
+    now, then = (tuple(int(v) for v in np.array(t) * PAPER_RGB * 235) for t in TINTS[style])
+    box = (margin, y, margin + px(120), y + px(66))
+    d.rectangle(box, fill=then)
+    if style == "hatch":
+        swatch = Image.new("RGB", (px(120), px(66)), then)
+        pen = ImageDraw.Draw(swatch)
+        for x in range(0, px(200), px(22)):
+            pen.line([x, 0, x - px(66), px(66)], fill=(70, 62, 62), width=px(6))
+        poster.paste(swatch, box[:2])
+    if style == "line":
+        d.line([margin, y + px(33), margin + px(120), y + px(33)], fill=(33, 26, 30), width=px(12))
+    lost = {"line": f"Today's shore. About {made_km2:.0f} km\u00b2 of the old water and marsh is land now"}.get(
+        style, f"Water or marsh then, land today: about {made_km2:.0f} km\u00b2")
+    for x, text in ((margin, lost),) if style == "line" else ((margin, lost), (margin + px(1720), "Water today")):
+        if x != margin:
+            d.rectangle([x, y, x + px(120), y + px(66)], fill=now)
         d.text((x + px(155), y + px(33)), text, font=font("-SemiBold", 56), fill=INK, anchor="lm")
     d.text((margin, y + px(125)), f"Map: USGS La Jolla (1903) and San Diego (1904, reprinted 1908), surveyed 1901\N{EN DASH}02, moved about "
            f"260 m to fit today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}. Data: Terrain Tiles, Overture Maps.",
@@ -218,11 +250,12 @@ def main():
     p.add_argument("--width", type=int, default=4500)
     p.add_argument("--cell", type=float, default=7.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
+    p.add_argument("--made", choices=list(TINTS), default="ghost", help="How to show land that was water or marsh")
     args = p.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "render.png"
     if not args.compose_only:
-        render(path, args.width, args.cell, args.samples)
+        render(path, args.width, args.cell, args.samples, args.made)
     poster = compose(path)
     poster.save(args.output_dir / "san_diego_1904.png")
     print(f"Poster: {args.output_dir / 'san_diego_1904.png'} {poster.size}")

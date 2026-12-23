@@ -5,7 +5,7 @@ The Way Through: how the land around San Diego shapes its roads, old and new.
 Two pages. On each, a map shows the whole road system and picks out twelve stretches; each close-up is a tilted
 block of terrain along one of them, turned so that the road runs across the picture. Where a
 stretch replaced an older road, what is left of that one is laid over the picture as
-unbroken gray lines, moved aside where today's road took their place.
+unbroken black lines edged in white, moved aside where today's road took their place.
 
 Requires bpy, networkx, pyarrow and a network connection the first time. Usage:
     python examples/san_diego_the_way_through.py
@@ -52,8 +52,8 @@ ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
 ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.95, .94, .92), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
-WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (56, 56, 62)
-OLD_EDGE = (236, 228, 222)   # a thin pale edge keeps the dark road clear of dark land
+WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (14, 12, 16)
+OLD_EDGE = (255, 253, 248)   # a thin white edge keeps the dark road clear of dark land
 FEATURED_M = 330.0   # width of the featured roads on the main map
 
 
@@ -459,8 +459,8 @@ def finished_close_up(folder, name):
     ground_cover = np.asarray(image).max(axis=2) > 14
     roads = json.loads((folder / f"{name}.roads.json").read_text())
     lay_bands(image, roads["today"], roads["width"], 0.0, shadow=0.6)   # its shadow only, under the old road
-    lay_bands(image, roads["old"], 1.6 * roads["width"], 0.9, color=OLD_EDGE)
-    lay_bands(image, roads["old"], roads["width"], 1.0, color=OLD_KEY)
+    lay_bands(image, roads["old"], 1.4 * roads["width"], 1.0, color=OLD_EDGE)
+    lay_bands(image, roads["old"], 0.85 * roads["width"], 1.0, color=OLD_KEY)
     lay_bands(image, roads["today"], 0.9 * roads["width"], 1.0, color=NEW_KEY)
     image = np.asarray(image) * ground_cover[..., None]
     rows, cols = np.nonzero(ground_cover)

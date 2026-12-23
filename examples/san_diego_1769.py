@@ -1,15 +1,17 @@
 #!/usr/bin/env python
 """
-Before the Harbor: San Diego's bays and marshes as the first shoreline survey found them.
+San Diego, 1769: an approximation of the bays, marshes and rivers when the Spanish arrived.
 
 Water, tidal flat, marsh, beach and dune come from the U.S. Coast Survey's sheets of 1851-52, as
-traced by SFEI, SCCWRP and CSUN (caltsheets.org). They are laid over today's terrain, lowered
-where the bays have been filled since.
+traced by SFEI, SCCWRP and CSUN (caltsheets.org), made before the bays were
+dredged and filled. By then the San Diego River had moved to San Diego Bay. Here it is put
+back in the old bed that the 1852 sheet shows running to False Bay, where it went in the late 1700s.
+Rivers inland follow today's courses. The hills are today's terrain.
 
 Requires bpy, pyogrio and a network connection the first time. Usage:
-    python examples/san_diego_before.py
-    python examples/san_diego_before.py --width 1200 --cell 25 --samples 8
-    python examples/san_diego_before.py --compose-only
+    python examples/san_diego_1769.py
+    python examples/san_diego_1769.py --width 1200 --cell 25 --samples 8
+    python examples/san_diego_1769.py --compose-only
 """
 
 import argparse
@@ -29,12 +31,13 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from san_diego_drowned_coast import TILE_CACHE, UTM_CRS, _font  # noqa: E402
+from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 
-DATA_DIR = project_root / "data" / "san_diego_before"
+DATA_DIR = project_root / "data" / "san_diego_1769"
 LAYERS_URL = "https://www.caltsheets.org/geofetch/tsheets/SoCal_TSheets_GIS_2014.zip"
 GDB = "SoCal_TSheets_GIS__SFEI_SCCWRP_CSUN_2014.gdb"
 VIEW = (32.535, -117.285, 32.850, -116.985)   # Tijuana Estuary to False Bay
@@ -49,14 +52,39 @@ HABITATS = [
     ("sand", [("Beach", None), ("Dune", None)], None, (1.0, .93, .72)),
     ("channel", [("Channel", None)], 0.0, (.34, .10, .86)),
 ]
+RIVERS = ("San Diego River", "Sweetwater River", "Otay River", "Tijuana River", "Río Tijuana")
+RIVER_M = 75.0                   # drawn width
+# The San Diego River of 1851 (sheet, and the longitude west of which today's river is the later channel)
+MOVED_SHEET, OLD_BED_LON = "T333", -117.2000
 LAND_LOW, LAND_HIGH = np.array([.115, .085, .15]), np.array([.40, .30, .42])
 BG, INK, MUTED = (9, 7, 13), (250, 240, 228), (176, 160, 178)
 LABELS = [
-    ("False Bay", "Mission Bay today", 32.782, -117.225, (0, .10)),
-    ("River delta", "The river ran into\nSan Diego Bay in 1852.\nThe airport covers its\nmudflats now.", 32.7345, -117.1945, (0, .25)),
-    ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, (0, .43)),
+    ("False Bay", "Mission Bay today", 32.787, -117.2215, (0, .085)),
+    ("San Diego River", "It emptied into False\nBay in the late 1700s", 32.7575, -117.2065, (0, .185)),
+    ("Tidal flats", "The airport today", 32.7345, -117.1945, (0, .31)),
+    ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, (0, .425)),
     ("Tijuana Estuary", "Still a marsh today", 32.556, -117.122, (0, .80)),
 ]
+
+
+def rivers():
+    """Today's rivers in UTM, with the San Diego River cut where its bed of 1769 turned to False Bay."""
+    table = download_overture(VIEW, "base", "water", ["geometry", "names"], OVERTURE_RELEASE,
+                              DATA_DIR / f"water_{OVERTURE_RELEASE}.parquet")
+    to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    out = []
+    for water in table.to_pylist():
+        line, name = shapely.from_wkb(water["geometry"]), (water["names"] or {}).get("primary")
+        if name not in RIVERS or "Line" not in line.geom_type:
+            continue
+        if name == "San Diego River":
+            line = shapely.intersection(line, shapely.box(OLD_BED_LON, 32, -116, 34))
+        for part in getattr(line, "geoms", [line]):
+            if part.length > 0:
+                out.append(np.column_stack(to_utm.transform(*shapely.get_coordinates(part).T)))
+    if not out:
+        raise RuntimeError(f"Overture {OVERTURE_RELEASE} has none of {RIVERS} here")
+    return out
 
 
 def habitat_layers(tf, shape):
@@ -76,7 +104,12 @@ def habitat_layers(tf, shape):
         _, _, geometry, fields = pyogrio.raw.read(source, layer=layer, bbox=frame.buffer(200).bounds, columns=columns)
         return shapely.transform(shapely.from_wkb(geometry), lambda a: np.column_stack(move.transform(*a.T))), fields
 
-    shapes, (primary,) = read("SoCalTSheets_Habitat_Polygons", ["Primary_1"])
+    shapes, (primary, kind, sheet) = read("SoCalTSheets_Habitat_Polygons", ["Primary_1", "Subclassification", "Tsheet_Num"])
+    moved = (kind == "Fluvial") & (sheet == MOVED_SHEET)
+    if not moved.any():
+        raise RuntimeError(f"No river channel on sheet {MOVED_SHEET}")
+    # What the river's later bed crossed was marsh
+    primary = np.where(moved, "Vegetated", primary)
     masks = {}
     for key, names, _, _ in HABITATS:
         chosen = shapes[np.isin(primary, [name for name, _ in names])]
@@ -106,20 +139,21 @@ def render(path, width, cell, samples):
     for key in masks:
         print(f"{key}: {masks[key].sum() * cell ** 2 / 1e6:.1f} km2")
     layers = {key: ndimage.gaussian_filter(mask.astype(np.float32), 0.7) for key, mask in masks.items()}
+    layers["rivers"] = road_coverage(flow := rivers(), [RIVER_M] * len(flow), tf, dem.shape).astype(np.float32)
     layers["lines"] = road_coverage(channels, [max(14.0, 1.1 * cell)] * len(channels), tf, dem.shape).astype(np.float32)
 
-    def colors(z, lines, **cover):
+    def colors(z, lines, rivers, **cover):
         up = np.clip(z / ELEV_SCALE / 320, 0, 1)[..., None] ** 0.6
         out = LAND_LOW * (1 - up) + LAND_HIGH * up
         for key, _, _, color in HABITATS:
             part = np.clip(cover[key], 0, 1)[..., None]
             out = out * (1 - part) + np.array(color) * part
-        part = 0.85 * np.clip(lines, 0, 1)[..., None]
+        part = np.clip(np.maximum(0.85 * lines, rivers), 0, 1)[..., None]
         out = out * (1 - part) + np.array(HABITATS[0][3]) * part
         return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
-    def by_name(z, water, flat, marsh, sand, channel, lines):
-        return colors(z, lines, water=water, flat=flat, marsh=marsh, sand=sand, channel=channel)
+    def by_name(z, water, flat, marsh, sand, channel, lines, rivers):
+        return colors(z, lines, rivers, water=water, flat=flat, marsh=marsh, sand=sand, channel=channel)
 
     terrain = terrain_from_grid(ground, tf, UTM_CRS, by_name, layers, target_vertices=int(1.05 * dem.size),
                                 elevation_scale=ELEV_SCALE)
@@ -160,23 +194,23 @@ def compose(path):
         d.ellipse([x - px(14), y - px(14), x + px(14), y + px(14)], fill=INK, outline=BG, width=px(4))
         d.text((tx, ty), title, font=font("-SemiBold", 66), fill=INK)
         d.multiline_text((tx, ty + px(80)), note, font=font("-Regular", 50), fill=MUTED, spacing=px(12))
-    d.text((margin - px(12), px(130)), "BEFORE THE HARBOR", font=font("Display-Bold", 350), fill=INK)
-    d.multiline_text((margin, px(560)), "San Diego's bays and marshes in 1851\N{EN DASH}52, before they were dredged and filled.\n"
-                     "This is Kumeyaay land.", font=font("-Light", 84), fill=INK, spacing=px(22))
+    d.text((margin - px(12), px(130)), "SAN DIEGO, 1769", font=font("Display-Bold", 350), fill=INK)
+    d.multiline_text((margin, px(560)), "Kumeyaay land, about when the Spanish arrived: an approximation.\n"
+                     "The bays had not been dredged or filled, and the river ran to False Bay.", font=font("-Light", 84), fill=INK, spacing=px(22))
     x, y = margin, poster.height - px(290)
-    for key, text in (("water", "Open water and channels"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune")):
+    for key, text in (("water", "Water"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune")):
         color = next(tuple(int(255 * v) for v in c) for name, _, _, c in HABITATS if name == key)
         d.rectangle([x, y, x + px(120), y + px(66)], fill=color)
         d.text((x + px(150), y + px(33)), text, font=font("-SemiBold", 56), fill=INK, anchor="lm")
         x += px(150) + d.textlength(text, font=font("-SemiBold", 56)) + px(110)
-    d.text((margin, y + px(125)), "Shoreline: U.S. Coast Survey, traced by SFEI, SCCWRP and CSUN (caltsheets.org). Hills: today's terrain, "
-           f"heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED)
+    d.multiline_text((margin, y + px(115)), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth: old bed "
+           f"on the 1852 sheet.\nOther rivers: today's courses (Overture Maps). Hills: today's terrain, heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED, spacing=px(12))
     return poster
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_before")
+    p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_1769")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
     p.add_argument("--width", type=int, default=4500)
     p.add_argument("--cell", type=float, default=9.0, help="Grid cell in metres")
@@ -187,8 +221,8 @@ def main():
     if not args.compose_only:
         render(path, args.width, args.cell, args.samples)
     poster = compose(path)
-    poster.save(args.output_dir / "san_diego_before.png")
-    print(f"Poster: {args.output_dir / 'san_diego_before.png'} {poster.size}")
+    poster.save(args.output_dir / "san_diego_1769.png")
+    print(f"Poster: {args.output_dir / 'san_diego_1769.png'} {poster.size}")
 
 
 if __name__ == "__main__":
