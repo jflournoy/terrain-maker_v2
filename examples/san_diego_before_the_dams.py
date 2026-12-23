@@ -246,9 +246,9 @@ def render(path, width, cell, samples):
 
 def compose(path):
     image, _ = cut_out(Image.open(path))
-    page = Page.around(image.width, image.height)
+    page = Page.around(image, "San Diego, 1769")
     page.image.paste(image, (page.margin, page.top), image)
-    page.heading("San Diego, 1769")
+    page.heading()
     return page.finish(page.bottom + page.px(13), "An approximation. Faint outlines show where today's reservoirs and filled shore are.\n"
                "Valleys: USGS surveys of 1901\N{EN DASH}03. Shore: U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN). "
                "Seafloor: USGS CoNED, today's. Also Overture Maps, Terrain Tiles. "

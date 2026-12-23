@@ -538,13 +538,17 @@ def road_swatch(size, old):
 
 def compose(folder, stretches, whole_roads, names, first=1, width=4500):
     """One page: title and overview on top, then the named close-ups three to a row, numbered from first."""
-    margin, gap, columns, caption = round(width * Page.MARGIN / 1000), 90, 3, 360
+    margin, gap, columns, caption = round(width * Page.MARGIN / 1000), 60, 3, 310
     cell_w = (width - 2 * margin - (columns - 1) * gap) // columns
     blocks = []
     for name in names:
         image = finished_close_up(folder, name)
         image = image.resize((cell_w, round(image.height * cell_w / image.width)), Image.LANCZOS)
         blocks.append(image)
+    # A very tall block would leave a hole beside it
+    tallest = 1.35 * np.median([b.height for b in blocks])
+    blocks = [b if b.height <= tallest else b.resize((round(b.width * tallest / b.height), round(tallest)), Image.LANCZOS)
+              for b in blocks]
     overview = Image.open(folder / "overview.png").convert("RGB")
     ground = MapImage.load(folder / "overview.map.json")
     land = overview.copy()
@@ -557,13 +561,13 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 0.0, shadow=0.7)
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, 1.0, color=land)
     lay_bands(overview, shown, HIGHLIGHT_M * ground.px_per_unit, HIGHLIGHT_OPACITY, color=NEW_KEY)
-    map_w = 2280
+    map_w = 2540
     k = map_w / overview.width
     overview = overview.resize((map_w, round(overview.height * k)), Image.LANCZOS)
     heights = [max(b.height for b in blocks[i:i + columns]) for i in range(0, len(blocks), columns)]
-    map_x, map_y = width - margin - map_w, 200
-    top = map_y + overview.height + 140
-    page = Page(width, top + sum(heights) + len(heights) * caption - Page(width, 0).top)
+    map_x, map_y = width - margin - map_w, round(width * Page.MARGIN / 1000)
+    top = map_y + overview.height + 80
+    page = Page(width, Image.new("L", (width - 2 * margin, top + sum(heights) + len(heights) * caption - margin)))
     poster, d = page.image, page.draw
     poster.paste(overview, (map_x, map_y))
     veil = Image.new("RGBA", poster.size)
@@ -574,11 +578,11 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
         pen.text((x, y - 2), str(i), font=page.font(10.5, 500), fill=(255, 250, 242, 235), anchor="mm")
     poster.paste(veil, mask=veil)
     for i, word in enumerate(("The", "Way", "Through")):
-        d.text((margin - 14, 470 + 360 * i), word, font=page.font(96, 500), fill=INK, anchor="ls")
-    d.text((margin, 1360), "How the land around San Diego\nshapes its roads, old and new.", font=page.font(23), fill=INK, spacing=26)
+        d.text((margin - 14, 400 + 360 * i), word, font=page.font(96, 500), fill=INK, anchor="ls")
+    d.text((margin, 1300), "How the land around San Diego\nshapes its roads, old and new.", font=page.font(23), fill=INK, spacing=26)
     chip = (190, 64)
     for i, (key, text) in enumerate((("new", "The road today"), ("old", "The road before it"), ("water", "Water"))):
-        y = 1720 + 100 * i
+        y = map_y + overview.height - 264 + 100 * i
         poster.paste(Image.new("RGB", chip, WATER_KEY) if key == "water" else road_swatch(chip, key == "old"), (margin, y))
         d.text((margin + 235, y + 30), text, font=page.font(page.KEY), fill=INK, anchor="lm")
     y = top
@@ -587,7 +591,7 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
             i = row * columns + col
             name, block, x = names[i], blocks[i], margin + col * (cell_w + gap)
             s = STRETCHES[name]
-            poster.paste(block, (x, y + height - block.height), block)
+            poster.paste(block, (x + (cell_w - block.width) // 2, y + height - block.height), block)
             base = y + height + 78
             d.text((x, base), str(i + first), font=page.font(17), fill=MUTED, anchor="ls")
             d.text((x + 116, base), s.title, font=page.font(17, 500), fill=INK, anchor="ls")
@@ -598,7 +602,7 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
                 poster.paste(road_swatch((90, 34), True), (x + 116, base + 154))
                 d.text((x + 226, base + 186), s.old_note[0].upper() + s.old_note[1:], font=page.font(11.8), fill=INK, anchor="ls")
         y += height + caption
-    return page.finish(page.bottom - page.px(2), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn wider "
+    return page.finish(page.bottom, f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn wider "
                "than life. Where today's road replaced the old one, they are drawn side by side. Data: Overture Maps, Terrain Tiles.")
 
 

@@ -235,10 +235,11 @@ def basins(args):
     ax.axis("off")
     map_path = args.output_dir / "basins_map.png"
     fig.savefig(map_path, facecolor=fig.get_facecolor())
-    page = Page.around(mw, mh, "Only the high ground that parts one river from the next. The open space between the lines is the basins.")
+    picture = Image.open(map_path).convert("RGB").resize((mw, mh))
+    page = Page.around(picture, "Ridgelines", "Only the high ground that parts one river from the next. The open space between the lines is the basins.")
     margin, top, poster, d = page.margin, page.top, page.image, page.draw
-    poster.paste(Image.open(map_path).convert("RGB").resize((mw, mh)), (margin, top))
-    page.heading("Ridgelines")
+    poster.paste(picture, (margin, top))
+    page.heading()
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     for text, lat, lon in (*BASINS, ("Pacific Ocean", 32.90, -117.47), ("Salton Sea", 33.36, -115.99)):
         c, r = ~tf * to_utm.transform(lon, lat)
@@ -316,7 +317,7 @@ def drops(args):
                                     target_vertices=args.target_vertices, elevation_scale=roads_map.ELEV_SCALE)
         ground = render_map(terrain, render, args.width, args.height, **roads_map.light(args))
     relief = Image.open(render).convert("RGB")
-    page = Page.around(relief.width, relief.height, "They land side by side on the Laguna crest. "
+    page = Page.around(relief, "Two Raindrops", "They land side by side on the Laguna crest. "
                        "One reaches the Pacific. The other never sees the ocean.")
     margin, top, poster, d = page.margin, page.top, page.image, page.draw
     area = accumulate(tree.flow_direction(), ~sea * (CELL_M ** 2 / 1e6))
@@ -333,7 +334,7 @@ def drops(args):
             vd.line(line, fill=color, width=width, joint="curve")
     relief.paste(veil, (0, 0), veil)
     poster.paste(relief, (margin, top))
-    page.heading("Two Raindrops")
+    page.heading()
     bold = page.font(16, 500)
     start = np.array(lines[0][0]) + (margin, top)
     d.ellipse([start[0] - 13, start[1] - 13, start[0] + 13, start[1] + 13], fill="white", outline=NIGHT, width=4)

@@ -296,9 +296,9 @@ def compose(path):
     image, (left, top) = cut_out(image)
     subtitle = ("The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
                 "About 17,700 people lived here in 1900.")
-    page = Page.around(image.width, image.height, subtitle)
+    page = Page.around(image, "San Diego, 1904", subtitle)
     page.image.paste(image, (page.margin, page.top), image)
-    page.heading("San Diego, 1904")
+    page.heading()
     x, y = view.lonlat(HERE[1], HERE[0], 0) + (page.margin - left, page.top - top)
     # A small point of light on the spot
     row, col = np.mgrid[:page.image.height, :page.image.width]

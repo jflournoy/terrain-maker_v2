@@ -325,10 +325,10 @@ def compose(render, view, counts):
     image.putalpha(Image.fromarray(alpha.astype(np.uint8)))
     subtitle = ("In a dry region, many streams sit empty most of the year.\n"
                 "Then one big storm fills them, and the ground around them.")
-    page = Page.around(image.width, image.height, subtitle)
+    page = Page.around(image, "River Whiplash", subtitle)
     top, margin, px, d = page.top, page.margin, page.px, page.draw
     page.image.paste(image, (margin, top), image)
-    page.heading("River Whiplash")
+    page.heading()
 
     light, note_rgb, place_rgb = (247, 243, 235), (220, 230, 242), (184, 191, 201)
     labels, shadow = [], Image.new("L", page.image.size)

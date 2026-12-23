@@ -273,19 +273,19 @@ def compose(path, wetlands):
     view = ViewImage.load(path.with_suffix(".view.json"))
     image, (left, top) = cut_out(Image.open(path))
     if not wetlands:
-        page = Page.around(image.width, image.height)
+        page = Page.around(image, "San Diego, 1769")
         page.image.paste(image, (page.margin, page.top), image)
-        page.heading("San Diego, 1769")
+        page.heading()
         return page.finish(page.bottom + page.px(13), "An approximation from the survey of 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), "
                    "Overture Maps and today's terrain.")
         return page.image
     subtitle = ("San Diego, Kumeyaay land, about when the Spanish arrived: an approximation.\n"
                 "The bays had not been dredged or filled, and the river ran into San Diego Bay.")
-    page = Page(round(image.width / 0.78), image.height, subtitle)
+    page = Page(round(image.width / 0.82), image, "The Wetlands of 1769", subtitle)
     d, px = page.draw, page.px
-    at = (page.image.width - page.margin - image.width, page.top)
+    at = (page.left, page.top)
     page.image.paste(image, at, image)
-    page.heading("The Wetlands of 1769")
+    page.heading()
     # Leaders are gray on the paper and white on the map
     leaders = Image.new("L", page.image.size)
     pen = ImageDraw.Draw(leaders)

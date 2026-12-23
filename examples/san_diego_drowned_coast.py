@@ -689,11 +689,11 @@ def compose_poster(output_dir):
     render = render.crop((left, up, cols[-1] - 1, rows[-1] - 1))
     rw, rh = render.size
 
-    page = Page.around(rw, rh, "San Diego 20,000 years ago, when the sea stood 134 m lower.\n"
+    page = Page.around(render, "The Drowned Coast", "San Diego 20,000 years ago, when the sea stood 134 m lower.\n"
                        "The ice-age shore lay at the edge of the blue. Everything seaward of the white line has drowned since.")
     margin, top, poster, draw, px = page.margin, page.top, page.image, page.draw, page.px
     poster.paste(render, (margin, top))
-    page.heading("The Drowned Coast")
+    page.heading()
 
     # Place labels: features from their own coordinates, through the render's affine
     px_per_m = ground.px_per_unit
@@ -759,7 +759,7 @@ def compose_poster(output_dir):
     # Legend
     legend_path = output_dir / "legend.png"
     _legend_png(legend_path, width_px=rw, height_px=px(320))
-    ly = page.bottom + px(22)
+    ly = page.bottom + px(16)
     poster.paste(Image.open(legend_path).convert("RGB"), (margin, ly))
 
     # Key to the colors and line work, in two columns under the legend
