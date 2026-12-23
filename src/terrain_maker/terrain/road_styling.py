@@ -390,7 +390,8 @@ def grade_roads(dem, transform, lines, *, width_m=150.0, shoulder_m=120.0, max_c
 
     Args:
         dem: Elevation in metres. It is not modified.
-        lines: Road point arrays (n, 2) in the DEM's CRS.
+        lines: Road point arrays (n, 2) in the DEM's CRS. Pieces that meet end to end are
+            graded as one road.
         width_m: Width of the flat bench.
         shoulder_m: Distance beyond its edge over which the ground returns to natural.
         max_cut_m: Largest change in height. Generalized roads stray from the real
@@ -401,24 +402,37 @@ def grade_roads(dem, transform, lines, *, width_m=150.0, shoulder_m=120.0, max_c
     """
     from rasterio.features import rasterize
     from scipy.spatial import cKDTree
-    from shapely import LineString
+    from shapely import LineString, MultiLineString, get_coordinates, line_merge
 
     if not lines:
         return dem.copy()
-    points, heights = [], []
+    joined = line_merge(MultiLineString([LineString(xy) for xy in lines]))
+    lines = [get_coordinates(part) for part in getattr(joined, "geoms", [joined])]
+    # A step longer than a cell would show as ridges across the shoulder
+    step = min(20.0, np.hypot(transform.a, transform.d), np.hypot(transform.b, transform.e))
+    points, heights, along, climb = [], [], [], []
     for xy in lines:
-        fine = resample_line(xy, 20.0)
+        fine = resample_line(xy, step)
         points.append(fine)
-        heights.append(ndimage.gaussian_filter1d(_sample(dem, transform, *fine.T), 150.0 / 20.0,
+        heights.append(ndimage.gaussian_filter1d(_sample(dem, transform, *fine.T), 150.0 / step,
                                                  mode="nearest"))
+        run = np.gradient(fine, axis=0)
+        length = np.maximum(np.hypot(*run.T), 1e-9)
+        along.append(run / length[:, None])
+        climb.append(np.gradient(heights[-1]) / length)
+    points, heights, along, climb = np.vstack(points), np.concatenate(heights), np.vstack(along), np.concatenate(climb)
     reach = width_m / 2 + shoulder_m
     near = rasterize([LineString(l).buffer(reach) for l in lines],
                      out_shape=dem.shape, transform=transform, dtype="uint8").astype(bool)
     rows, cols = np.nonzero(near)
     x, y = transform * (cols + 0.5, rows + 0.5)
-    gap, at = cKDTree(np.vstack(points)).query(np.column_stack([x, y]))
+    cells = np.column_stack([x, y])
+    gap, at = cKDTree(points).query(cells)
+    # Read the road's height beside each cell, between its points rather than at the nearest one
+    past = np.clip(((cells - points[at]) * along[at]).sum(axis=1), -step / 2, step / 2)
+    level = heights[at] + past * climb[at]
     t = np.clip(1 - (gap - width_m / 2) / shoulder_m, 0, 1)
-    change = np.clip(np.concatenate(heights)[at] - dem[near], -max_cut_m, max_cut_m)
+    change = np.clip(level - dem[near], -max_cut_m, max_cut_m)
     out = dem.copy()
     out[near] += (t * t * (3 - 2 * t) * change).astype(dem.dtype)
     return out

@@ -349,8 +349,12 @@ def render_close_up(name, features, path, width, samples, cells):
         return [resample_line(shapely.get_coordinates(g), 20.0) for g in getattr(part, "geoms", [part]) if g.length > 40]
 
     main, others = clip(shapely.LineString(route)), []
+    beyond = shapely.LineString(route).buffer(25)   # the route already draws the road's own pieces along it
     for i in features.road_index.query(outline):
-        (main if stretch.road in features.tags[i] else others).extend(clip(features.lines[i]))
+        if stretch.road in features.tags[i]:
+            main.extend(clip(shapely.difference(features.lines[i], beyond)))
+        else:
+            others.extend(clip(features.lines[i]))
     river = [xy for line in features.rivers.get(stretch.river, []) for xy in clip(line)]
     if stretch.river and not river:
         raise RuntimeError(f"No {stretch.river} near {stretch.title}")

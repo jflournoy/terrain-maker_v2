@@ -99,6 +99,20 @@ def test_grading_levels_the_road_and_leaves_the_rest():
     assert np.abs(grade_roads(hillside, T, [road], max_cut_m=5) - hillside).max() <= 5 + 1e-6
 
 
+def test_grading_a_road_in_pieces_leaves_no_ridges_beside_it():
+    fine = from_origin(0, 1500, 4, 4)
+    y, x = 1500 - 4 * (np.mgrid[0:375, 0:750] + 0.5) * [[[1]], [[-1]]]
+    x = x - 1500
+    ground = 0.15 * x + 0.5 * y + 8 * np.sin(x / 40)
+    road = resample_line([[200, 750], [2800, 750]], 40)
+    pieces = [road[i:i + 2] for i in range(len(road) - 1)]
+    out = grade_roads(ground, fine, pieces, width_m=60, shoulder_m=60, max_cut_m=100)
+    assert np.allclose(out, grade_roads(ground, fine, [road], width_m=60, shoulder_m=60, max_cut_m=100))
+    # On the bench, the road climbs steadily: no steps from one cell to the next
+    bench = out[np.abs(y[:, 0] - 750) < 25][:, 125:625]
+    assert np.abs(np.diff(bench, 2, axis=1)).max() < 0.05
+
+
 def test_exaggeration_grows_dictated_bends():
     road = wiggly(3000)
     out = stylize_road(road, np.ones(len(road)), exaggerate=0.4)
