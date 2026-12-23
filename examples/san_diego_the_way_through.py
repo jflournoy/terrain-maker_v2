@@ -388,8 +388,11 @@ def render_close_up(name, features, path, width, samples, cells):
     if split:
         split = shapely.line_merge(shapely.union_all([shapely.LineString(xy) for xy in split]))
         on = shapely.union_all([shapely.LineString(xy) for xy in main])
-        main += [shapely.get_coordinates(g) for g in getattr(split, "geoms", [split]) if g.length > 18 * road_m
+        split = [shapely.get_coordinates(g) for g in getattr(split, "geoms", [split]) if g.length > 18 * road_m
                  or all(min(p.distance(on), p.distance(frame.exterior)) < 1.5 * road_m for p in map(shapely.Point, (g.coords[0], g.coords[-1])))]
+        # Whichever side stops first is joined to the one that goes on
+        joined = meet_today(split, main, road_m, frame)
+        main = (meet_today(main, split, road_m, frame) if split else main) + joined
     # Ponds too small to read as water at this scale are left out
     near = [i for i in features.water_index.query(outline) if features.water[i].area > (3 * road_m) ** 2]
     water = [to_local(shapely.make_valid(features.water[i])) for i in near]
