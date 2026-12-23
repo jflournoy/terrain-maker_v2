@@ -4,14 +4,15 @@ San Diego, 1769: an approximation of the bays, marshes and rivers when the Spani
 
 Water, tidal flat, marsh, beach and dune come from the U.S. Coast Survey's sheets of 1851-52, as
 traced by SFEI, SCCWRP and CSUN (caltsheets.org), made before the bays were
-dredged and filled. By then the San Diego River had moved to San Diego Bay. Here it is put
-back in the old bed that the 1852 sheet shows running to False Bay, where it went in the late 1700s.
+dredged and filled. The San Diego River emptied into San Diego Bay in 1769, as it did again in 1851;
+in between it also ran to False Bay. Its mouth here is the channel surveyed in 1851.
 Rivers inland follow today's courses, and smaller streams are modeled from today's terrain.
 
 Requires bpy, pyogrio and a network connection the first time. Usage:
     python examples/san_diego_1769.py
     python examples/san_diego_1769.py --width 1200 --cell 25 --samples 8
     python examples/san_diego_1769.py --compose-only
+    python examples/san_diego_1769.py --wetlands
 """
 
 import argparse
@@ -23,6 +24,7 @@ import pyogrio
 import requests
 import shapely
 from PIL import Image, ImageDraw
+import seaborn as sns
 from matplotlib import colormaps
 from pyproj import Transformer
 from rasterio.features import rasterize
@@ -60,56 +62,75 @@ HABITATS = [
 ]
 RIVERS = ("San Diego River", "Sweetwater River", "Otay River", "Tijuana River", "Río Tijuana")
 RIVER_M = 75.0                   # drawn width
-# The San Diego River of 1851 (sheet, and the longitude west of which today's river is the later channel)
-MOVED_SHEET, OLD_BED_SHEET, OLD_BED_LON = "T333", "T363", -117.2000
+# The San Diego River's channel in the survey (sheet), and an older bed toward False Bay, dry by then
+MOUTH_SHEET, OLD_BED_SHEET = "T333", "T363"
 FLOW_RGB = np.array([.52, .74, .88])   # streams on land
 # Streams by the area they drain (km2): from, drawn width (m), opacity
 STREAMS = ((0.4, 22.0, .22), (1.5, 28.0, .36), (6.0, 38.0, .52), (25.0, 52.0, .70))
 RIVER_OPACITY = .85
-CLEAN = {"flat": MARSH, "sand": (.80, .78, .70)}   # the simple version has one color for all wetland
-OLD_BED_NORTH = 3625000.0        # UTM; the sheet's other river channel, Tecolote Creek, is north of this
+# The plain map: mako water, lightest at the shore and darkening over SEA_REACH_M; cividis land by height
+SEA_NEAR, SEA_FAR, SEA_REACH_M = .86, .34, 9000.0
+LAND_FROM, LAND_TO, LAND_TOP_M = .42, .97, 420.0
+MAKO_FLAT, MAKO_MARSH = .95, .5          # flats as the palest water; marsh as this much of it over low land
+OLD_BED_NORTH = 3625000.0        # UTM; T363's other river channel, Tecolote Creek, is north of this
 LAND_LOW, LAND_HIGH = np.array([.085, .085, .11]), np.array([.33, .33, .39])
 BG, INK, MUTED = (9, 7, 13), (250, 240, 228), (176, 160, 178)
 LABELS = [
     ("False Bay", "Mission Bay today", 32.787, -117.2215, (0, .085)),
-    ("San Diego River", "It emptied into False\nBay in the late 1700s", 32.7575, -117.2065, (0, .185)),
+    ("San Diego River", "It emptied into San Diego\nBay, and later False Bay", 32.7575, -117.1985, (0, .185)),
     ("Tidal flats", "The airport today", 32.7345, -117.1945, (0, .31)),
     ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, (0, .425)),
     ("Tijuana Estuary", "Still a marsh today", 32.556, -117.122, (0, .80)),
 ]
 
 
-def old_bed(channels, marsh, start):
-    """One line down the middle of the old bed's traced pieces, from start to the marsh of False Bay."""
-    bed = shapely.union_all(channels)
-    x0, y0, x1, y1 = bed.bounds
-    line = [start]
-    for x in np.arange(x1 - 30, x0, -60.0):
-        across = shapely.intersection(bed, shapely.LineString([(x, y0 - 10), (x, y1 + 10)]))
+def river_mouth(channel, masks, lines, tf):
+    """The San Diego River from the north end of its surveyed channel to the open bay.
+
+    Below the channel it crosses the marsh by the tidal creeks on the survey.
+    """
+    x0, y0, x1, y1 = channel.bounds
+    top = shapely.intersection(channel, shapely.box(x0, y1 - 60, x1, y1))
+    down = [(top.bounds[2], top.centroid.y)]
+    for y in np.arange(y1 - 90, y0, -60.0):
+        across = shapely.intersection(channel, shapely.LineString([(x0 - 10, y), (x1 + 10, y)]))
         if not across.is_empty:
-            line.append((x, across.centroid.y))
-    west = shapely.union_all([m for m in marsh if m.centroid.x < x0])
-    end = shapely.get_coordinates(shapely.shortest_line(shapely.Point(line[-1]), west))[1]
-    toward = end - np.array(line[-1])
-    return np.vstack([line, end, end + toward / max(np.hypot(*toward), 1.0) * 150])
+            down.append((across.centroid.x, y))
+    creeks = road_coverage(lines, [2.5 * tf.a] * len(lines), tf, masks["marsh"].shape) > 0.3
+    bay = masks["water"] | masks["flat"]
+    open_ground = masks["marsh"] | creeks | masks["channel"]
+    shore = bay & ndimage.binary_dilation(open_ground)
+    tree = drainage_tree(np.where(creeks | masks["channel"], 0.0, 1.0), shore, open_ground | shore)
+    col, row = (int(v) for v in ~tf * down[-1])
+    rows, cols = np.nonzero(open_ground)
+    near = np.hypot(rows - row, cols - col).argmin()
+    cell, path = np.ravel_multi_index((rows[near], cols[near]), open_ground.shape), []
+    while cell >= 0 and len(path) < 5000:
+        path.append(tf * (cell % open_ground.shape[1] + 0.5, cell // open_ground.shape[1] + 0.5))
+        step = tree.parent[cell]
+        if step < 0:
+            break
+        cell = step
+    return np.vstack([down, ndimage.gaussian_filter1d(np.array(path), 4, axis=0, mode="nearest")])
 
 
-def rivers():
-    """Today's rivers in UTM, with the San Diego River cut where its bed of 1769 turned to False Bay."""
+def rivers(mouth):
+    """Today's rivers in UTM, with the San Diego River cut where its channel of 1851 turned to San Diego Bay."""
     table = download_overture(VIEW, "base", "water", ["geometry", "names"], OVERTURE_RELEASE,
                               DATA_DIR / f"water_{OVERTURE_RELEASE}.parquet")
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
-    out = []
+    west = to_utm.transform(*mouth[0], direction="INVERSE")[0]
+    out = [mouth]
     for water in table.to_pylist():
         line, name = shapely.from_wkb(water["geometry"]), (water["names"] or {}).get("primary")
         if name not in RIVERS or "Line" not in line.geom_type:
             continue
         if name == "San Diego River":
-            line = shapely.intersection(line, shapely.box(OLD_BED_LON, 32, -116, 34))
+            line = shapely.intersection(line, shapely.box(west, 32, -116, 34))
         for part in getattr(line, "geoms", [line]):
             if part.length > 0:
                 out.append(np.column_stack(to_utm.transform(*shapely.get_coordinates(part).T)))
-    if not out:
+    if len(out) == 1:
         raise RuntimeError(f"Overture {OVERTURE_RELEASE} has none of {RIVERS} here")
     return out
 
@@ -132,32 +153,29 @@ def habitat_layers(tf, shape):
         return shapely.transform(shapely.from_wkb(geometry), lambda a: np.column_stack(move.transform(*a.T))), fields
 
     shapes, (primary, kind, sheet) = read("SoCalTSheets_Habitat_Polygons", ["Primary_1", "Subclassification", "Tsheet_Num"])
-    moved = (kind == "Fluvial") & (sheet == MOVED_SHEET)
-    if not moved.any():
-        raise RuntimeError(f"No river channel on sheet {MOVED_SHEET}")
-    primary = np.where(moved, "Later bed", primary)
+    fluvial = kind == "Fluvial"
+    mouth = shapes[fluvial & (sheet == MOUTH_SHEET)]
+    old_bed = fluvial & (sheet == OLD_BED_SHEET) & (shapely.get_y(shapely.centroid(shapes)) < OLD_BED_NORTH)
+    if not len(mouth) or not old_bed.any():
+        raise RuntimeError(f"No river channel on sheet {MOUTH_SHEET}, or no old bed on {OLD_BED_SHEET}")
+    primary = np.where(old_bed, "Dry", primary)
     masks = {}
     for key, names, _, _ in HABITATS:
         chosen = shapes[np.isin(primary, [name for name, _ in names])]
         if not len(chosen):
             raise RuntimeError(f"The survey has no {key} here")
         masks[key] = rasterize(list(chosen), out_shape=shape, transform=tf).astype(bool)
-    # What the river's later bed crossed was marsh where marsh is on both sides, and dry land elsewhere
-    later = rasterize(list(shapes[moved]), out_shape=shape, transform=tf).astype(bool)
-    masks["marsh"] |= later & ndimage.binary_closing(masks["marsh"], iterations=round(150 / tf.a))
     lines, _ = read("SoCalTSheets_Channel_Lines", ["Primary_1"])
     lines = [shapely.get_coordinates(part) for line in lines for part in getattr(line, "geoms", [line])]
-    bed = shapes[(kind == "Fluvial") & (sheet == OLD_BED_SHEET) & (shapely.get_y(shapely.centroid(shapes)) < OLD_BED_NORTH)]
-    if not len(bed):
-        raise RuntimeError(f"No old river bed on sheet {OLD_BED_SHEET}")
-    marsh = shapes[(primary == "Vegetated") & (sheet == OLD_BED_SHEET)]
-    return masks, [xy for xy in lines if len(xy) > 1], (bed, marsh)
+    dry = shapely.union_all(shapes[old_bed]).buffer(120)
+    lines = [xy for xy in lines if len(xy) > 1 and not dry.intersects(shapely.LineString(xy))]
+    return masks, lines, shapely.union_all(mouth)
 
 
-def render(path, width, cell, samples, clean=False):
+def render(path, width, cell, samples, wetlands):
     south, west, north, east = VIEW
     dem, tf, _ = tile_dem(VIEW, 14 if cell < 14 else 13, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_{cell:g}m.tif")
-    masks, channels, (bed, marsh) = habitat_layers(tf, dem.shape)
+    masks, channels, mouth = habitat_layers(tf, dem.shape)
     # Outside the survey's shapes, whatever is at sea level and joins its open water is sea
     low, _ = ndimage.label((dem <= 0.5) | masks["water"])
     sea = np.isin(low, np.unique(low[masks["water"]])) & (low > 0)
@@ -172,38 +190,51 @@ def render(path, width, cell, samples, clean=False):
     for key in masks:
         print(f"{key}: {masks[key].sum() * cell ** 2 / 1e6:.1f} km2")
     layers = {key: ndimage.gaussian_filter(mask.astype(np.float32), 0.7) for key, mask in masks.items()}
-    flow = rivers()
-    x, y = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(OLD_BED_LON, 32.760)
-    ends = np.vstack([line[[0, -1]] for line in flow])
-    flow.append(old_bed(bed, marsh, ends[np.argmin(np.hypot(ends[:, 0] - x, ends[:, 1] - y))]))
+    flow = rivers(river_mouth(mouth, masks, channels, tf))
     river_cover = road_coverage(flow, [RIVER_M] * len(flow), tf, dem.shape).astype(np.float32)
     wet = np.logical_or.reduce([masks[k] for k in ("water", "flat", "marsh", "sand")])
-    layers["flow"] = RIVER_OPACITY * river_cover * ~wet if clean else streams(ground, wet, river_cover, tf)
+    layers["flow"] = RIVER_OPACITY * river_cover * ~wet if not wetlands else streams(ground, wet, river_cover, tf)
     layers["rivers"] = river_cover * wet   # over the wetlands, in the color of water
     layers["lines"] = road_coverage(channels, [max(14.0, 1.1 * cell)] * len(channels), tf, dem.shape).astype(np.float32)
     # Channels the survey drew on dry land take the color of streams
     inland = ~ndimage.binary_dilation(wet, iterations=round(100 / cell))
-    survey = np.maximum(0.0 if clean else STREAMS[0][2] * layers["lines"], RIVER_OPACITY * layers["channel"])
+    survey = np.maximum(0.0 if not wetlands else STREAMS[0][2] * layers["lines"], RIVER_OPACITY * layers["channel"])
     layers["flow"] = np.maximum(layers["flow"], survey * inland).astype(np.float32)
     for key in ("lines", "channel"):
         layers[key] = layers[key] * ~inland
 
-    def colors(z, lines, rivers, flow, **cover):
+    water_far = np.clip(ndimage.distance_transform_edt(masks["water"]) * cell / SEA_REACH_M, 0, 1)
+    layers["far"] = ndimage.gaussian_filter(water_far, 2).astype(np.float32)
+
+    def plain(z, lines, rivers, flow, far, **cover):
+        """Land, water and rivers, with the wetlands only as a soft edge between them."""
+        mako, land = sns.color_palette("mako", as_cmap=True), colormaps["cividis"]
+        up = np.clip(z / ELEV_SCALE / LAND_TOP_M, 0, 1) ** 0.7
+        out = land(LAND_FROM + (LAND_TO - LAND_FROM) * up)[..., :3]
+        pale = np.array(mako(MAKO_FLAT)[:3])
+        sea = mako(SEA_NEAR + (SEA_FAR - SEA_NEAR) * far ** 0.45)[..., :3]
+        shallow = mako(SEA_NEAR - .22)[:3]
+        for part, color in ((MAKO_MARSH * cover["marsh"], pale), (cover["flat"], pale), (cover["sand"], np.array(land(1.0)[:3]) * .6 + .4),
+                            (flow, shallow), (np.maximum(cover["water"], cover["channel"]), sea),
+                            (0.5 * lines, shallow), (rivers * (1 - cover["water"]), shallow)):
+            part = np.clip(part, 0, 1)[..., None]
+            out = out * (1 - part) + np.asarray(color) * part
+        return (np.clip(out, 0, 1) * 255).astype(np.uint8)
+
+    def colors(z, lines, rivers, flow, far, **cover):
         up = np.clip(z / ELEV_SCALE / 320, 0, 1)[..., None] ** 0.6
         out = LAND_LOW * (1 - up) + LAND_HIGH * up
         part = np.clip(flow, 0, 1)[..., None]
         out = out * (1 - part) + FLOW_RGB * part
         for key, _, _, color in HABITATS:
-            if clean:
-                color = CLEAN.get(key, color)
             part = np.clip(cover[key], 0, 1)[..., None]
             out = out * (1 - part) + np.array(color) * part
         part = np.clip(np.maximum(0.85 * lines, rivers), 0, 1)[..., None]
         out = out * (1 - part) + np.array(HABITATS[0][3]) * part
         return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
-    def by_name(z, water, flat, marsh, sand, channel, flow, rivers, lines):
-        return colors(z, lines, rivers, flow, water=water, flat=flat, marsh=marsh, sand=sand, channel=channel)
+    def by_name(z, water, flat, marsh, sand, channel, flow, rivers, lines, far):
+        return (colors if wetlands else plain)(z, lines, rivers, flow, far, water=water, flat=flat, marsh=marsh, sand=sand, channel=channel)
 
     terrain = terrain_from_grid(ground, tf, UTM_CRS, by_name, layers, target_vertices=int(1.05 * dem.size),
                                 elevation_scale=ELEV_SCALE)
@@ -211,7 +242,7 @@ def render(path, width, cell, samples, clean=False):
     return render_perspective(terrain, path, width, round(width * 1.1), look_at=center, heading=HEADING, pitch=PITCH,
                               distance=2.75 * dem.shape[0] * cell, focal_length=74,
                               height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples,
-                              sun_elevation=34, sun_azimuth=305, sun_intensity=.12, sky_strength=.2,
+                              sun_elevation=34, sun_azimuth=305, sun_intensity=.12 if wetlands else .10, sky_strength=.2 if wetlands else .16,
                               boundary_extension=True)
 
 
@@ -237,7 +268,7 @@ def streams(ground, wet, rivers, tf):
     return np.where(wet, 0, np.maximum(out, np.clip(0.9 * glow, 0, .3))).astype(np.float32)
 
 
-def compose(path, clean=False):
+def compose(path, wetlands):
     image = Image.open(path).convert("RGB")
     view = ViewImage.load(path.with_suffix(".view.json"))
     solid = np.asarray(image).max(axis=2) > 8
@@ -253,13 +284,13 @@ def compose(path, clean=False):
     def font(name, size):
         return _font(f"Inter{name}.otf", px(size))
 
-    margin, head, foot = px(150), px(620 if clean else 930), px(300 if clean else 400)
-    page = image.width + 2 * margin if clean else px(4500)
+    margin, head, foot = px(150), px(930 if wetlands else 620), px(400 if wetlands else 300)
+    page = px(4500) if wetlands else image.width + 2 * margin
     at_x = page - margin - image.width
     poster = Image.new("RGB", (page, head + image.height + foot), BG)
     poster.paste(image, (at_x, head), mask)
     d = ImageDraw.Draw(poster)
-    if clean:
+    if not wetlands:
         d.text((margin - px(12), px(130)), "SAN DIEGO, 1769", font=font("Display-Bold", 350), fill=INK)
         d.text((margin, poster.height - px(190)), "An approximation from the survey of 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN), Overture Maps and today's terrain.",
                font=font("-Regular", 46), fill=MUTED)
@@ -272,9 +303,9 @@ def compose(path, clean=False):
         d.ellipse([x - px(14), y - px(14), x + px(14), y + px(14)], fill=INK, outline=BG, width=px(4))
         d.text((tx, ty), title, font=font("-SemiBold", 66), fill=INK)
         d.multiline_text((tx, ty + px(80)), note, font=font("-Regular", 50), fill=MUTED, spacing=px(12))
-    d.text((margin - px(12), px(130)), "SAN DIEGO, 1769", font=font("Display-Bold", 350), fill=INK)
-    d.multiline_text((margin, px(560)), "Kumeyaay land, about when the Spanish arrived: an approximation.\n"
-                     "The bays had not been dredged or filled, and the river ran to False Bay.", font=font("-Light", 84), fill=INK, spacing=px(22))
+    d.text((margin - px(12), px(130)), "THE WETLANDS OF 1769", font=font("Display-Bold", 330), fill=INK)
+    d.multiline_text((margin, px(560)), "San Diego, Kumeyaay land, about when the Spanish arrived: an approximation.\n"
+                     "The bays had not been dredged or filled, and the river ran into San Diego Bay.", font=font("-Light", 84), fill=INK, spacing=px(22))
     x, y = margin, poster.height - px(290)
     for key, text in (("water", "Water"), ("flat", "Tidal flat"), ("marsh", "Marsh"), ("sand", "Beach and dune")):
         color = next(tuple(int(255 * v) for v in c) for name, _, _, c in HABITATS if name == key)
@@ -283,8 +314,8 @@ def compose(path, clean=False):
         x += px(150) + d.textlength(text, font=font("-SemiBold", 56)) + px(110)
     d.line([x, y + px(33), x + px(120), y + px(33)], fill=tuple(int(255 * v) for v in FLOW_RGB), width=px(14))
     d.text((x + px(150), y + px(33)), "Streams that feed them", font=font("-SemiBold", 56), fill=INK, anchor="lm")
-    d.multiline_text((margin, y + px(115)), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth: old bed "
-           f"on the 1852 sheet.\nOther rivers: today's courses (Overture Maps). Streams: modeled from today's terrain, heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED, spacing=px(12))
+    d.multiline_text((margin, y + px(115)), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth as surveyed.\n"
+                     "Other rivers: today's courses (Overture Maps). Streams: modeled from today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED, spacing=px(12))
     return poster
 
 
@@ -292,7 +323,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_1769")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
-    p.add_argument("--clean", action="store_true", help="Land, water, wetland and rivers only, without labels")
+    p.add_argument("--wetlands", action="store_true", help="Show each kind of wetland and the streams that feed them, with labels")
     p.add_argument("--width", type=int, default=4500)
     p.add_argument("--cell", type=float, default=9.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
@@ -300,8 +331,8 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "render.png"
     if not args.compose_only:
-        render(path, args.width, args.cell, args.samples, args.clean)
-    poster = compose(path, args.clean)
+        render(path, args.width, args.cell, args.samples, args.wetlands)
+    poster = compose(path, args.wetlands)
     poster.save(args.output_dir / "san_diego_1769.png")
     print(f"Poster: {args.output_dir / 'san_diego_1769.png'} {poster.size}")
 
