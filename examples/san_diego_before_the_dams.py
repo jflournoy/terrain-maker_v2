@@ -193,8 +193,8 @@ def render(path, width, cell, samples):
     sea = np.isin(low, np.unique(low[masks["water"]])) & (low > 0)
     masks["water"] |= sea & ~(masks["flat"] | masks["marsh"] | masks["sand"])
     ground = np.maximum(ground, 1.0)
-    # Creeks drawn up the hillsides keep the height of the ground
-    level = dem < TIDAL_BELOW_M
+    # Creeks drawn up the hillsides keep the height of the ground. Bays and marshes do not: what is high there was built
+    level = (dem < TIDAL_BELOW_M) | ndimage.binary_opening(np.logical_or.reduce(list(masks.values())), iterations=max(1, round(60 / cell)))
     for key, _, height, _ in HABITATS:
         here = masks[key] & level
         ground[here] = np.minimum(ground[here], 4.0) if height is None else height
@@ -212,9 +212,12 @@ def render(path, width, cell, samples):
     river_cover = road_coverage(lines, [max(RIVER_M, 1.3 * cell)] * len(lines), tf, dem.shape).astype(np.float32)
 
     depth = depths(masks["water"], tf)
-    # Along the rivers, slivers of water narrower than the line would break it into dots
-    broad = ndimage.binary_opening(masks["water"], iterations=max(1, round(RIVER_M / cell)))
-    masks["water"] &= broad | (river_cover == 0)
+    # Creeks narrower than the grid come out as loose cells. They are joined up, except under the river's own line
+    joined = ndimage.binary_closing(np.pad(masks["channel"], 2), np.ones((3, 3)), iterations=2)[2:-2, 2:-2]
+    broad = ndimage.binary_opening(masks["channel"], np.ones((3, 3)))
+    masks["channel"] = np.where(river_cover > 0, broad, masks["channel"] | joined & ~masks["water"])
+    wet |= (river_cover > 0) & ~masks["channel"] & ndimage.binary_dilation(wet, iterations=2)
+    ground[(river_cover > 0) & wet & level & ~masks["water"] & ~masks["channel"]] = 0.4   # and those cells left dents in the bed
     layers = {key: ndimage.gaussian_filter(mask.astype(np.float32), 0.7) for key, mask in masks.items()}
     layers["flow"] = np.maximum(STREAM_OPACITY * streams(ground, wet, river_cover, tf), .8 * RIVER_OPACITY * river_cover * ~wet).astype(np.float32)
     layers["rivers"] = river_cover * wet
