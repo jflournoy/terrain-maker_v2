@@ -52,7 +52,8 @@ ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
 ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.95, .94, .92), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
-WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (42, 42, 48)
+WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (56, 56, 62)
+OLD_EDGE = (236, 228, 222)   # a thin pale edge keeps the dark road clear of dark land
 FEATURED_M = 330.0   # width of the featured roads on the main map
 
 
@@ -458,7 +459,8 @@ def finished_close_up(folder, name):
     ground_cover = np.asarray(image).max(axis=2) > 14
     roads = json.loads((folder / f"{name}.roads.json").read_text())
     lay_bands(image, roads["today"], roads["width"], 0.0, shadow=0.6)   # its shadow only, under the old road
-    lay_bands(image, roads["old"], 1.05 * roads["width"], 0.95, color=OLD_KEY)
+    lay_bands(image, roads["old"], 1.6 * roads["width"], 0.9, color=OLD_EDGE)
+    lay_bands(image, roads["old"], roads["width"], 1.0, color=OLD_KEY)
     lay_bands(image, roads["today"], 0.9 * roads["width"], 1.0, color=NEW_KEY)
     image = np.asarray(image) * ground_cover[..., None]
     rows, cols = np.nonzero(ground_cover)
@@ -507,7 +509,7 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
            fill=PAPER, spacing=26)
     d.line([margin + 8, 1760, margin + 208, 1760], fill=NEW_KEY, width=22)
     d.line([margin + 8, 1850, margin + 208, 1850], fill=OLD_KEY, width=22)
-    d.rectangle([margin + 2, 1833, margin + 214, 1867], outline=MUTED, width=2)
+    d.rectangle([margin + 2, 1833, margin + 214, 1867], outline=OLD_EDGE, width=5)
     d.text((margin + 250, 1760), "The road today", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     d.text((margin + 250, 1850), "The road before it", font=font("-Regular", 50), fill=PAPER, anchor="lm")
     d.line([margin + 8, 1940, margin + 208, 1940], fill=WATER_KEY, width=18)
@@ -527,7 +529,7 @@ def compose(folder, stretches, whole_roads, names, first=1, width=4500):
                    "straight line", font=font("-Light", 44), fill=MUTED)
             if s.old_note:
                 d.line([x + 118, base + 218, x + 196, base + 218], fill=OLD_KEY, width=18)
-                d.rectangle([x + 112, base + 206, x + 202, base + 230], outline=MUTED, width=2)
+                d.rectangle([x + 112, base + 206, x + 202, base + 230], outline=OLD_EDGE, width=4)
                 d.text((x + 222, base + 192), s.old_note[0].upper() + s.old_note[1:], font=font("-Regular", 44), fill=PAPER)
         y += height + caption
     d.text((margin, poster.height - 130), f"Close-ups face different ways; their heights are ×{EXAGGERATION}. Roads are drawn "
