@@ -51,9 +51,10 @@ DATA_DIR = project_root / "data" / "san_diego_the_way_through"
 ELEV_SCALE = roads_map.ELEV_SCALE
 EXAGGERATION = 3.6
 BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
-ROAD_RGB, WATER_RGB, RIVER_RGB, OTHER_RGB = (.95, .94, .92), (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
+WATER_RGB, RIVER_RGB, OTHER_RGB = (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
 WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (14, 12, 16)
 OLD_EDGE = (255, 253, 248)   # a thin white edge keeps the dark road clear of dark land
+NEW_OPACITY, OLD_OPACITY, EDGE_OPACITY = 0.72, 0.62, 0.7   # roads on the close-ups
 HIGHLIGHT_M, HIGHLIGHT_OPACITY = 520.0, 0.65   # the close-ups' stretches on the main map
 FEATURED_M = 330.0   # width of the featured roads on the main map
 
@@ -70,6 +71,7 @@ class Stretch(NamedTuple):
     pitch: float = 47.0           # how steeply the camera looks down
     old: Tuple[str, ...] = ()     # names or "network|number" of the road it replaced
     old_note: str = ""
+    reach: Tuple[Tuple[float, float], ...] = ()   # more places (lat, lon) the picture must take in
     old_branches: bool = False    # draw every part of the old road as it is, instead of one line
 
 
@@ -103,15 +105,16 @@ STRETCHES = {
                    "In-Ko-Pah Gorge, down to the desert",
                    pitch=62.0, old=("US:US:Historic|80", "Old Highway 80", "In-Ko-Pah Park Road", "Mountain Springs Road",
                         "Abandoned US 80"), old_note="what is left of US 80"),
-    "i15h": Stretch("US:I|15", (33.03, -117.075), (33.08, -117.07), "Interstate 15", "Across Lake Hodges",
-                    old=("US:US:Historic|395",), old_note="US 395 by way of Poway"),
+    "i15h": Stretch("US:I|15", (32.885, -117.115), (33.08, -117.07), "Interstate 15", "Miramar to Lake Hodges",
+                    pitch=62.0, reach=((32.925, -117.045),), old=("US:US:Historic|395",), old_note="US 395 by way of Poway"),
     "i15n": Stretch("US:I|15", (33.19, -117.115), (33.33, -117.16), "Interstate 15",
                     "Escondido to the San Luis Rey River", pitch=60.0, old=("US:US:Historic|395",),
                     old_note="US 395, the main road before it"),
     "deld": Stretch("Del Dios Highway", (33.035, -117.175), (33.09, -117.115), "Del Dios Highway",
                     "On the canyon wall below Lake Hodges"),
     "i5s": Stretch("US:I|5", (32.80, -117.21), (32.905, -117.225), "Interstate 5", "Rose Canyon, behind Mount Soledad",
-                   pitch=56.0, old=("US:US:Historic|101",), old_note="US 101, the other way round the mountain", old_branches=True),
+                   pitch=62.0, old=("US:US:Historic|101",), old_note="US 101, the other way round the mountain", old_branches=True,
+                   reach=((32.845, -117.288), (32.795, -117.262))),
     "sr163": Stretch("US:CA|163", (32.722, -117.155), (32.76, -117.163), "Highway 163", "Cabrillo Canyon, Balboa Park",
                      old=("Park Boulevard",), old_note="US 80 and 395 until the late 1940s"),
     "sr75": Stretch("US:CA|75", (32.585, -117.12), (32.685, -117.175), "Highway 75",
@@ -205,12 +208,13 @@ class Features:
         return resample_line(np.vstack(parts), 20.0)
 
 
-def block_grid(route, cells, flip):
+def block_grid(route, cells, flip, reach=()):
     """Transform and shape of a grid along a route: x from its start to its end, or the reverse."""
     chord = np.hypot(*(route[-1] - route[0]))
     along = (route[-1] - route[0]) / chord * (-1 if flip else 1)
     across = np.array([-along[1], along[0]])
-    x, y = (route - route[0]) @ along, (route - route[0]) @ across
+    held = np.vstack([route, *(to_utm.transform(lon, lat) for lat, lon in reach)]) - route[0]
+    x, y = held @ along, held @ across
     x0, x1 = x.min() - 0.07 * chord, x.max() + 0.07 * chord
     depth = max(np.ptp(y) + 0.2 * chord, 0.58 * (x1 - x0))
     y1 = (y.min() + y.max() + depth) / 2
@@ -329,7 +333,7 @@ def render_close_up(name, features, path, width, samples, cells):
     route = features.route(stretch)
     chord = np.hypot(*(route[-1] - route[0]))
     for flip in (False, True) if stretch.flip is None else (stretch.flip,):
-        tf, shape, cell = block_grid(route, cells, flip)
+        tf, shape, cell = block_grid(route, cells, flip, stretch.reach)
         dem, outline = block_dem(tf, shape, cell)
         if np.nanmean(dem[shape[0] // 2:]) <= np.nanmean(dem[:shape[0] // 2]):
             break   # the lower side is nearest the camera
@@ -381,14 +385,14 @@ def render_close_up(name, features, path, width, samples, cells):
     def cover(lines, line_m):
         return road_coverage(lines, [line_m] * len(lines), local, shape)
 
-    graded = grade_roads(dem, local, main, width_m=road_m, shoulder_m=road_m, max_cut_m=25)
+    graded = grade_roads(dem, local, main, width_m=0.5 * road_m, shoulder_m=0.6 * road_m, max_cut_m=8)
     layers = {"water": (rasterize(water, out_shape=shape, transform=local) if water else np.zeros(shape)).astype(np.float32),
-              "others": cover(others, 0.28 * road_m), "river": cover(river, 1.1 * road_m), "main": cover(main, road_m)}
+              "others": cover(others, 0.28 * road_m), "river": cover(river, 1.1 * road_m)}
 
-    def colors(z, water, others, river, main):
+    def colors(z, water, others, river):
         rgb = shoreline_colormap(z / ELEV_SCALE, np.zeros(z.shape), **roads_map.COLORS) / 255.0
         rgb = paint(paint(rgb, water, WATER_RGB), others, OTHER_RGB, 0.35)
-        return (paint(paint(rgb, river, RIVER_RGB), main, ROAD_RGB) * 255).astype(np.uint8)
+        return (paint(rgb, river, RIVER_RGB) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(graded, local, UTM_CRS, colors, layers, target_vertices=int(1.1 * dem.size),
                                 elevation_scale=ELEV_SCALE)
@@ -438,14 +442,19 @@ def render_overview(features, path, width, samples):
                sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
 
-def lay_bands(image, lines, width, opacity, shadow=0.0, color=(255, 255, 255)):
-    """Lay see-through bands with square ends along lines given in pixels."""
+def lay_bands(image, lines, width, opacity, shadow=0.0, color=(255, 255, 255), hollow=0.0):
+    """Lay see-through bands with square ends along lines given in pixels.
+
+    color is a color or an image; hollow is the width of a part left out along the middle.
+    """
     fine = 4
     mask = Image.new("L", (image.width * fine, image.height * fine))
     d = ImageDraw.Draw(mask)
     for line in lines:
         line = shapely.LineString(np.array(line) * fine).simplify(0.8 * fine)
         band = line.buffer(width * fine / 2, cap_style="flat", join_style="mitre", mitre_limit=2)
+        if hollow:
+            band = band.difference(line.buffer(hollow * fine / 2, cap_style="flat", join_style="mitre", mitre_limit=2))
         if band.is_empty:   # shorter than a pixel
             continue
         for part in getattr(band, "geoms", [band]):
@@ -463,10 +472,14 @@ def finished_close_up(folder, name):
     image = Image.open(folder / f"{name}.png").convert("RGB")
     ground_cover = np.asarray(image).max(axis=2) > 14
     roads = json.loads((folder / f"{name}.roads.json").read_text())
-    lay_bands(image, roads["today"], roads["width"], 0.0, shadow=0.6)   # its shadow only, under the old road
-    lay_bands(image, roads["old"], 1.4 * roads["width"], 1.0, color=OLD_EDGE)
-    lay_bands(image, roads["old"], 0.85 * roads["width"], 1.0, color=OLD_KEY)
-    lay_bands(image, roads["today"], 0.9 * roads["width"], 1.0, color=NEW_KEY)
+    # See-through, and lit and shaded like the ground they lie on
+    light = ndimage.gaussian_filter(np.asarray(image.convert("L"), np.float32), 1.0) + 12
+    relief = np.clip(light / ndimage.gaussian_filter(light, 7 * roads["width"]), 0.55, 1.2)[..., None]
+    lit_new, lit_edge = (Image.fromarray(np.clip(np.array(c) * relief, 0, 255).astype(np.uint8)) for c in (NEW_KEY, OLD_EDGE))
+    lay_bands(image, roads["today"], roads["width"], 0.0, shadow=0.5)   # its shadow only, under the old road
+    lay_bands(image, roads["old"], 1.4 * roads["width"], EDGE_OPACITY, color=lit_edge, hollow=0.85 * roads["width"])
+    lay_bands(image, roads["old"], 0.85 * roads["width"], OLD_OPACITY, color=OLD_KEY)
+    lay_bands(image, roads["today"], 0.9 * roads["width"], NEW_OPACITY, color=lit_new)
     image = np.asarray(image) * ground_cover[..., None]
     rows, cols = np.nonzero(ground_cover)
     return Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])

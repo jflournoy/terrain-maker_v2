@@ -69,6 +69,7 @@ terrain-maker Documentation
    api/overture
    api/road_styling
    api/scanned_maps
+   api/drained_lakes
    api/web_export
    api/drainage
 

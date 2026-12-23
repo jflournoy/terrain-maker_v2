@@ -206,21 +206,6 @@ def render(path, width, cell, samples, wetlands):
     water_far = np.clip(ndimage.distance_transform_edt(masks["water"]) * cell / SEA_REACH_M, 0, 1)
     layers["far"] = ndimage.gaussian_filter(water_far, 2).astype(np.float32)
 
-    def plain(z, lines, rivers, flow, far, **cover):
-        """Land, water and rivers, with the wetlands only as a soft edge between them."""
-        mako, land = sns.color_palette("mako", as_cmap=True), colormaps["cividis"]
-        up = np.clip(z / ELEV_SCALE / LAND_TOP_M, 0, 1) ** 0.7
-        out = land(LAND_FROM + (LAND_TO - LAND_FROM) * up)[..., :3]
-        pale = np.array(mako(MAKO_FLAT)[:3])
-        sea = mako(SEA_NEAR + (SEA_FAR - SEA_NEAR) * far ** 0.45)[..., :3]
-        shallow = mako(SEA_NEAR - .22)[:3]
-        for part, color in ((MAKO_MARSH * cover["marsh"], pale), (cover["flat"], pale), (cover["sand"], np.array(land(1.0)[:3]) * .6 + .4),
-                            (flow, shallow), (np.maximum(cover["water"], cover["channel"]), sea),
-                            (0.5 * lines, shallow), (rivers * (1 - cover["water"]), shallow)):
-            part = np.clip(part, 0, 1)[..., None]
-            out = out * (1 - part) + np.asarray(color) * part
-        return (np.clip(out, 0, 1) * 255).astype(np.uint8)
-
     def colors(z, lines, rivers, flow, far, **cover):
         up = np.clip(z / ELEV_SCALE / 320, 0, 1)[..., None] ** 0.6
         out = LAND_LOW * (1 - up) + LAND_HIGH * up
@@ -266,6 +251,22 @@ def streams(ground, wet, rivers, tf):
     out = np.where(wet, 0, out)
     glow = ndimage.gaussian_filter(out, 70 / cell)
     return np.where(wet, 0, np.maximum(out, np.clip(0.9 * glow, 0, .3))).astype(np.float32)
+
+
+def plain(z, lines, rivers, flow, far, land_top_m=LAND_TOP_M, **cover):
+    """Land, water and rivers, with the wetlands only as a soft edge between them."""
+    mako, land = sns.color_palette("mako", as_cmap=True), colormaps["cividis"]
+    up = np.clip(z / ELEV_SCALE / land_top_m, 0, 1) ** 0.7
+    out = land(LAND_FROM + (LAND_TO - LAND_FROM) * up)[..., :3]
+    pale = np.array(mako(MAKO_FLAT)[:3])
+    sea = mako(SEA_NEAR + (SEA_FAR - SEA_NEAR) * far ** 0.45)[..., :3]
+    shallow = mako(SEA_NEAR - .22)[:3]
+    for part, color in ((MAKO_MARSH * cover["marsh"], pale), (cover["flat"], pale), (cover["sand"], np.array(land(1.0)[:3]) * .6 + .4),
+                        (flow, shallow), (np.maximum(cover["water"], cover["channel"]), sea),
+                        (0.5 * lines, shallow), (rivers * (1 - cover["water"]), shallow)):
+        part = np.clip(part, 0, 1)[..., None]
+        out = out * (1 - part) + np.asarray(color) * part
+    return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
 def compose(path, wetlands):
