@@ -42,13 +42,16 @@ from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 from terrain_maker.terrain.scanned_maps import Sheet, contour_ink, load_sheets, paper_color, water_ink  # noqa: E402
 
-VIEW = (32.535, -117.50, 32.985, -116.925)   # the border to San Dieguito Lagoon, and the canyons offshore
+VIEW = (32.535, -117.50, 32.985, -116.945)   # the border to San Dieguito Lagoon, and the canyons offshore
 DATA_BOX = (32.53, -117.46, 33.08, -116.45)   # what is downloaded: rivers and reservoirs reach past the view
 ELEV_SCALE = 1e-4
 EXAGGERATION = 3.0
 HEADING, PITCH = 0.0, 56.0
-LAND_TOP_M = 900.0
+LAND_TOP_M = 620.0
 SEA_DEEP_M, SEA_FAR = 1150.0, 0.13   # the depth and place in mako of the darkest water
+# Where jetties and dredging have changed the floor off the bays: south, west, north, east
+DREDGED = [(32.615, -117.250, 32.690, -117.185), (32.745, -117.285, 32.770, -117.245)]
+NOISE_BELOW_M = 750.0            # the deepest floor is speckled by the sonar, and is smoothed
 BAY_HALF_M, BAY_DEEP_M = 1600.0, 9.0  # water with no open circle this wide is bay, this deep at the most
 RIVER_M = 60.0
 RESERVOIR_KM2 = 0.1              # smaller ones are left as they are
@@ -143,6 +146,18 @@ def depths(water, tf):
         reproject(rasterio.band(src, 1), floor, dst_transform=tf, dst_crs=UTM_CRS, dst_nodata=np.nan, resampling=Resampling.bilinear)
     if np.isnan(floor[water]).any():
         raise RuntimeError(f"The seafloor grid leaves {np.isnan(floor[water]).sum()} cells of water empty")
+    def smooth(sigma_m):
+        # From the water alone, so that the shore does not pull the floor up
+        part = ndimage.gaussian_filter(water.astype(np.float32), sigma_m / tf.a)
+        return ndimage.gaussian_filter(np.where(water, floor, 0), sigma_m / tf.a) / np.maximum(part, 1e-3)
+
+    move = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
+    boxes = [shapely.box(*move.transform(west, south), *move.transform(east, north)) for south, west, north, east in DREDGED]
+    dredged = ndimage.gaussian_filter(rasterize(boxes, out_shape=water.shape, transform=tf).astype(np.float32), 250 / tf.a)
+    floor = np.nan_to_num(floor)
+    floor = floor * (1 - dredged) + smooth(700) * dredged
+    deep = np.clip((-smooth(300) - NOISE_BELOW_M) / 150, 0, 1)
+    floor = floor * (1 - deep) + smooth(300) * deep
     shore = ndimage.distance_transform_edt(np.pad(water, 1, mode="edge")).astype(np.float32)[1:-1, 1:-1] * tf.a
     ocean = ndimage.distance_transform_edt(shore < BAY_HALF_M) * tf.a <= BAY_HALF_M
     bay = BAY_DEEP_M * np.clip(shore / 600, 0, 1) ** 0.7
