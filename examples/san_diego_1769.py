@@ -315,7 +315,7 @@ def compose(path, wetlands):
     d.line([x, y + px(33), x + px(120), y + px(33)], fill=tuple(int(255 * v) for v in FLOW_RGB), width=px(14))
     d.text((x + px(150), y + px(33)), "Streams that feed them", font=font("-SemiBold", 56), fill=INK, anchor="lm")
     d.multiline_text((margin, y + px(115)), "Shoreline: U.S. Coast Survey 1851\N{EN DASH}52, traced by SFEI, SCCWRP and CSUN. River mouth as surveyed.\n"
-                     "Other rivers: today's courses (Overture Maps). Streams: modeled from today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED, spacing=px(12))
+                     f"Other rivers: today's courses (Overture Maps). Streams: modeled from today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g} (Terrain Tiles).", font=font("-Regular", 42), fill=MUTED, spacing=px(12))
     return poster
 
 
