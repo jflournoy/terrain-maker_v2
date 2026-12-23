@@ -73,8 +73,8 @@ SHORE_OPACITY = 0.6              # today's shore, over the old water
 # and Spanish Bight
 WATER_SEEDS = [(32.655, -117.20), (32.72, -117.205), (32.7279, -117.1859), (32.6782, -117.1346),
                (32.7863, -117.2219), (32.7862, -117.2436), (32.6965, -117.1935)]
-HERE = (32.71095, -117.16632)    # 500 W Harbor Drive, where the map hangs: a thin glowing pin
-LIGHT_RGB, PIN_LENGTH, PIN_LEAN, PIN_WIDTH, PIN_HEAD = (255, 252, 240), 165.0, 24.0, 2.6, 7.0   # lean in degrees
+HERE = (32.71095, -117.16632)    # 500 W Harbor Drive, where the map hangs: a small point of light
+LIGHT_RGB, POINT_R = (255, 252, 240), 3.2
 HEADING, PITCH = 0.0, 56.0
 BG, INK, MUTED = (12, 11, 14), (240, 232, 214), (172, 164, 148)
 # The road from the city by the mission and Murphy Canyon to Poway, which US 395 came to follow in the 1930s
@@ -310,15 +310,11 @@ def compose(path):
     poster = Image.new("RGB", (image.width + 2 * margin, head + image.height + foot), BG)
     poster.paste(image, (at_x, head), Image.fromarray(solid[top:rows[-1] + 1, left:cols[-1] + 1]))
     x, y = view.lonlat(HERE[1], HERE[0], 0) + (at_x - left, head - top)
-    # A pin stuck in at an angle: a fine needle with a small round head
+    # A small point of light on the spot
     row, col = np.mgrid[:poster.height, :poster.width]
-    lean = np.array([np.sin(np.radians(PIN_LEAN)), -np.cos(np.radians(PIN_LEAN))])
-    up = np.clip((lean[0] * (col - x) + lean[1] * (row - y)) / k, 0, PIN_LENGTH)
-    needle = np.hypot(col - x - lean[0] * up * k, row - y - lean[1] * up * k) / k
-    head = np.hypot(col - x - lean[0] * PIN_LENGTH * k, row - y - lean[1] * PIN_LENGTH * k) / k
-    halo = 0.32 * np.exp(-(head / 20) ** 2) + 0.12 * np.exp(-(head / 46) ** 2) + 0.12 * np.exp(-(needle / 6) ** 2)
-    line = 0.85 * np.clip(PIN_WIDTH / 2 + 0.5 - needle, 0, 1)
-    light = np.maximum(halo, np.maximum(line, 0.95 * np.clip(PIN_HEAD + 0.5 - head, 0, 1)))
+    away = np.hypot(col - x, row - y) / k
+    halo = 0.75 * np.exp(-(away / (2.2 * POINT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * POINT_R)) ** 2)
+    light = np.maximum(halo, np.clip(POINT_R + 0.5 - away, 0, 1))
     poster.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
     d = ImageDraw.Draw(poster)
     d.text((margin - px(12), px(90)), "SAN DIEGO, 1904", font=font("Display-Bold", 350), fill=INK)
