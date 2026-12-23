@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import shapely
 from matplotlib import colormaps
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LightSource, LinearSegmentedColormap
@@ -322,13 +323,16 @@ def drops(args):
     colors = np.where(desert.ravel()[streams.cell][:, None], DESERT_CMAP(far)[:, :3], PACIFIC_CMAP(far)[:, :3])
     relief = draw_segments(relief, ground.cells(streams.segments[..., 0], streams.segments[..., 1], tf),
                            line_width(area.ravel()[streams.cell], 4.2) * relief.width / 3200, colors, shade=0.38)
-    veil = Image.new("RGBA", relief.size, (0, 0, 0, 0))
-    vd = ImageDraw.Draw(veil)
     lines = [[tuple(q) for q in ground.xy(*path.T)] for _, path in routes]
-    for width, color in ((round(relief.width / 246), (*NIGHT, 120)), (round(relief.width / 533), (255, 255, 250, 235))):
+    for width, color, opacity in ((relief.width / 246, NIGHT, 0.47), (relief.width / 533, (255, 255, 250), 0.92)):
+        # Drawn at three times the size, for a smooth edge
+        mask = Image.new("L", (3 * relief.width, 3 * relief.height))
         for line in lines:
-            vd.line(line, fill=color, width=width, joint="curve")
-    relief.paste(veil, (0, 0), veil)
+            band = shapely.LineString(3 * np.array(line)).simplify(1.5).buffer(1.5 * width)
+            ImageDraw.Draw(mask).polygon(shapely.get_coordinates(band.exterior).ravel().tolist(), fill=255)
+            for hole in band.interiors:
+                ImageDraw.Draw(mask).polygon(shapely.get_coordinates(hole).ravel().tolist(), fill=0)
+        relief.paste(color, mask=mask.resize(relief.size, Image.BOX).point(lambda v: round(v * opacity)))
     poster.paste(relief.crop((0, cut, relief.width, relief.height)), (margin, page.top))
     bold = page.font(16, 500)
     start = np.array(lines[0][0]) + (margin, top)

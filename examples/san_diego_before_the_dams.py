@@ -21,7 +21,7 @@ import numpy as np
 import rasterio
 import requests
 import shapely
-from PIL import Image, ImageDraw
+from PIL import Image
 from pyproj import Transformer
 from rasterio.features import rasterize
 from rasterio.warp import Resampling, reproject

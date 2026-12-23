@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import requests
 import shapely
-from PIL import Image, ImageDraw
+from PIL import Image
 from pyproj import Transformer
 from rasterio.features import rasterize
 from rasterio.transform import Affine
@@ -31,7 +31,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from poster_style import INK, Page, save_print  # noqa: E402
+from poster_style import Page, save_print  # noqa: E402
 from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid  # noqa: E402
