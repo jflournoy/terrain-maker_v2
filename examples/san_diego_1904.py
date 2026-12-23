@@ -294,7 +294,7 @@ def compose(path):
     facts = json.loads(path.with_suffix(".facts.json").read_text())
     made_km2, style = facts["made_km2"], facts["style"]
     image, (left, top) = cut_out(image)
-    page = Page((20, 16), image, "San Diego, 1904", "pop. 17,000")
+    page = Page((20, 16), image, "San Diego, 1904", "pop. 17,700")
     page.image.paste(image, (page.left, page.top), image)
     x, y = view.lonlat(HERE[1], HERE[0], 0) + (page.left - left, page.top - top)
     # A small point of light on the spot
