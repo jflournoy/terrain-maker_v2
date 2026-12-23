@@ -54,7 +54,7 @@ BG, PAPER, MUTED = (13, 9, 17), (250, 240, 228), (184, 166, 174)
 WATER_RGB, RIVER_RGB, OTHER_RGB = (.15, .55, .70), (.15, .55, .70), (.3, .3, .32)
 WATER_KEY, NEW_KEY, OLD_KEY = (70, 164, 200), (255, 253, 248), (14, 12, 16)
 OLD_EDGE = (255, 253, 248)   # a thin white edge keeps the dark road clear of dark land
-NEW_OPACITY, OLD_OPACITY, EDGE_OPACITY = 0.72, 0.62, 0.7   # roads on the close-ups
+NEW_OPACITY, OLD_OPACITY, EDGE_OPACITY, THINNER = 0.72, 0.62, 0.7, 0.8   # roads on the close-ups
 HIGHLIGHT_M, HIGHLIGHT_OPACITY = 520.0, 0.65   # the close-ups' stretches on the main map
 FEATURED_M = 330.0   # width of the featured roads on the main map
 
@@ -281,6 +281,27 @@ def close_gaps(lines, longest):
     return lines + [ends[[i, j]] for i, j in enumerate(away.argmin(axis=1)) if 0 < away[i, j] <= longest]
 
 
+def meet_today(old, today, road_m, frame, longest=17.0):
+    """old, with each loose end that stops short of today's road, by up to longest widths, carried on to it.
+
+    Ends near the edge of the frame are left: there the road goes on.
+    """
+    roads = shapely.union_all([shapely.LineString(xy) for xy in today])
+    out = []
+    for k, xy in enumerate(old):
+        others = shapely.union_all([shapely.LineString(o) for j, o in enumerate(old) if j != k])
+        for _ in range(2):              # each end in turn
+            end = shapely.Point(xy[-1])
+            link = shapely.shortest_line(end, roads)
+            if 0.5 * road_m < link.length <= longest * road_m and (others.is_empty or end.distance(others) > 1.0) \
+                    and end.distance(frame.exterior) > 10 * road_m:
+                stop = shapely.get_coordinates(link.interpolate(link.length - 0.45 * road_m))
+                xy = np.vstack([xy, stop])
+            xy = xy[::-1]
+        out.append(xy)
+    return out
+
+
 def beside_today(line, today, road_m):
     """line, moved sideways where it would touch today's road, so that both can be seen.
 
@@ -352,17 +373,23 @@ def render_close_up(name, features, path, width, samples, cells):
         part = shapely.intersection(to_local(line), frame)
         return [resample_line(shapely.get_coordinates(g), 20.0) for g in getattr(part, "geoms", [part]) if g.length > 40]
 
-    main, others = clip(shapely.LineString(route)), []
+    main, others, split = clip(shapely.LineString(route)), [], []
     beyond = shapely.LineString(route).buffer(25)   # the route already draws the road's own pieces along it
     for i in features.road_index.query(outline):
         if stretch.road in features.tags[i]:
-            main.extend(clip(shapely.difference(features.lines[i], beyond)))
+            split.extend(clip(shapely.difference(features.lines[i], beyond)))
         else:
             others.extend(clip(features.lines[i]))
     river = [xy for line in features.rivers.get(stretch.river, []) for xy in clip(line)]
     if stretch.river and not river:
         raise RuntimeError(f"No {stretch.river} near {stretch.title}")
     road_m = max(chord / 130, 2.2 * cell)
+    # The other side of a divided road counts where it is long, or runs between the route and the frame or itself
+    if split:
+        split = shapely.line_merge(shapely.union_all([shapely.LineString(xy) for xy in split]))
+        on = shapely.union_all([shapely.LineString(xy) for xy in main])
+        main += [shapely.get_coordinates(g) for g in getattr(split, "geoms", [split]) if g.length > 18 * road_m
+                 or all(min(p.distance(on), p.distance(frame.exterior)) < 1.5 * road_m for p in map(shapely.Point, (g.coords[0], g.coords[-1])))]
     # Ponds too small to read as water at this scale are left out
     near = [i for i in features.water_index.query(outline) if features.water[i].area > (3 * road_m) ** 2]
     water = [to_local(shapely.make_valid(features.water[i])) for i in near]
@@ -379,6 +406,7 @@ def render_close_up(name, features, path, width, samples, cells):
         old = [shapely.get_coordinates(g) for g, joined in zip(parts, meets) if joined or g.length > 3 * road_m]
     elif old:
         old = [beside_today(xy, main, road_m) for xy in one_old_road(old, main, road_m)]
+    old = meet_today(old, main, road_m, frame)
     if stretch.old and not old:
         raise RuntimeError(f"No {stretch.old} near {stretch.title}")
 
@@ -473,13 +501,14 @@ def finished_close_up(folder, name):
     ground_cover = np.asarray(image).max(axis=2) > 14
     roads = json.loads((folder / f"{name}.roads.json").read_text())
     # See-through, and lit and shaded like the ground they lie on
+    width = THINNER * roads["width"]
     light = ndimage.gaussian_filter(np.asarray(image.convert("L"), np.float32), 1.0) + 12
     relief = np.clip(light / ndimage.gaussian_filter(light, 7 * roads["width"]), 0.55, 1.2)[..., None]
     lit_new, lit_edge = (Image.fromarray(np.clip(np.array(c) * relief, 0, 255).astype(np.uint8)) for c in (NEW_KEY, OLD_EDGE))
-    lay_bands(image, roads["today"], roads["width"], 0.0, shadow=0.5)   # its shadow only, under the old road
-    lay_bands(image, roads["old"], 1.4 * roads["width"], EDGE_OPACITY, color=lit_edge, hollow=0.85 * roads["width"])
-    lay_bands(image, roads["old"], 0.85 * roads["width"], OLD_OPACITY, color=OLD_KEY)
-    lay_bands(image, roads["today"], 0.9 * roads["width"], NEW_OPACITY, color=lit_new)
+    lay_bands(image, roads["today"], width, 0.0, shadow=0.5)   # its shadow only, under the old road
+    lay_bands(image, roads["old"], 1.4 * width, EDGE_OPACITY, color=lit_edge, hollow=0.85 * width)
+    lay_bands(image, roads["old"], 0.85 * width, OLD_OPACITY, color=OLD_KEY)
+    lay_bands(image, roads["today"], 0.9 * width, NEW_OPACITY, color=lit_new)
     image = np.asarray(image) * ground_cover[..., None]
     rows, cols = np.nonzero(ground_cover)
     return Image.fromarray(image[rows.min():rows.max() + 1, cols.min():cols.max() + 1])

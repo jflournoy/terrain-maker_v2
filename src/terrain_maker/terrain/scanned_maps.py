@@ -14,6 +14,7 @@ import numpy as np
 import rasterio
 from pyproj import CRS, Transformer
 from scipy import ndimage
+from skimage.graph import MCP_Geometric
 
 
 class Sheet(NamedTuple):
@@ -193,3 +194,38 @@ def fit_shift(shifts: Shifts, transform, shape, min_correlation: float = 0.35, m
     row, col = np.mgrid[:shape[0], :shape[1]]
     east, north = np.moveaxis(terms(*(transform * (col + 0.5, row + 0.5))) @ fit, -1, 0)
     return (east.astype(np.float32), north.astype(np.float32)), float(np.sqrt((off[use] ** 2).mean()))
+
+
+def follow_line(ink, points: Sequence[Tuple[int, int]], reach: int = 5, gap_cost: float = 8.0) -> np.ndarray:
+    """
+    Follow a line drawn on a map, such as a road, through points along it.
+
+    Args:
+        ink: How much ink there is in each cell, 0 to 1.
+        points: (row, col) of points on or near the line, in order.
+        reach: How far from each point the ink is looked for (cells).
+        gap_cost: What a cell of blank paper costs, where one of full ink costs 1.
+
+    Returns:
+        The (row, col) of each cell on the line, in order.
+    """
+    ink = np.asarray(ink, dtype=np.float32)
+    if len(points) < 2:
+        raise ValueError(f"A line needs at least two points, got {len(points)}")
+    on_ink = []
+    for row, col in points:
+        if not (0 <= row < ink.shape[0] and 0 <= col < ink.shape[1]):
+            raise ValueError(f"The point ({row}, {col}) is outside the map, which is {ink.shape}")
+        top, left = max(row - reach, 0), max(col - reach, 0)
+        near = ink[top:row + reach + 1, left:col + reach + 1]
+        if near.max() <= 0:
+            raise ValueError(f"There is no ink within {reach} cells of ({row}, {col})")
+        r, c = np.unravel_index(near.argmax(), near.shape)
+        on_ink.append((int(top + r), int(left + c)))
+    cost = 1 / (1 / gap_cost + (1 - 1 / gap_cost) * np.clip(ink, 0, 1))
+    line = [np.array(on_ink[:1])]
+    for start, end in zip(on_ink[:-1], on_ink[1:]):
+        search = MCP_Geometric(cost)
+        search.find_costs([start], [end])
+        line.append(np.array(search.traceback(end))[1:].reshape(-1, 2))
+    return np.vstack(line)

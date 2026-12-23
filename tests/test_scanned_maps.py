@@ -124,3 +124,21 @@ class TestMappedWater:
         paper = np.full((1, 2, 3), 0.9)
         ink = water_ink(np.array([[[0.3, 0.5, 0.8], [0.1, 0.1, 0.1]]]), paper)
         assert ink[0, 0] > 0.5 and ink[0, 1] == 0
+
+
+def test_follow_line_keeps_to_the_ink():
+    from terrain_maker.terrain.scanned_maps import follow_line
+    ink = np.zeros((60, 60), np.float32)
+    ink[10, 5:50] = 1
+    ink[10:50, 49] = 1      # the line turns a corner that the straight way would cut
+    line = follow_line(ink, [(12, 6), (48, 47)])
+    assert (ink[tuple(line.T)] == 1).all()
+    assert (np.abs(np.diff(line, axis=0)).max(axis=1) == 1).all()
+
+
+def test_follow_line_needs_ink_near_each_point():
+    from terrain_maker.terrain.scanned_maps import follow_line
+    ink = np.zeros((40, 40), np.float32)
+    ink[5] = 1
+    with pytest.raises(ValueError, match="no ink"):
+        follow_line(ink, [(5, 5), (30, 30)])

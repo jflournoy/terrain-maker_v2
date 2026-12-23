@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import requests
 import shapely
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio.features import rasterize
 from rasterio.transform import Affine
@@ -36,7 +36,7 @@ from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.scanned_maps import (  # noqa: E402
-    Sheet, Shifts, contour_ink, fit_shift, load_sheets, mapped_water, measure_shifts, paper_color, water_ink)
+    Sheet, Shifts, contour_ink, fit_shift, follow_line, load_sheets, mapped_water, measure_shifts, paper_color, water_ink)
 
 DATA_DIR = project_root / "data" / "san_diego_1904"
 SCANS = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Maps/HistoricalTopo/GeoTIFF/CA/"
@@ -74,22 +74,19 @@ SHORE_OPACITY = 0.6              # today's shore, over the old water
 WATER_SEEDS = [(32.655, -117.20), (32.72, -117.205), (32.7279, -117.1859), (32.6782, -117.1346),
                (32.7863, -117.2219), (32.7862, -117.2436), (32.6965, -117.1935)]
 HERE = (32.71095, -117.16632)    # 500 W Harbor Drive, where the map hangs: a thin glowing pin
-LIGHT_RGB, PIN_HEIGHT, PIN_WIDTH, PIN_HEAD = (255, 255, 250), 230.0, 3.4, 11.0
-ENGRAVED = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
+LIGHT_RGB, PIN_LENGTH, PIN_LEAN, PIN_WIDTH, PIN_HEAD = (255, 252, 240), 165.0, 24.0, 2.6, 7.0   # lean in degrees
 HEADING, PITCH = 0.0, 56.0
 BG, INK, MUTED = (12, 11, 14), (240, 232, 214), (172, 164, 148)
-
-# Added in the manner of the survey's own lettering: text, latitude, longitude and height (m) of its middle, ink
-WATER_INK, HILL_INK = (30, 52, 84), (74, 44, 30)
-LABELS = [
-    ("now Mission Bay", 32.7800, -117.3050, 0, WATER_INK),
-    ("now the airport", 32.7315, -117.1960, 0, WATER_INK),
-    ("now Harbor Island", 32.7205, -117.2010, 0, WATER_INK),
-    ("filled in the 1940s", 32.6720, -117.1950, 0, WATER_INK),
-    ("now Mission Trails", 32.8420, -117.0420, 250, HILL_INK),
-    ("now San Vicente Reservoir", 32.9020, -116.9330, 200, WATER_INK),
-    ("now El Capitan Reservoir", 32.8720, -116.8330, 240, WATER_INK),
+# The road from the city by the mission and Murphy Canyon to Poway, which US 395 came to follow in the 1930s
+POWAY_ROAD = [
+    (32.94872, -117.06245), (32.92789, -117.05396), (32.91648, -117.05137), (32.89663, -117.05865),
+    (32.85095, -117.10799), (32.82167, -117.11853), (32.79737, -117.11321), (32.78645, -117.11320),
+    (32.77991, -117.10109), (32.77238, -117.09662), (32.77040, -117.09028), (32.76762, -117.08440),
+    (32.76217, -117.08263), (32.75840, -117.08028), (32.75601, -117.09167), (32.75520, -117.10494),
+    (32.75519, -117.11844), (32.75518, -117.13371), (32.74871, -117.14897), (32.72738, -117.14658),
+    (32.71993, -117.14774),
 ]
+ROAD_RGB, ROAD_M, ROAD_OPACITY = np.array([92, 24, 26]) / 255, 62.0, 0.82
 
 
 def sheets():
@@ -232,6 +229,20 @@ def render(path, width, cell, samples, style, plain):
                   dst_transform=tf, dst_crs=UTM_CRS, resampling=Resampling.bilinear)
         return np.clip(4 * out - 1.5, 0, 1)
 
+    # The line that was drawn for the road, made stronger, with some clear paper beside it
+    points = [tuple(int(v) for v in (~tf * to_utm.transform(lon, lat))[::-1]) for lat, lon in POWAY_ROAD]
+    inside = [0 <= r < dem.shape[0] and 0 <= c < dem.shape[1] for r, c in points]
+    first = inside.index(True)
+    black = np.clip((0.75 - rgb[..., 0] / PAPER_RGB[0]) / 0.5, 0, 1)
+    line = follow_line(black, [p for p, there in zip(points, inside) if there])
+    line = ndimage.gaussian_filter1d(line.astype(float), 25 / cell, axis=0, mode="nearest")
+    line = [(col + 0.5, row + 0.5) for row, col in line]
+    if first:       # it goes on over the edge of the map
+        line.insert(0, (points[first - 1][1] + 0.5, points[first - 1][0] + 0.5))
+    away = ndimage.distance_transform_edt(~rasterize([shapely.LineString(line)], dem.shape, all_touched=True).astype(bool)) * cell
+    road = np.clip((ROAD_M / 2 - away) / cell + 0.5, 0, 1).astype(np.float32)
+    beside = np.clip((1.3 * ROAD_M - away) / (0.6 * ROAD_M), 0, 1)[..., None] * 0.5
+    rgb = rgb * (1 - beside) + PAPER_RGB * beside
     made, water = on_grid(made), on_grid(water)
     # West of the sheets the water of the ocean goes on
     water = np.maximum(water, ndimage.gaussian_filter((empty & (dem <= 5)).astype(np.float32), 1.5))
@@ -249,11 +260,11 @@ def render(path, width, cell, samples, style, plain):
         reach = round(45 / cell)
         near = ndimage.binary_dilation(made > 0.5, iterations=reach) & (np.abs(ndimage.gaussian_filter(water, 14 / cell) - 0.5) < 0.42)
         pen = np.maximum(pen, ndimage.gaussian_filter(near.astype(np.float32), 0.6) * SHORE_OPACITY)
-    layers = {"pen": pen, "red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water}
+    layers = {"pen": pen, "red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water, "road": road}
 
     water_tint, made_tint = (np.array(t) for t in TINTS[style])
 
-    def colors(z, pen, red, green, blue, made, water):
+    def colors(z, pen, red, green, blue, made, water, road):
         out = np.stack([red, green, blue], -1)
         if not plain:
             height = z / ELEV_SCALE
@@ -263,6 +274,8 @@ def render(path, width, cell, samples, style, plain):
             out = out * (1 - np.clip(cover, 0, 1)[..., None] * (1 - tint))
         part = np.clip(pen, 0, 1)[..., None]
         out = out * (1 - part) + LINE_RGB * part
+        part = ROAD_OPACITY * np.clip(road, 0, 1)[..., None]
+        out = out * (1 - part) + ROAD_RGB * part
         return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(dem, tf, UTM_CRS, colors, layers, target_vertices=int(1.05 * dem.size),
@@ -296,25 +309,16 @@ def compose(path):
     at_x = margin
     poster = Image.new("RGB", (image.width + 2 * margin, head + image.height + foot), BG)
     poster.paste(image, (at_x, head), Image.fromarray(solid[top:rows[-1] + 1, left:cols[-1] + 1]))
-    # Letters like the engraver's: small, slanted and spaced, in thin ink
-    veil = Image.new("RGBA", poster.size)
-    d = ImageDraw.Draw(veil)
-    letters, spacing = ImageFont.truetype(ENGRAVED, px(37)), px(4)
-    for text, lat, lon, height, ink in LABELS:
-        x, y = view.lonlat(lon, lat, height * ELEV_SCALE) + (at_x - left, head - top)
-        x -= (sum(d.textlength(c, font=letters) + spacing for c in text) - spacing) / 2
-        for c in text:
-            d.text((x, y), c, font=letters, fill=(*ink, 215), anchor="ls")
-            x += d.textlength(c, font=letters) + spacing
-    poster.paste(veil, mask=veil)
     x, y = view.lonlat(HERE[1], HERE[0], 0) + (at_x - left, head - top)
-    # A pin: a needle standing on the spot, with a small round head
+    # A pin stuck in at an angle: a fine needle with a small round head
     row, col = np.mgrid[:poster.height, :poster.width]
-    up = np.clip((y - row) / k, 0, PIN_HEIGHT)
-    needle = np.hypot(row - (y - up * k), col - x) / k
-    head = np.hypot(row - (y - PIN_HEIGHT * k), col - x) / k
-    halo = 0.55 * np.exp(-(head / 26) ** 2) + 0.22 * np.exp(-(head / 60) ** 2) + 0.28 * np.exp(-(needle / 7) ** 2)
-    light = np.maximum(np.clip(halo, 0, 0.8), np.maximum(np.clip(PIN_WIDTH / 2 + 0.6 - needle, 0, 1), np.clip(PIN_HEAD + 0.6 - head, 0, 1)))
+    lean = np.array([np.sin(np.radians(PIN_LEAN)), -np.cos(np.radians(PIN_LEAN))])
+    up = np.clip((lean[0] * (col - x) + lean[1] * (row - y)) / k, 0, PIN_LENGTH)
+    needle = np.hypot(col - x - lean[0] * up * k, row - y - lean[1] * up * k) / k
+    head = np.hypot(col - x - lean[0] * PIN_LENGTH * k, row - y - lean[1] * PIN_LENGTH * k) / k
+    halo = 0.32 * np.exp(-(head / 20) ** 2) + 0.12 * np.exp(-(head / 46) ** 2) + 0.12 * np.exp(-(needle / 6) ** 2)
+    line = 0.85 * np.clip(PIN_WIDTH / 2 + 0.5 - needle, 0, 1)
+    light = np.maximum(halo, np.maximum(line, 0.95 * np.clip(PIN_HEAD + 0.5 - head, 0, 1)))
     poster.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
     d = ImageDraw.Draw(poster)
     d.text((margin - px(12), px(90)), "SAN DIEGO, 1904", font=font("Display-Bold", 350), fill=INK)
@@ -349,7 +353,7 @@ def main():
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_1904")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
     p.add_argument("--width", type=int, default=5000)
-    p.add_argument("--cell", type=float, default=12.0, help="Grid cell in metres")
+    p.add_argument("--cell", type=float, default=13.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
     p.add_argument("--made", choices=list(TINTS), default="line", help="How to show land that was water or marsh")
     p.add_argument("--plain", action="store_true", help="Leave out the color by height")

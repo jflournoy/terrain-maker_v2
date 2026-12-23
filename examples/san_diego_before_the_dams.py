@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-San Diego, 1769, from the bays to the mountains: the land before the dams, the fill and the streets.
+San Diego, 1769, along the coast: the land before the dams, the fill and the streets.
 
 The valleys under today's reservoirs are rebuilt from the contours of surveys of 1901-03, made before
 most of the dams. The bays, marshes and the river's mouth are those of the 1851-52 survey, as in
@@ -9,7 +9,7 @@ today's reservoirs and filled shore are.
 
 Requires bpy, pyogrio and a network connection the first time. Usage:
     python examples/san_diego_before_the_dams.py
-    python examples/san_diego_before_the_dams.py --width 1700 --cell 36 --samples 8
+    python examples/san_diego_before_the_dams.py --width 1700 --cell 28 --samples 8
     python examples/san_diego_before_the_dams.py --compose-only
 """
 
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import requests
 import shapely
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio.features import rasterize
 from scipy import ndimage
@@ -31,21 +31,22 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from san_diego_1769 import (  # noqa: E402
     BG, DATA_DIR, HABITATS, INK, MUTED, RIVER_OPACITY, SEA_REACH_M, habitat_layers, plain, river_mouth, streams)
-from san_diego_1904 import DATA_DIR as SCAN_DIR, ENGRAVED, SCANS  # noqa: E402
+from san_diego_1904 import DATA_DIR as SCAN_DIR, SCANS  # noqa: E402
 from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.drained_lakes import drain_lake  # noqa: E402
-from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid  # noqa: E402
+from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid  # noqa: E402
 from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 from terrain_maker.terrain.scanned_maps import Sheet, contour_ink, load_sheets, paper_color, water_ink  # noqa: E402
 
-VIEW = (32.53, -117.46, 33.08, -116.45)       # the border to Lake Hodges, the ocean to the Cuyamacas
+VIEW = (32.535, -117.365, 32.985, -116.925)   # the border to San Dieguito Lagoon
+DATA_BOX = (32.53, -117.46, 33.08, -116.45)   # what is downloaded: rivers and reservoirs reach past the view
 ELEV_SCALE = 1e-4
-EXAGGERATION = 2.5
+EXAGGERATION = 3.0
 HEADING, PITCH = 0.0, 56.0
-LAND_TOP_M = 2300.0
-RIVER_M = 70.0
+LAND_TOP_M = 900.0
+RIVER_M = 60.0
 RESERVOIR_KM2 = 0.1              # smaller ones are left as they are
 FILL_ABOVE_M = 2.3               # old water and marsh higher than any tide is taken as filled
 STREET_REACH_M, GRADING_M = 120.0, 90.0   # ground this near streets is smoothed over this distance
@@ -59,20 +60,10 @@ SURVEYS = {
     "CA_Escondido_297427_1901_62500_geo.tif": ((33.00, -117.25, 33.25, -117.00), (160.0, 170.0)),
     "CA_Cuyamaca_299308_1903_125000_geo.tif": ((32.50, -117.00, 33.00, -116.50), (132.0, 169.0)),
 }
-# What is there now: text, latitude, longitude, height (m), shift of the text (page units), side
-LABELS = [
-    ("Lake Hodges, 1918", 33.050, -117.085, 96, (60, 0), "l"), ("San Vicente, 1943", 32.925, -116.900, 198, (60, 0), "l"),
-    ("El Capitan, 1934", 32.890, -116.780, 229, (60, 0), "l"), ("Cuyamaca, 1888", 32.990, -116.585, 1414, (-40, 0), "r"),
-    ("Miramar, 1960", 32.916, -117.092, 217, (40, 0), "l"), ("Murray, 1918", 32.787, -117.038, 163, (40, 0), "l"),
-    ("Sweetwater, 1888", 32.697, -116.968, 73, (40, 0), "l"), ("Loveland, 1945", 32.788, -116.755, 413, (40, 0), "l"),
-    ("Lower Otay, 1919", 32.627, -116.908, 150, (40, 0), "l"), ("Barrett, 1922", 32.697, -116.678, 490, (-40, 0), "r"),
-    ("Morena, 1912", 32.690, -116.545, 924, (-40, 0), "r"),
-    ("now Mission Bay", 32.785, -117.262, 0, (0, 0), "r"), ("now the airport", 32.742, -117.172, 20, (0, 0), "l"),
-]
 
 
 def overture(theme, kind, columns, name):
-    return download_overture(VIEW, theme, kind, columns, OVERTURE_RELEASE, DATA_DIR / f"{name}_wide_{OVERTURE_RELEASE}.parquet")
+    return download_overture(DATA_BOX, theme, kind, columns, OVERTURE_RELEASE, DATA_DIR / f"{name}_wide_{OVERTURE_RELEASE}.parquet")
 
 
 def to_grid(geometry):
@@ -148,7 +139,7 @@ def near_streets(tf, shape):
 
 
 def render(path, width, cell, samples):
-    dem, tf, _ = tile_dem(VIEW, 13 if cell < 30 else 12, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_wide_{cell:g}m.tif")
+    dem, tf, _ = tile_dem(VIEW, 14 if cell < 14 else 13, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_coast_{cell:g}m.tif")
     dem = np.nan_to_num(dem)
     masks, channels, mouth = habitat_layers(tf, dem.shape)
     water, lakes, river_lines = water_today(tf, dem.shape)
@@ -195,7 +186,7 @@ def render(path, width, cell, samples):
     terrain = terrain_from_grid(ground.astype(np.float32), tf, UTM_CRS, colors, layers, target_vertices=int(1.05 * dem.size),
                                 elevation_scale=ELEV_SCALE)
     center = tf * (dem.shape[1] / 2, dem.shape[0] / 2)
-    return render_perspective(terrain, path, width, round(width * .8), look_at=center, heading=HEADING, pitch=PITCH,
+    return render_perspective(terrain, path, width, round(width * .95), look_at=center, heading=HEADING, pitch=PITCH,
                               distance=2.3 * dem.shape[1] * cell, focal_length=74,
                               height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples,
                               sun_elevation=34, sun_azimuth=305, sun_intensity=.10, sky_strength=.16, boundary_extension=True)
@@ -203,7 +194,6 @@ def render(path, width, cell, samples):
 
 def compose(path):
     image = Image.open(path).convert("RGB")
-    view = ViewImage.load(path.with_suffix(".view.json"))
     solid = np.asarray(image).max(axis=2) > 8
     rows, cols = np.flatnonzero(solid.any(axis=1)), np.flatnonzero(solid.any(axis=0))
     top, left = rows[0], cols[0]
@@ -217,13 +207,6 @@ def compose(path):
     margin, head, foot = px(100), px(560), px(260)
     poster = Image.new("RGB", (image.width + 2 * margin, head + image.height + foot), BG)
     poster.paste(image, (margin, head), mask)
-    veil = Image.new("RGBA", poster.size)
-    d, letters = ImageDraw.Draw(veil), ImageFont.truetype(ENGRAVED, px(46))
-    for text, lat, lon, height, (dx, dy), side in LABELS:
-        x, y = view.lonlat(lon, lat, height * ELEV_SCALE) + (margin - left, head - top)
-        d.text((x + px(dx), y + px(dy)), text, font=letters, fill=(255, 250, 232, 225), anchor=side + "m",
-               stroke_width=px(3), stroke_fill=(20, 24, 40, 70))
-    poster.paste(veil, mask=veil)
     d = ImageDraw.Draw(poster)
     d.text((margin - px(12), px(90)), "SAN DIEGO, 1769", font=_font("InterDisplay-Bold.otf", px(330)), fill=INK)
     d.multiline_text((margin, poster.height - px(195)), "An approximation. Faint outlines show where today's reservoirs and filled shore are.\n"
@@ -237,7 +220,7 @@ def main():
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_before_the_dams")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
     p.add_argument("--width", type=int, default=5000)
-    p.add_argument("--cell", type=float, default=22.0, help="Grid cell in metres")
+    p.add_argument("--cell", type=float, default=12.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
     args = p.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
