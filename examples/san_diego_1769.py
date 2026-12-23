@@ -253,13 +253,13 @@ def streams(ground, wet, rivers, tf):
     return np.where(wet, 0, np.maximum(out, np.clip(0.9 * glow, 0, .3))).astype(np.float32)
 
 
-def plain(z, lines, rivers, flow, far, land_top_m=LAND_TOP_M, **cover):
+def plain(z, lines, rivers, flow, far, land_top_m=LAND_TOP_M, sea_far=SEA_FAR, **cover):
     """Land, water and rivers, with the wetlands only as a soft edge between them."""
     mako, land = sns.color_palette("mako", as_cmap=True), colormaps["cividis"]
     up = np.clip(z / ELEV_SCALE / land_top_m, 0, 1) ** 0.7
     out = land(LAND_FROM + (LAND_TO - LAND_FROM) * up)[..., :3]
     pale = np.array(mako(MAKO_FLAT)[:3])
-    sea = mako(SEA_NEAR + (SEA_FAR - SEA_NEAR) * far ** 0.45)[..., :3]
+    sea = mako(SEA_NEAR + (sea_far - SEA_NEAR) * far ** 0.45)[..., :3]
     shallow = mako(SEA_NEAR - .22)[:3]
     for part, color in ((MAKO_MARSH * cover["marsh"], pale), (cover["flat"], pale), (cover["sand"], np.array(land(1.0)[:3]) * .6 + .4),
                         (flow, shallow), (np.maximum(cover["water"], cover["channel"]), sea),

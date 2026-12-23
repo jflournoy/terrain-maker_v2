@@ -4,7 +4,7 @@ San Diego, 1769, along the coast: the land before the dams, the fill and the str
 
 The valleys under today's reservoirs are rebuilt from the contours of surveys of 1901-03, made before
 most of the dams. The bays, marshes and the river's mouth are those of the 1851-52 survey, as in
-san_diego_1769.py, and the grading of today's streets is smoothed away. Faint outlines show where
+san_diego_1769.py, over the seafloor of today's sonar surveys, and the grading of today's streets is smoothed away. Faint outlines show where
 today's reservoirs and filled shore are.
 
 Requires bpy, pyogrio and a network connection the first time. Usage:
@@ -18,11 +18,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import rasterio
 import requests
 import shapely
 from PIL import Image, ImageDraw
 from pyproj import Transformer
 from rasterio.features import rasterize
+from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
 project_root = Path(__file__).parent.parent
@@ -30,9 +32,9 @@ sys.path.insert(0, str(project_root / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from san_diego_1769 import (  # noqa: E402
-    BG, DATA_DIR, HABITATS, INK, MUTED, RIVER_OPACITY, SEA_REACH_M, habitat_layers, plain, river_mouth, streams)
+    BG, DATA_DIR, HABITATS, INK, MUTED, RIVER_OPACITY, habitat_layers, plain, river_mouth, streams)
 from san_diego_1904 import DATA_DIR as SCAN_DIR, SCANS  # noqa: E402
-from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font  # noqa: E402
+from san_diego_drowned_coast import OVERTURE_RELEASE, TILE_CACHE, UTM_CRS, _font, topobathy_grid  # noqa: E402
 from terrain_maker.terrain.elevation_tiles import tile_dem  # noqa: E402
 from terrain_maker.terrain.hydrology.drained_lakes import drain_lake  # noqa: E402
 from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid  # noqa: E402
@@ -40,12 +42,14 @@ from terrain_maker.terrain.overture import download_overture  # noqa: E402
 from terrain_maker.terrain.road_styling import road_coverage  # noqa: E402
 from terrain_maker.terrain.scanned_maps import Sheet, contour_ink, load_sheets, paper_color, water_ink  # noqa: E402
 
-VIEW = (32.535, -117.365, 32.985, -116.925)   # the border to San Dieguito Lagoon
+VIEW = (32.535, -117.50, 32.985, -116.925)   # the border to San Dieguito Lagoon, and the canyons offshore
 DATA_BOX = (32.53, -117.46, 33.08, -116.45)   # what is downloaded: rivers and reservoirs reach past the view
 ELEV_SCALE = 1e-4
 EXAGGERATION = 3.0
 HEADING, PITCH = 0.0, 56.0
 LAND_TOP_M = 900.0
+SEA_DEEP_M, SEA_FAR = 1150.0, 0.13   # the depth and place in mako of the darkest water
+BAY_HALF_M, BAY_DEEP_M = 1600.0, 9.0  # water with no open circle this wide is bay, this deep at the most
 RIVER_M = 60.0
 RESERVOIR_KM2 = 0.1              # smaller ones are left as they are
 FILL_ABOVE_M = 2.3               # old water and marsh higher than any tide is taken as filled
@@ -129,6 +133,23 @@ def without_dams(dem, lakes, tf, pad_m=1800.0):
     return out, beds
 
 
+def depths(water, tf):
+    """Depth of the water (m): the surveyed floor of the ocean, and a gentle bowl in the bays.
+
+    The bays of today are dredged, so their surveyed floor says little about 1769.
+    """
+    floor = np.full(water.shape, np.nan, np.float32)
+    with rasterio.open(topobathy_grid()) as src:
+        reproject(rasterio.band(src, 1), floor, dst_transform=tf, dst_crs=UTM_CRS, dst_nodata=np.nan, resampling=Resampling.bilinear)
+    if np.isnan(floor[water]).any():
+        raise RuntimeError(f"The seafloor grid leaves {np.isnan(floor[water]).sum()} cells of water empty")
+    shore = ndimage.distance_transform_edt(np.pad(water, 1, mode="edge")).astype(np.float32)[1:-1, 1:-1] * tf.a
+    ocean = ndimage.distance_transform_edt(shore < BAY_HALF_M) * tf.a <= BAY_HALF_M
+    bay = BAY_DEEP_M * np.clip(shore / 600, 0, 1) ** 0.7
+    ocean = ndimage.gaussian_filter(ocean.astype(np.float32), 200 / tf.a)
+    return np.where(water, np.maximum(ocean * -floor + (1 - ocean) * bay, 0.3), 0).astype(np.float32)
+
+
 def near_streets(tf, shape):
     """How built-up the ground is, 0-1."""
     table = overture("transportation", "segment", ["geometry", "subtype", "class"], "streets")
@@ -139,7 +160,7 @@ def near_streets(tf, shape):
 
 
 def render(path, width, cell, samples):
-    dem, tf, _ = tile_dem(VIEW, 14 if cell < 14 else 13, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_coast_{cell:g}m.tif")
+    dem, tf, _ = tile_dem(VIEW, 14 if cell < 16 else 13, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_shore_{cell:g}m.tif")
     dem = np.nan_to_num(dem)
     masks, channels, mouth = habitat_layers(tf, dem.shape)
     water, lakes, river_lines = water_today(tf, dem.shape)
@@ -168,21 +189,23 @@ def render(path, width, cell, samples):
         lines += [shapely.get_coordinates(part) for part in getattr(line, "geoms", [line]) if part.length > 0]
     river_cover = road_coverage(lines, [max(RIVER_M, 1.3 * cell)] * len(lines), tf, dem.shape).astype(np.float32)
 
+    depth = depths(masks["water"], tf)
     layers = {key: ndimage.gaussian_filter(mask.astype(np.float32), 0.7) for key, mask in masks.items()}
     layers["flow"] = np.maximum(STREAM_OPACITY * streams(ground, wet, river_cover, tf), .8 * RIVER_OPACITY * river_cover * ~wet).astype(np.float32)
     layers["rivers"] = river_cover * wet
     layers["lines"] = road_coverage(channels, [max(14.0, 1.1 * cell)] * len(channels), tf, dem.shape).astype(np.float32)
-    layers["far"] = ndimage.gaussian_filter(np.clip(ndimage.distance_transform_edt(masks["water"]) * cell / SEA_REACH_M, 0, 1), 2).astype(np.float32)
+    layers["far"] = np.clip(depth / SEA_DEEP_M, 0, 1)
     gone = lakes | filled
     edge = ndimage.gaussian_filter(gone.astype(np.float32), 1.0)
     layers["trace"] = np.clip(4 * edge * (1 - edge), 0, 1) ** 2 * TRACE_OPACITY
     layers["veil"] = VEIL_OPACITY * edge
 
     def colors(z, water, flat, marsh, sand, channel, flow, rivers, lines, far, trace, veil):
-        out = plain(z, lines, rivers, flow, far, land_top_m=LAND_TOP_M, water=water, flat=flat, marsh=marsh, sand=sand, channel=channel) / 255
+        out = plain(z, lines, rivers, flow, far, land_top_m=LAND_TOP_M, sea_far=SEA_FAR, water=water, flat=flat, marsh=marsh, sand=sand, channel=channel) / 255
         part = np.clip(np.maximum(trace, veil), 0, 1)[..., None]
         return (np.clip(out * (1 - part) + TRACE_RGB * part, 0, 1) * 255).astype(np.uint8)
 
+    ground = np.where(masks["water"], np.minimum(ground, -depth), ground)
     terrain = terrain_from_grid(ground.astype(np.float32), tf, UTM_CRS, colors, layers, target_vertices=int(1.05 * dem.size),
                                 elevation_scale=ELEV_SCALE)
     center = tf * (dem.shape[1] / 2, dem.shape[0] / 2)
@@ -210,7 +233,7 @@ def compose(path):
     d = ImageDraw.Draw(poster)
     d.text((margin - px(12), px(90)), "SAN DIEGO, 1769", font=_font("InterDisplay-Bold.otf", px(330)), fill=INK)
     d.multiline_text((margin, poster.height - px(195)), "An approximation. Faint outlines show where today's reservoirs and filled shore are.\n"
-                     "Valleys: USGS surveys of 1901\N{EN DASH}03. Shore: U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN). Also Overture Maps, Terrain Tiles. "
+                     "Valleys: USGS surveys of 1901\N{EN DASH}03. Shore: U.S. Coast Survey 1851\N{EN DASH}52 (SFEI, SCCWRP, CSUN). Seafloor: USGS CoNED, today's. Also Overture Maps, Terrain Tiles. "
                      f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}.", font=_font("Inter-Regular.otf", px(44)), fill=MUTED, spacing=px(16))
     return poster
 
@@ -220,7 +243,7 @@ def main():
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_before_the_dams")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
     p.add_argument("--width", type=int, default=5000)
-    p.add_argument("--cell", type=float, default=12.0, help="Grid cell in metres")
+    p.add_argument("--cell", type=float, default=14.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
     args = p.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
