@@ -49,12 +49,15 @@ EXAGGERATION = 3.0
 HEADING, PITCH = 0.0, 56.0
 LAND_TOP_M = 620.0
 SEA_DEEP_M, SEA_FAR = 1150.0, 0.13   # the depth and place in mako of the darkest water
-# Where jetties and dredging have changed the floor off the bays: south, west, north, east
-DREDGED = [(32.615, -117.250, 32.690, -117.185), (32.745, -117.285, 32.770, -117.245)]
+# Where jetties, dredging and a sewer outfall have changed the floor, and over what distance (m) it is
+# smoothed there: south, west, north, east
+BUILT_ON = {(32.615, -117.250, 32.690, -117.185): 700, (32.745, -117.285, 32.770, -117.245): 700,
+            (32.659, -117.332, 32.683, -117.258): 220}
 NOISE_BELOW_M = 750.0            # the deepest floor is speckled by the sonar, and is smoothed
-BAY_HALF_M, BAY_DEEP_M = 1600.0, 9.0  # water with no open circle this wide is bay, this deep at the most
+BAY_HALF_M, BAY_DEEP_M = 2600.0, 9.0  # water with no open circle this wide is bay, this deep at the most
 RIVER_M = 60.0
 RESERVOIR_KM2 = 0.1              # smaller ones are left as they are
+TIDAL_BELOW_M = 10.0            # nothing the tide reached is under ground higher than this
 FILL_ABOVE_M = 2.3               # old water and marsh higher than any tide is taken as filled
 STREET_REACH_M, GRADING_M = 120.0, 90.0   # ground this near streets is smoothed over this distance
 STREET_KINDS = ("motorway", "trunk", "primary", "secondary", "tertiary", "residential", "living_street", "unclassified")
@@ -152,10 +155,11 @@ def depths(water, tf):
         return ndimage.gaussian_filter(np.where(water, floor, 0), sigma_m / tf.a) / np.maximum(part, 1e-3)
 
     move = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
-    boxes = [shapely.box(*move.transform(west, south), *move.transform(east, north)) for south, west, north, east in DREDGED]
-    dredged = ndimage.gaussian_filter(rasterize(boxes, out_shape=water.shape, transform=tf).astype(np.float32), 250 / tf.a)
     floor = np.nan_to_num(floor)
-    floor = floor * (1 - dredged) + smooth(700) * dredged
+    for (south, west, north, east), sigma_m in BUILT_ON.items():
+        box = shapely.box(*move.transform(west, south), *move.transform(east, north))
+        part = ndimage.gaussian_filter(rasterize([box], out_shape=water.shape, transform=tf).astype(np.float32), 250 / tf.a)
+        floor = floor * (1 - part) + smooth(sigma_m) * part
     deep = np.clip((-smooth(300) - NOISE_BELOW_M) / 150, 0, 1)
     floor = floor * (1 - deep) + smooth(300) * deep
     shore = ndimage.distance_transform_edt(np.pad(water, 1, mode="edge")).astype(np.float32)[1:-1, 1:-1] * tf.a
@@ -189,8 +193,11 @@ def render(path, width, cell, samples):
     sea = np.isin(low, np.unique(low[masks["water"]])) & (low > 0)
     masks["water"] |= sea & ~(masks["flat"] | masks["marsh"] | masks["sand"])
     ground = np.maximum(ground, 1.0)
+    # Creeks drawn up the hillsides keep the height of the ground
+    level = dem < TIDAL_BELOW_M
     for key, _, height, _ in HABITATS:
-        ground[masks[key]] = np.minimum(ground[masks[key]], 4.0) if height is None else height
+        here = masks[key] & level
+        ground[here] = np.minimum(ground[here], 4.0) if height is None else height
     wet = np.logical_or.reduce([masks[k] for k in ("water", "flat", "marsh", "sand")])
 
     # The San Diego River turned to its own mouth; the beds of the valleys replace lines across the lakes
@@ -205,6 +212,9 @@ def render(path, width, cell, samples):
     river_cover = road_coverage(lines, [max(RIVER_M, 1.3 * cell)] * len(lines), tf, dem.shape).astype(np.float32)
 
     depth = depths(masks["water"], tf)
+    # Along the rivers, slivers of water narrower than the line would break it into dots
+    broad = ndimage.binary_opening(masks["water"], iterations=max(1, round(RIVER_M / cell)))
+    masks["water"] &= broad | (river_cover == 0)
     layers = {key: ndimage.gaussian_filter(mask.astype(np.float32), 0.7) for key, mask in masks.items()}
     layers["flow"] = np.maximum(STREAM_OPACITY * streams(ground, wet, river_cover, tf), .8 * RIVER_OPACITY * river_cover * ~wet).astype(np.float32)
     layers["rivers"] = river_cover * wet
@@ -220,7 +230,7 @@ def render(path, width, cell, samples):
         part = np.clip(np.maximum(trace, veil), 0, 1)[..., None]
         return (np.clip(out * (1 - part) + TRACE_RGB * part, 0, 1) * 255).astype(np.uint8)
 
-    ground = np.where(masks["water"], np.minimum(ground, -depth), ground)
+    ground = np.where(masks["water"] & level, np.minimum(ground, -depth), ground)
     terrain = terrain_from_grid(ground.astype(np.float32), tf, UTM_CRS, colors, layers, target_vertices=int(1.05 * dem.size),
                                 elevation_scale=ELEV_SCALE)
     center = tf * (dem.shape[1] / 2, dem.shape[0] / 2)
