@@ -314,7 +314,7 @@ def compose(path):
     row, col = np.mgrid[:poster.height, :poster.width]
     away = np.hypot(col - x, row - y) / k
     halo = 0.75 * np.exp(-(away / (2.2 * POINT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * POINT_R)) ** 2)
-    light = np.maximum(halo, np.clip(POINT_R + 0.5 - away, 0, 1))
+    light = np.clip(np.maximum(halo, POINT_R + 0.5 - away), 0, 1)
     poster.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
     d = ImageDraw.Draw(poster)
     d.text((margin - px(12), px(90)), "SAN DIEGO, 1904", font=font("Display-Bold", 350), fill=INK)
