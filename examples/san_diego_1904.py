@@ -40,10 +40,13 @@ from terrain_maker.terrain.scanned_maps import (  # noqa: E402
 DATA_DIR = project_root / "data" / "san_diego_1904"
 SCANS = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Maps/HistoricalTopo/GeoTIFF/CA/"
 # Early printings: later ones of the same edition add streets and buildings from 1930
-SHEETS = {"CA_La Jolla_297910_1903_62500_geo.tif": (32.75, -117.25, 33.00, -117.00),
-          "CA_San Diego_298878_1904_62500_geo.tif": (32.50, -117.25, 32.75, -117.00)}
-BBOX = (32.60, -117.27, 32.88, -116.99)       # everything the sheets need for matching
-VIEW = (32.655, -117.244, 32.845, -117.012)   # what is drawn: Coronado to Mission Trails
+# The frames are at 117.25 W, but the surveyors drew the coast on past them, to the edge of the paper
+SHEETS = {"CA_La Jolla_297910_1903_62500_geo.tif": (32.75, -117.2885, 33.00, -117.00),
+          "CA_San Diego_298878_1904_62500_geo.tif": (32.50, -117.2875, 32.75, -117.00)}
+BBOX = (32.60, -117.38, 32.90, -116.99)       # everything the sheets need for matching
+VIEW = (32.650, -117.338, 32.868, -117.012)   # what is drawn: open ocean to Mission Trails
+FRAME_WEST = -117.249
+PAPER_EDGE_M = 500.0         # the scans fade into open ocean over this distance
 MATCH_CELL_M = 8.0
 ELEV_SCALE = 1e-4
 EXAGGERATION = 3.0
@@ -61,14 +64,15 @@ WATER_SEEDS = [(32.655, -117.20), (32.72, -117.205), (32.7279, -117.1859), (32.6
 HEADING, PITCH = 0.0, 56.0
 BG, INK, MUTED = (12, 11, 14), (240, 232, 214), (172, 164, 148)
 
-# Title, note, latitude, longitude, height (m), and where the text goes, as a share of the picture
+# Then, now, latitude, longitude, height (m), and the latitude and longitude of the text (None: above the map)
 LABELS = [
-    ("False Bay", "Mission Bay today,\ndredged from 1946\ninto a park with\nman-made islands.", 32.7775, -117.2235, 0, (0, .16)),
-    ("Tidal flats", "The airport today,\non fill dredged\nfrom the bay.", 32.7335, -117.188, 0, (0, .42)),
-    ("Open water", "Harbor Island today,\nbuilt in 1961.", 32.7245, -117.205, 0, (0, .57)),
-    ("Spanish Bight", "Filled in during\nWorld War II, joining\nCoronado to\nNorth Island.", 32.6965, -117.1937, 0, (0, .69)),
-    ("Cowles Mountain", "Mission Trails today", 32.8125, -117.0312, 485, (.80, -.075)),
+    ("False Bay", "Mission Bay today", 32.7775, -117.2235, 0, (32.796, -117.333)),
+    ("Tidal flats", "The airport today", 32.7335, -117.188, 0, (32.757, -117.333)),
+    ("Open water", "Harbor Island today", 32.7245, -117.205, 0, (32.718, -117.333)),
+    ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, 0, (32.6715, -117.2185)),
+    ("Cowles Mountain", "Mission Trails today", 32.8125, -117.0312, 485, None),
 ]
+MAP_INK = (28, 22, 27)
 
 
 def sheets():
@@ -92,7 +96,7 @@ def fit_survey(scans):
         Function giving how far the survey must move, (east, north) in metres, on any grid; and the
         land made since 1904 and today's water, as masks on the grid of the transform.
     """
-    dem, tf, _ = tile_dem(BBOX, 14, UTM_CRS, MATCH_CELL_M, TILE_CACHE, path=DATA_DIR / "match_dem.tif")
+    dem, tf, _ = tile_dem(BBOX, 14, UTM_CRS, MATCH_CELL_M, TILE_CACHE, path=DATA_DIR / "match_dem_wide.tif")
     rgb = load_sheets(scans, tf, dem.shape, UTM_CRS)
     shifts = measure_shifts(contour_ink(rgb, paper_color(rgb)), dem, tf)
     move, rms = fit_shift(shifts, tf, dem.shape)
@@ -102,6 +106,9 @@ def fit_survey(scans):
     cells = [~tf * to_utm.transform(lon, lat) for lat, lon in WATER_SEEDS]
     # The printed frame of the sheets has ink of its own
     inside = ndimage.binary_erosion(np.isfinite(rgb).all(axis=2), iterations=3)
+    # Past the frame the drawn coastline has gaps, and no bay has been filled there: leave it out
+    col, row = np.meshgrid(np.arange(dem.shape[1]) + 0.5, np.arange(dem.shape[0]) + 0.5)
+    inside &= Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True).transform(*(tf * (col, row)))[0] > FRAME_WEST
     water, marsh = mapped_water(water_ink(rgb, paper_color(rgb)), [(int(r), int(c)) for c, r in cells], MATCH_CELL_M, inside)
     now = rasterize(todays_water(), out_shape=dem.shape, transform=tf).astype(bool)
     # Slivers narrower than the survey's own error say nothing
@@ -116,7 +123,7 @@ def fit_survey(scans):
 def todays_water():
     """Today's ocean and bays, as UTM polygons."""
     table = download_overture(BBOX, "base", "water", ["geometry", "subtype"], OVERTURE_RELEASE,
-                              DATA_DIR / f"water_{OVERTURE_RELEASE}.parquet")
+                              DATA_DIR / f"water_wide_{OVERTURE_RELEASE}.parquet")
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     return [shapely.transform(shapely.make_valid(shapely.from_wkb(w["geometry"])),
                               lambda a: np.column_stack(to_utm.transform(*a.T)))
@@ -129,15 +136,26 @@ def render(path, width, cell, samples, style):
     to_utm = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True)
     south, west, north, east = VIEW
     (x0, y0), (x1, y1) = to_utm.transform(west, south), to_utm.transform(east, north)
-    big, tf, _ = tile_dem(BBOX, 14, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_{cell:g}m.tif")
+    big, tf, _ = tile_dem(BBOX, 14, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_wide_{cell:g}m.tif")
     (c0, r0), (c1, r1) = (~tf * p for p in ((x0, y1), (x1, y0)))
     dem = np.maximum(big[int(r0):int(r1), int(c0):int(c1)], 0)
     tf = tf * Affine.translation(int(c0), int(r0))
     rgb = load_sheets(scans, tf, dem.shape, UTM_CRS, move(tf, dem.shape))
-    if np.isnan(rgb).any():
-        raise RuntimeError(f"The sheets leave {np.isnan(rgb).any(axis=2).mean():.1%} of the view empty")
+    empty = np.isnan(rgb).any(axis=2)
+    if (empty & (dem > 5)).any():
+        raise RuntimeError(f"The sheets leave {(empty & (dem > 5)).sum() * cell ** 2 / 1e6:.2f} km2 of land empty")
     # Same clean paper on both sheets, and slightly stronger ink
-    rgb = np.clip(rgb / paper_color(rgb, cells=round(3200 / cell)), 0, 1) ** 1.8 * PAPER_RGB
+    paper = paper_color(rgb, cells=round(3200 / cell))
+    # The margins are stained in patches: over the sea there, follow the paper more closely
+    col, _ = np.meshgrid(np.arange(dem.shape[1]) + 0.5, np.arange(dem.shape[0]))
+    margin = np.clip((to_utm.transform(FRAME_WEST, south)[0] - (tf.c + col * cell)) / PAPER_EDGE_M, 0, 1)
+    margin = (margin * ndimage.gaussian_filter((dem <= 0).astype(np.float32), 100 / cell))[..., None]
+    paper = paper * (1 - margin) + paper_color(rgb, cells=round(500 / cell), step=max(2, round(80 / cell))) * margin
+    rgb = np.clip(rgb / paper, 0, 1) ** 1.8
+    # West of the paper there is only ocean: blank paper, which the scans fade into
+    drawn = np.clip(ndimage.distance_transform_edt(~empty) * cell / PAPER_EDGE_M, 0, 1)[..., None]
+    drawn = np.maximum(drawn, np.clip(dem, 0, 1)[..., None] * ~empty[..., None])
+    rgb = (np.where(empty[..., None], 1, rgb) * drawn + (1 - drawn)) * PAPER_RGB
 
     def on_grid(mask):
         """A mask of the matching grid, with soft edges, on this one."""
@@ -175,8 +193,8 @@ def render(path, width, cell, samples, style):
     terrain = terrain_from_grid(dem, tf, UTM_CRS, colors, layers, target_vertices=int(1.05 * dem.size),
                                 elevation_scale=ELEV_SCALE)
     across = dem.shape[1] * cell
-    return render_perspective(terrain, path, width, round(width * 0.92), look_at=((x0 + x1) / 2, (y0 + y1) / 2),
-                              heading=HEADING, pitch=PITCH, distance=2.45 * across, focal_length=74,
+    return render_perspective(terrain, path, width, round(width * 0.8), look_at=((x0 + x1) / 2, (y0 + y1) / 2),
+                              heading=HEADING, pitch=PITCH, distance=2.35 * across, focal_length=74,
                               height_scale=EXAGGERATION / (cell * 100 * ELEV_SCALE), samples=samples,
                               sun_elevation=36, sun_azimuth=305, sun_intensity=.10, sky_strength=.17,
                               boundary_extension=True)
@@ -191,7 +209,7 @@ def compose(path):
     rows, cols = np.flatnonzero(solid.any(axis=1)), np.flatnonzero(solid.any(axis=0))
     top, left = rows[0], cols[0]
     image = image.crop((left, top, cols[-1] + 1, rows[-1] + 1))
-    k = image.width / 3560          # everything is laid out on a page 4500 wide
+    k = image.width / 4200          # everything is laid out on a page 4400 wide
 
     def px(v):
         return round(v * k)
@@ -199,28 +217,33 @@ def compose(path):
     def font(name, size):
         return _font(f"Inter{name}.otf", px(size))
 
-    w, margin, head, foot = px(4500), px(150), px(900), px(400)
-    at_x = w - margin - image.width
-    poster = Image.new("RGB", (w, head + image.height + foot), BG)
+    margin, head, foot = px(100), px(800), px(310)
+    at_x = margin
+    poster = Image.new("RGB", (image.width + 2 * margin, head + image.height + foot), BG)
     poster.paste(image, (at_x, head), Image.fromarray(solid[top:rows[-1] + 1, left:cols[-1] + 1]))
     veil = Image.new("RGBA", poster.size)
     d = ImageDraw.Draw(veil)
-    for title, note, lat, lon, height, (tx, ty) in LABELS:
+    bold, light = font("-SemiBold", 74), font("-Regular", 54)
+    for title, note, lat, lon, height, at in LABELS:
         x, y = view.lonlat(lon, lat, height * ELEV_SCALE) + (at_x - left, head - top)
-        tx, ty = max(margin, tx * w), head + ty * image.height
-        end = d.textbbox((tx, ty), title, font=font("-SemiBold", 66))[2]
-        start = (end + px(24), ty + px(42)) if x > end else (x, ty + px(160))   # beside the title, or under the note
-        d.line([start, (x, y)], fill=(25, 15, 10, 150), width=px(12))
-        d.line([start, (x, y)], fill=(*INK, 235), width=px(5))
-        d.ellipse([x - px(14), y - px(14), x + px(14), y + px(14)], fill=(*INK, 255), outline=(40, 25, 15, 255), width=px(4))
-        d.text((tx, ty), title, font=font("-SemiBold", 66), fill=INK)
-        d.multiline_text((tx, ty + px(80)), note, font=font("-Regular", 50), fill=MUTED, spacing=px(12))
+        if at is None:
+            tx, ty, ink = x - d.textlength(title, font=bold) / 2, head - px(260), INK
+            start = (x, ty + px(160))
+        else:
+            (tx, ty), ink = view.lonlat(at[1], at[0], 0) + (at_x - left, head - top), MAP_INK
+            start = (d.textbbox((tx, ty), title, font=bold)[2] + px(22), ty + px(48))
+            if x < start[0]:          # the text is below the place
+                start = (x, ty - px(8))
+        d.line([start, (x, y)], fill=(*ink, 190), width=px(5))
+        d.ellipse([x - px(13), y - px(13), x + px(13), y + px(13)], fill=(*INK, 255), outline=(*MAP_INK, 255), width=px(5))
+        d.text((tx, ty), title, font=bold, fill=ink)
+        d.text((tx, ty + px(88)), note, font=light, fill=ink if at else MUTED)
     poster.paste(veil, mask=veil)
     d = ImageDraw.Draw(poster)
-    d.text((margin - px(12), px(130)), "SAN DIEGO, 1904", font=font("Display-Bold", 350), fill=INK)
-    d.multiline_text((margin, px(545)), "The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
+    d.text((margin - px(12), px(90)), "SAN DIEGO, 1904", font=font("Display-Bold", 350), fill=INK)
+    d.multiline_text((margin, px(500)), "The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
                      "About 17,700 people lived here in 1900.", font=font("-Light", 84), fill=INK, spacing=px(22))
-    y = poster.height - px(290)
+    y = poster.height - px(225)
     now, then = (tuple(int(v) for v in np.array(t) * (199, 201, 189)) for t in TINTS[style])
     box = (margin, y, margin + px(120), y + px(66))
     d.rectangle(box, fill=then)
@@ -238,8 +261,8 @@ def compose(path):
         if x != margin:
             d.rectangle([x, y, x + px(120), y + px(66)], fill=now)
         d.text((x + px(155), y + px(33)), text, font=font("-SemiBold", 56), fill=INK, anchor="lm")
-    d.text((margin, y + px(125)), f"Map: USGS La Jolla (1903) and San Diego (1904, reprinted 1908), surveyed 1901\N{EN DASH}02, moved about "
-           f"260 m to fit today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}. Data: Terrain Tiles, Overture Maps.",
+    d.text((margin, y + px(100)), f"Map: USGS La Jolla (1903) and San Diego (1904, reprinted 1908), surveyed 1901\N{EN DASH}02, moved about "
+           f"270 m to fit today's terrain. Heights \N{MULTIPLICATION SIGN}{EXAGGERATION:g}. Data: Terrain Tiles, Overture Maps.",
            font=font("-Regular", 42), fill=MUTED)
     return poster
 
@@ -248,8 +271,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_1904")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
-    p.add_argument("--width", type=int, default=4500)
-    p.add_argument("--cell", type=float, default=7.0, help="Grid cell in metres")
+    p.add_argument("--width", type=int, default=5000)
+    p.add_argument("--cell", type=float, default=8.5, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
     p.add_argument("--made", choices=list(TINTS), default="line", help="How to show land that was water or marsh")
     args = p.parse_args()
