@@ -55,7 +55,8 @@ HABITATS = [
 RIVERS = ("San Diego River", "Sweetwater River", "Otay River", "Tijuana River", "Río Tijuana")
 RIVER_M = 75.0                   # drawn width
 # The San Diego River of 1851 (sheet, and the longitude west of which today's river is the later channel)
-MOVED_SHEET, OLD_BED_LON = "T333", -117.2000
+MOVED_SHEET, OLD_BED_SHEET, OLD_BED_LON = "T333", "T363", -117.2000
+OLD_BED_NORTH = 3625000.0        # UTM; the sheet's other river channel, Tecolote Creek, is north of this
 LAND_LOW, LAND_HIGH = np.array([.115, .085, .15]), np.array([.40, .30, .42])
 BG, INK, MUTED = (9, 7, 13), (250, 240, 228), (176, 160, 178)
 LABELS = [
@@ -65,6 +66,21 @@ LABELS = [
     ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, (0, .425)),
     ("Tijuana Estuary", "Still a marsh today", 32.556, -117.122, (0, .80)),
 ]
+
+
+def old_bed(channels, marsh, start):
+    """One line down the middle of the old bed's traced pieces, from start to the marsh of False Bay."""
+    bed = shapely.union_all(channels)
+    x0, y0, x1, y1 = bed.bounds
+    line = [start]
+    for x in np.arange(x1 - 30, x0, -60.0):
+        across = shapely.intersection(bed, shapely.LineString([(x, y0 - 10), (x, y1 + 10)]))
+        if not across.is_empty:
+            line.append((x, across.centroid.y))
+    west = shapely.union_all([m for m in marsh if m.centroid.x < x0])
+    end = shapely.get_coordinates(shapely.shortest_line(shapely.Point(line[-1]), west))[1]
+    toward = end - np.array(line[-1])
+    return np.vstack([line, end, end + toward / max(np.hypot(*toward), 1.0) * 150])
 
 
 def rivers():
@@ -108,23 +124,29 @@ def habitat_layers(tf, shape):
     moved = (kind == "Fluvial") & (sheet == MOVED_SHEET)
     if not moved.any():
         raise RuntimeError(f"No river channel on sheet {MOVED_SHEET}")
-    # What the river's later bed crossed was marsh
-    primary = np.where(moved, "Vegetated", primary)
+    primary = np.where(moved, "Later bed", primary)
     masks = {}
     for key, names, _, _ in HABITATS:
         chosen = shapes[np.isin(primary, [name for name, _ in names])]
         if not len(chosen):
             raise RuntimeError(f"The survey has no {key} here")
         masks[key] = rasterize(list(chosen), out_shape=shape, transform=tf).astype(bool)
+    # What the river's later bed crossed was marsh where marsh is on both sides, and dry land elsewhere
+    later = rasterize(list(shapes[moved]), out_shape=shape, transform=tf).astype(bool)
+    masks["marsh"] |= later & ndimage.binary_closing(masks["marsh"], iterations=round(150 / tf.a))
     lines, _ = read("SoCalTSheets_Channel_Lines", ["Primary_1"])
     lines = [shapely.get_coordinates(part) for line in lines for part in getattr(line, "geoms", [line])]
-    return masks, [xy for xy in lines if len(xy) > 1]
+    bed = shapes[(kind == "Fluvial") & (sheet == OLD_BED_SHEET) & (shapely.get_y(shapely.centroid(shapes)) < OLD_BED_NORTH)]
+    if not len(bed):
+        raise RuntimeError(f"No old river bed on sheet {OLD_BED_SHEET}")
+    marsh = shapes[(primary == "Vegetated") & (sheet == OLD_BED_SHEET)]
+    return masks, [xy for xy in lines if len(xy) > 1], (bed, marsh)
 
 
 def render(path, width, cell, samples):
     south, west, north, east = VIEW
     dem, tf, _ = tile_dem(VIEW, 14 if cell < 14 else 13, UTM_CRS, cell, TILE_CACHE, path=DATA_DIR / f"dem_{cell:g}m.tif")
-    masks, channels = habitat_layers(tf, dem.shape)
+    masks, channels, (bed, marsh) = habitat_layers(tf, dem.shape)
     # Outside the survey's shapes, whatever is at sea level and joins its open water is sea
     low, _ = ndimage.label((dem <= 0.5) | masks["water"])
     sea = np.isin(low, np.unique(low[masks["water"]])) & (low > 0)
@@ -139,7 +161,11 @@ def render(path, width, cell, samples):
     for key in masks:
         print(f"{key}: {masks[key].sum() * cell ** 2 / 1e6:.1f} km2")
     layers = {key: ndimage.gaussian_filter(mask.astype(np.float32), 0.7) for key, mask in masks.items()}
-    layers["rivers"] = road_coverage(flow := rivers(), [RIVER_M] * len(flow), tf, dem.shape).astype(np.float32)
+    flow = rivers()
+    x, y = Transformer.from_crs("EPSG:4326", UTM_CRS, always_xy=True).transform(OLD_BED_LON, 32.760)
+    ends = np.vstack([line[[0, -1]] for line in flow])
+    flow.append(old_bed(bed, marsh, ends[np.argmin(np.hypot(ends[:, 0] - x, ends[:, 1] - y))]))
+    layers["rivers"] = road_coverage(flow, [RIVER_M] * len(flow), tf, dem.shape).astype(np.float32)
     layers["lines"] = road_coverage(channels, [max(14.0, 1.1 * cell)] * len(channels), tf, dem.shape).astype(np.float32)
 
     def colors(z, lines, rivers, **cover):

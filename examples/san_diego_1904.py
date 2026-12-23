@@ -220,7 +220,7 @@ def compose(path):
     d.multiline_text((margin, px(545)), "The government survey of 1901\N{EN DASH}02, laid over the ground as it is today.\n"
                      "About 17,700 people lived here in 1900.", font=font("-Light", 84), fill=INK, spacing=px(22))
     y = poster.height - px(290)
-    now, then = (tuple(int(v) for v in np.array(t) * PAPER_RGB * 235) for t in TINTS[style])
+    now, then = (tuple(int(v) for v in np.array(t) * (199, 201, 189)) for t in TINTS[style])
     box = (margin, y, margin + px(120), y + px(66))
     d.rectangle(box, fill=then)
     if style == "hatch":
