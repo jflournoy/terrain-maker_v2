@@ -281,7 +281,7 @@ def close_gaps(lines, longest):
     return lines + [ends[[i, j]] for i, j in enumerate(away.argmin(axis=1)) if 0 < away[i, j] <= longest]
 
 
-def meet_today(old, today, road_m, frame, longest=17.0):
+def meet_today(old, today, road_m, frame, longest=9.0):
     """old, with each loose end that stops short of today's road, by up to longest widths, carried on to it.
 
     Ends near the edge of the frame are left: there the road goes on.
@@ -377,19 +377,27 @@ def render_close_up(name, features, path, width, samples, cells):
     beyond = shapely.LineString(route).buffer(25)   # the route already draws the road's own pieces along it
     for i in features.road_index.query(outline):
         if stretch.road in features.tags[i]:
-            split.extend(clip(shapely.difference(features.lines[i], beyond)))
+            split.append(shapely.difference(features.lines[i], beyond))
         else:
             others.extend(clip(features.lines[i]))
     river = [xy for line in features.rivers.get(stretch.river, []) for xy in clip(line)]
     if stretch.river and not river:
         raise RuntimeError(f"No {stretch.river} near {stretch.title}")
     road_m = max(chord / 130, 2.2 * cell)
-    # The other side of a divided road counts where it is long, or runs between the route and the frame or itself
+    # Pieces of the same road off the route count where they are long, as the other side of a divided road
+    # is, or carry the road on past the route's ends to the frame; the rest are scraps
     if split:
-        split = shapely.line_merge(shapely.union_all([shapely.LineString(xy) for xy in split]))
-        on = shapely.union_all([shapely.LineString(xy) for xy in main])
-        split = [shapely.get_coordinates(g) for g in getattr(split, "geoms", [split]) if g.length > 18 * road_m
-                 or all(min(p.distance(on), p.distance(frame.exterior)) < 1.5 * road_m for p in map(shapely.Point, (g.coords[0], g.coords[-1])))]
+        whole = shapely.line_merge(shapely.union_all(split))
+        split = [xy for g in getattr(whole, "geoms", [whole]) if not g.is_empty for xy in clip(g)]
+        on = max((shapely.LineString(xy) for xy in main), key=lambda line: line.length)
+        tips = [shapely.Point(on.coords[k]) for k in (0, -1)]
+
+        # Pieces that touch are one group: past its end the road may fork into two sides
+        groups = shapely.union_all([shapely.LineString(xy).buffer(0.5 * road_m) for xy in split])
+        onward = [g for g in getattr(groups, "geoms", [groups]) if min(g.distance(tip) for tip in tips) < road_m
+                  and g.distance(frame.exterior) < 3 * road_m]
+        split = [xy for xy in split if shapely.length(shapely.LineString(xy)) > 18 * road_m
+                 or any(g.contains(shapely.Point(xy[0])) for g in onward)]
         # Whichever side stops first is joined to the one that goes on
         joined = meet_today(split, main, road_m, frame)
         main = (meet_today(main, split, road_m, frame) if split else main) + joined
