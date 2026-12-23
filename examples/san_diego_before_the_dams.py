@@ -258,7 +258,7 @@ def main():
     p.add_argument("--output-dir", type=Path, default=project_root / "output" / "san_diego_before_the_dams")
     p.add_argument("--compose-only", action="store_true", help="Lay out the last render again")
     p.add_argument("--width", type=int, default=5000)
-    p.add_argument("--cell", type=float, default=14.0, help="Grid cell in metres")
+    p.add_argument("--cell", type=float, default=17.0, help="Grid cell in metres")
     p.add_argument("--samples", type=int, default=48)
     args = p.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
