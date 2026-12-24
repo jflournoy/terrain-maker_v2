@@ -150,17 +150,17 @@ def lay_bands(image, lines, width, opacity, *, color=(255, 255, 255), shadow=0.0
     cap, join = ("round", "round") if round_ends else ("flat", "mitre")
     mask = Image.new("L", (image.width * fine, image.height * fine))
     pen = ImageDraw.Draw(mask)
-    for line in lines:
-        line = shapely.LineString(np.array(line) * fine).simplify(0.8 * fine)
-        band = line.buffer(width * fine / 2, cap_style=cap, join_style=join, mitre_limit=2)
-        if hollow:
-            band = band.difference(line.buffer(hollow * fine / 2, cap_style=cap, join_style=join, mitre_limit=2))
-        if band.is_empty:     # shorter than a pixel
-            continue
-        for part in getattr(band, "geoms", [band]):
-            pen.polygon(shapely.get_coordinates(part.exterior).ravel().tolist(), fill=255)
-            for hole in part.interiors:
-                pen.polygon(shapely.get_coordinates(hole).ravel().tolist(), fill=0)
+    paths = [shapely.LineString(np.array(line) * fine).simplify(0.8 * fine) for line in lines]
+
+    def band(wide):
+        # As one shape, so that lines that meet have no seams between them
+        return shapely.union_all(shapely.buffer(paths, wide * fine / 2, cap_style=cap, join_style=join, mitre_limit=2))
+
+    shape = shapely.difference(band(width), band(hollow)) if hollow else band(width)
+    for part in shapely.get_parts(shape):
+        pen.polygon(shapely.get_coordinates(part.exterior).ravel().tolist(), fill=255)
+        for hole in part.interiors:
+            pen.polygon(shapely.get_coordinates(hole).ravel().tolist(), fill=0)
     mask = mask.resize(image.size, Image.BOX)
     if shadow:
         soft = mask.filter(ImageFilter.GaussianBlur(0.7 * width))

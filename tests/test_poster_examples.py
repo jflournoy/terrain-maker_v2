@@ -47,3 +47,35 @@ def test_grid_finds_the_place_it_was_asked_for():
     row, col, inside = grid.locate(np.array([x, x - 9e5]), np.array([y, y]))
     assert (row[0], col[0]) == (17, 42)
     assert inside.tolist() == [True, False]
+
+
+@pytest.fixture
+def road_lines():
+    pytest.importorskip("networkx")
+    pytest.importorskip("pyarrow")
+    import road_lines
+
+    return road_lines
+
+
+def test_gaps_are_closed_onward_and_not_across_to_the_twin(road_lines):
+    halves = [np.array([[x, y], [x + 50.0, y], [x + 100.0, y]]) for x in (0.0, 120.0) for y in (0.0, 5.0)]
+    links = road_lines.close_gaps(halves, 40)[4:]
+    assert links and all(abs(b[0] - a[0]) == 20 for a, b in links)
+
+
+def test_an_old_road_lies_on_todays_only_where_they_share_the_ground(road_lines):
+    today = [np.array([[0.0, 0.0], [2000.0, 0.0]])]
+    old = np.array([[0.0, 8.0], [1000.0, 8.0], [2000.0, 600.0]])
+    settled = road_lines.settle(old, today, 10.0)
+    np.testing.assert_allclose(settled[settled[:, 0] < 900, 1], 0, atol=0.1)
+    far = settled[settled[:, 0] > 1200]
+    np.testing.assert_allclose(far[:, 1], 8 + (far[:, 0] - 1000) * 0.592, atol=1.0)
+
+
+def test_an_old_road_stops_where_it_meets_todays(road_lines):
+    import shapely
+
+    frame, today = shapely.box(-1000, -1000, 1000, 1000), [np.array([[-1000.0, 0.0], [1000.0, 0.0]])]
+    line = road_lines.stop_at(np.array([[0.0, 500.0], [0.0, 100.0], [0.0, -20.0]]), today, 10.0, frame)
+    np.testing.assert_allclose(line[[0, -1]], [[0, 500], [0, 4.5]])

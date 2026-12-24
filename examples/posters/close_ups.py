@@ -13,7 +13,7 @@ from scipy import ndimage
 from mountain_roads import COLORS
 from poster_style import lay_bands
 from region import HEIGHT_UNIT, TILE_CACHE, UTM, Grid, lonlat, utm
-from road_lines import carry_on, close_gaps, merged, one_line, union
+from road_lines import as_one, carry_on, close_gaps, merged, one_line, settle, stop_at, union
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
 from terrain_maker.terrain.elevation_tiles import bbox_tiles, tile_block
 from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
@@ -25,7 +25,7 @@ NEW_RGB, OLD_RGB, OLD_EDGE_RGB = (255, 253, 248), (14, 12, 16), (255, 253, 248)
 NEW_OPACITY, OLD_OPACITY, OLD_EDGE_OPACITY = 0.76, 0.62, 0.7
 # Widths as shares of road_m. Today's road is the thinner and lies on top, so where the two share the
 # ground it shows as a white line inside a dark one, and neither has to be moved
-NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH = 0.66, 1.18, 1.44
+NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH = 0.60, 1.28, 1.52
 
 
 class Stretch(NamedTuple):
@@ -116,7 +116,8 @@ def render_close_up(stretch, system, path, width, samples, cells):
     route = system.route(stretch.road, stretch.start, stretch.end)
     block = Block(route, stretch, cells)
     today, others = roads_today(block, route, stretch, system)
-    old = road_before(block, today, stretch, system)
+    drawn = as_one(today, block.road_m)
+    old = road_before(block, drawn, stretch, system)
     layers = {**water_cover(block, stretch, system), "others": block.grid.lines(others, 0.28 * block.road_m)}
     ground = grade_roads(block.dem, block.grid.tf, today, width_m=0.5 * block.road_m, shoulder_m=0.6 * block.road_m,
                          max_cut_m=8)
@@ -129,12 +130,11 @@ def render_close_up(stretch, system, path, width, samples, cells):
                               distance=2.6 * block.width + lift / np.sin(tilt), focal_length=74,
                               exaggeration=EXAGGERATION, samples=samples, sun_elevation=34, sun_azimuth=300,
                               sun_intensity=.10, sky_strength=.17, boundary_extension=True)
-    whole = [shapely.get_coordinates(line) for line in merged(union(close_gaps(today, 3 * block.road_m)))]
     x = np.array([block.width / 2, block.width / 2 + block.road_m])
     ends = view.xyz(x, [block.depth / 2] * 2, [middle * HEIGHT_UNIT] * 2)
     path.with_suffix(".roads.json").write_text(json.dumps({
         "width": float(np.hypot(*(ends[1] - ends[0]))),
-        "old": in_picture(old, view, ground, block), "today": in_picture(whole, view, ground, block)}))
+        "old": in_picture(old, view, ground, block), "today": in_picture(drawn, view, ground, block)}))
 
 
 def roads_today(block, route, stretch, system):
@@ -185,17 +185,15 @@ def road_before(block, today, stretch, system):
         old = one_line(old, today, road_m)
     if not old:
         raise RuntimeError(f"No {stretch.old} near {stretch.title}")
+    old = [stop_at(settle(xy, today, road_m), today, road_m, block.frame) for xy in old]
     return carry_on(old, today, road_m, block.frame)
 
 
 def without_scraps(lines, shortest):
-    """The lines that are long enough, or join others at both ends."""
-    ends = np.array([np.round(line.coords[k], 1) for line in lines for k in (0, -1)])
-
-    def joins(line):
-        return all((ends == np.round(line.coords[k], 1)).all(axis=1).sum() > 1 for k in (0, -1))
-
-    return [shapely.get_coordinates(line) for line in lines if joins(line) or line.length > shortest]
+    """The lines, without those that touch no others and are short."""
+    groups = shapely.get_parts(shapely.union_all(shapely.buffer(lines, 1.0)))
+    large = [group for group in groups if np.hypot(*np.subtract(group.bounds[2:], group.bounds[:2])) > shortest]
+    return [shapely.get_coordinates(line) for line in lines if any(group.intersects(line) for group in large)]
 
 
 def water_cover(block, stretch, system):
@@ -239,10 +237,13 @@ def finished_close_up(path):
     def lit(color):
         return Image.fromarray(np.clip(np.array(color) * relief, 0, 255).astype(np.uint8))
 
+    land = image.copy()
     new, old, edge = (share * roads["width"] for share in (NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH))
     lay_bands(image, roads["today"], 1.2 * new, 0.0, shadow=0.5)      # its shadow only, under the old road
-    lay_bands(image, roads["old"], edge, OLD_EDGE_OPACITY, color=lit(OLD_EDGE_RGB), hollow=old)
-    lay_bands(image, roads["old"], old, OLD_OPACITY, color=OLD_RGB)
+    lay_bands(image, roads["old"], edge, OLD_EDGE_OPACITY, color=lit(OLD_EDGE_RGB), hollow=old, round_ends=True)
+    lay_bands(image, roads["old"], old, OLD_OPACITY, color=OLD_RGB, round_ends=True)
+    # On the land itself rather than on the dark band, so that its white is the same all along
+    lay_bands(image, roads["today"], new, 1.0, color=land)
     lay_bands(image, roads["today"], new, NEW_OPACITY, color=lit(NEW_RGB))
     image = image.crop((left, top, left + ground.width, top + ground.height))
     image.putalpha(ground.getchannel("A"))

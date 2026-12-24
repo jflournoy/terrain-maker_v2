@@ -6,6 +6,8 @@ A line is an (n, 2) array. road_m is the width at which roads are drawn, which s
 import networkx as nx
 import numpy as np
 import shapely
+import shapely.ops
+from scipy import ndimage
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
@@ -104,12 +106,21 @@ def merged(shape):
 
 
 def close_gaps(lines, longest):
-    """The lines, with straight links from loose ends to the nearest end of another line, if that near."""
+    """The lines, with straight links from loose ends to the nearest line end that lies onward, if that near.
+
+    Onward, because the end nearest to a one-way road's end is often that of its twin beside it.
+    """
     ends = np.array([line[k] for line in lines for k in (0, -1)])
-    away = cdist(ends, ends)
+    onward = np.array([line[k] - line[inner] for line in lines
+                       for k, inner in ((0, min(3, len(line) - 1)), (-1, -min(4, len(line))))])
+    onward /= np.maximum(np.hypot(*onward.T), 1e-9)[:, None]
+    step = ends[None] - ends[:, None]
+    away = np.hypot(*np.moveaxis(step, 2, 0))
+    ahead = (step * onward[:, None]).sum(axis=2) > 0.5 * away
     own = np.arange(len(ends)) // 2
-    away[own[:, None] == own[None]] = np.inf
-    return [*lines, *(ends[[i, j]] for i, j in enumerate(away.argmin(axis=1)) if 0 < away[i, j] <= longest)]
+    loose = ~((away == 0) & (own[:, None] != own[None])).any(axis=1)
+    away[~ahead | (own[:, None] == own[None])] = np.inf
+    return [*lines, *(ends[[i, j]] for i, j in enumerate(away.argmin(axis=1)) if loose[i] and away[i, j] <= longest)]
 
 
 def carry_on(lines, roads, road_m, frame, longest=9.0):
@@ -167,3 +178,60 @@ def farthest_apart(graph, points, nodes):
         away = nx.single_source_dijkstra_path_length(graph, first, weight="weight")
         last = max((i for i in nodes if i in away), key=away.get)
     return first, last
+
+
+def smoothed(xy, points):
+    """A line without its small kinks, and with its ends in place."""
+    smooth = ndimage.gaussian_filter1d(xy, points, axis=0, mode="nearest")
+    smooth[[0, -1]] = xy[[0, -1]]
+    return smooth
+
+
+def as_one(lines, road_m):
+    """The pieces of a road joined and smoothed, with its two sides on one line where they would overlap."""
+    out = []
+    for line in sorted(merged(union(lines)), key=lambda line: -line.length):
+        xy = smoothed(resample_line(shapely.get_coordinates(line), road_m / 2), 1)
+        xy = settle(xy, out, road_m) if out else xy
+        if shapely.LineString(xy).length > 0.5 * road_m:      # else it is all under the others
+            out.append(xy)
+    return close_gaps(out, 3 * road_m)
+
+
+def settle(line, roads, road_m):
+    """The line, laid exactly on the roads where it runs along them within about its own width and a half.
+
+    There the two share the ground, and drawn side by side they would only look misprinted. The line
+    eases onto the roads and off them again. Where it merely crosses them, it stays as it is.
+    """
+    xy = resample_line(line, road_m / 2)
+    points = np.vstack([resample_line(road, road_m / 10) for road in roads])
+    away, near = cKDTree(points).query(xy)
+    pad = 20      # so that the ends of the line count as going on
+    along = np.pad(away < 1.6 * road_m, pad, mode="edge")
+    along = ndimage.binary_opening(ndimage.binary_closing(along, iterations=10), iterations=6)[pad:-pad]
+    along &= away < 2.5 * road_m
+    share = ndimage.gaussian_filter1d(along.astype(float), 4, mode="nearest")[:, None]
+    share = np.clip(1.25 * share, 0, 1)
+    return share * points[near] + (1 - share) * smoothed(xy, 2)
+
+
+def stop_at(line, roads, road_m, frame):
+    """The line, ending where it meets the roads instead of a little past them or along them.
+
+    Ends near the edge of the frame are left: there the road goes on.
+    """
+    target = union(roads)
+    for _ in range(2):                  # each end in turn
+        path = shapely.LineString(line)
+        if shapely.Point(line[-1]).distance(frame.exterior) > 5 * road_m:
+            met = shapely.get_coordinates(shapely.intersection(path, target))
+            crossed = shapely.line_locate_point(path, shapely.points(met)).max() - 0.45 * road_m if len(met) else 0
+            apart = np.flatnonzero(shapely.distance(shapely.points(line), target) > 0.3 * road_m)
+            along = shapely.line_locate_point(path, shapely.Point(line[apart[-1]])) if len(apart) else 0
+            # Past the roads if its end is off them, along them if it is on them
+            stop, longest = (crossed, 4) if len(apart) and apart[-1] == len(line) - 1 else (along, 12)
+            if stop > road_m and path.length - stop < longest * road_m:
+                line = shapely.get_coordinates(shapely.ops.substring(path, 0, stop))
+        line = line[::-1]
+    return line
