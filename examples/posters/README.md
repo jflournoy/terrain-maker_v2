@@ -37,7 +37,8 @@ The rest is shared:
 | File | What it holds |
 |---|---|
 | `poster_style.py` | Paper, type, the line of time, page layout, saving a print |
-| `lake_country.py` | Autumn hills and pale water, for any place |
+| `lake_country.py` | Hills, lakes, rivers and wetlands, for any place |
+| `trips.py` | A trip of your own as a line, and signs for camps and cabins |
 | `region.py` | The map grid and settings for San Diego |
 | `seafloor.py`, `climate.py`, `runoff.py` | Sonar and lidar; sea level and CO₂; rain and rivers |
 | `coast_survey.py`, `scans.py` | The survey of 1851, and scans of old USGS maps |

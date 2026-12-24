@@ -35,6 +35,25 @@ def test_picture_pixels_keep_their_place_on_the_page():
     assert page.image.getpixel((int(x), int(y))) == (255, 0, 0)
 
 
+def test_legs_of_a_trip_become_points_east_and_north():
+    from trips import leg_lines
+
+    line, = leg_lines([{"line": [[46.0, -87.0], [46.001, -87.0]]}], "EPSG:32616")
+    assert line[0] == pytest.approx([500_000, 5_094_000], abs=1500)
+    assert line[1] - line[0] == pytest.approx([0, 111.1], abs=0.5)
+
+
+def test_every_look_colors_land_marsh_and_water_apart():
+    from lake_country import LOOKS, colors
+
+    z, none, all_of_it = np.array([[0.0, 50.0, 100.0]]), np.zeros((1, 3)), np.ones((1, 3))
+    for look in LOOKS.values():
+        dry, marsh = colors(look, z, none, none, none), colors(look, z, none, none, none, 0.5 * all_of_it)
+        lake = colors(look, z, all_of_it, none, none)
+        assert (lake == lake[0, 0]).all()
+        assert np.abs(dry.astype(int) - marsh).max() > 20 and np.abs(dry.astype(int) - lake).max() > 40
+
+
 def test_the_line_of_time_is_at_one_height_on_every_size_of_print():
     from poster_style import Sheet
 

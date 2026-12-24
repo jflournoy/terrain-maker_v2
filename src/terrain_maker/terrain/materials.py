@@ -829,6 +829,31 @@ def apply_glassy_road_material(material: bpy.types.Material) -> None:
     apply_terrain_with_obsidian_roads(material, terrain_style=None)
 
 
+def apply_clear_resin(material: bpy.types.Material, roughness: float = 0.03) -> None:
+    """Make a material clear casting resin: glossy, and bending the light of what lies under it.
+
+    Light passes straight through to the ground below, which is lit as if it were dry: bending that
+    light too would need caustics, which take very many samples.
+    """
+    material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    output, mix = nodes.new("ShaderNodeOutputMaterial"), nodes.new("ShaderNodeMixShader")
+    resin, clear = nodes.new("ShaderNodeBsdfPrincipled"), nodes.new("ShaderNodeBsdfTransparent")
+    resin.inputs["Base Color"].default_value = (1, 1, 1, 1)
+    resin.inputs["Transmission Weight"].default_value = 1.0
+    resin.inputs["Roughness"].default_value = roughness
+    resin.inputs["IOR"].default_value = 1.5
+    path, either = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMath")
+    either.operation = "MAXIMUM"
+    links.new(path.outputs["Is Shadow Ray"], either.inputs[0])
+    links.new(path.outputs["Is Diffuse Ray"], either.inputs[1])
+    links.new(either.outputs[0], mix.inputs[0])
+    links.new(resin.outputs[0], mix.inputs[1])
+    links.new(clear.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], output.inputs["Surface"])
+
+
 # =============================================================================
 # TEST MATERIALS - For visualization testing without vertex colors
 # =============================================================================

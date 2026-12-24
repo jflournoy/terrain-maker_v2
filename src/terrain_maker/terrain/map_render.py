@@ -14,12 +14,13 @@ from typing import Optional
 import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Vector
 from PIL import Image
 from pyproj import Transformer
 from scipy import ndimage
 
 from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation
-from terrain_maker.terrain.materials import apply_colormap_material
+from terrain_maker.terrain.materials import apply_clear_resin, apply_colormap_material
 from terrain_maker.terrain.rendering import render_scene_to_file, setup_render_settings
 from terrain_maker.terrain.scene_setup import (
     clear_scene, create_background_plane, frame_camera_to_objects, look_rotation, setup_camera, setup_hdri_lighting)
@@ -230,6 +231,39 @@ def _world_from_map(terrain, mesh):
     return out
 
 
+RESIN_INSET, GLOSS = 0.003, 3.0      # the rim left dry, in widths of the block; and the brightness of the reflection
+
+
+def _pour_resin(mesh, top, facing):
+    """Clear resin over the low ground of a block, up to a height, and a soft box of light that shines in it."""
+    corners = np.array([mesh.matrix_world @ Vector(corner) for corner in mesh.bound_box])
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    if not low[2] < top < high[2]:
+        raise ValueError(f"Resin up to {top:.3g} would not lie between the block's foot and top "
+                         f"({low[2]:.3g} to {high[2]:.3g})")
+    middle, size = (low + high) / 2, high - low
+    bpy.ops.mesh.primitive_cube_add(size=1, location=[*middle[:2], (low[2] + top) / 2])
+    box = bpy.context.object
+    box.name = "Resin"
+    box.scale = [*(size[:2] - 2 * RESIN_INSET * size[0]), top - low[2]]
+    box.data.materials.append(bpy.data.materials.new("Resin"))
+    apply_clear_resin(box.data.materials[0])
+
+    # Where the camera sees the sky mirrored in the resin
+    mirrored = np.array([facing[0], facing[1], -facing[2]])
+    away = 2.5 * size[0]
+    spot = np.array([*middle[:2], top]) + mirrored * away
+    lamp = bpy.data.lights.new("Softbox", "AREA")
+    lamp.shape, lamp.size, lamp.size_y = "RECTANGLE", 0.16 * away, 1.6 * away
+    lamp.energy = GLOSS * np.pi * lamp.size * lamp.size_y
+    softbox = bpy.data.objects.new("Softbox", lamp)
+    softbox.matrix_world = look_rotation(spot, np.array([*middle[:2], top])).to_matrix().to_4x4()
+    softbox.location = spot
+    softbox.rotation_euler.rotate_axis("Z", np.radians(24))
+    softbox.visible_camera = softbox.visible_diffuse = softbox.visible_transmission = False
+    bpy.context.collection.objects.link(softbox)
+
+
 def _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
                       sun_intensity, sky_strength):
     setup_hdri_lighting(sun_elevation=sun_elevation, sun_rotation=sun_azimuth,
@@ -320,7 +354,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
                        exaggeration: Optional[float] = None,
                        sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
                        sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell",
-                       use_gpu: bool = False, **mesh_options) -> ViewImage:
+                       use_gpu: bool = False, resin_level: Optional[float] = None, **mesh_options) -> ViewImage:
     """Render a perspective view across a terrain, replacing whatever is in the Blender scene.
 
     Nothing is drawn behind the terrain, so the background is black.
@@ -332,6 +366,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
         heading: Compass direction the camera faces, in degrees (90 looks east).
         pitch: Degrees the camera looks below the horizon.
         distance: From the camera to look_at, in CRS units (usually metres).
+        resin_level: Height, in the terrain's units, to fill the block to with clear resin: 0 for a sea.
         Other arguments are as in render_map.
 
     Returns:
@@ -350,6 +385,8 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     facing = world[:3, :2] @ [np.sin(h), np.cos(h)]
     scale = np.linalg.norm(facing)
     facing = facing / scale * np.cos(p) - np.array([0, 0, np.sin(p)])
+    if resin_level is not None:
+        _pour_resin(mesh, (world @ [*look_at, resin_level, 1])[2], facing)
     eye = target - facing * distance * scale
     camera = setup_camera(look_rotation(eye, target).to_euler(), eye, 1.0, focal_length=focal_length)
     _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,

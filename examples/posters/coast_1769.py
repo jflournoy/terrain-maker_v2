@@ -67,7 +67,9 @@ TRACE_RGB, TRACE_OPACITY, VEIL_OPACITY = (1.0, .97, .88), 0.45, 0.06
 
 
 def main():
-    args = poster_parser(__doc__, __file__, width=5300, cell=17.0, samples=48).parse_args()
+    parser = poster_parser(__doc__, __file__, width=5300, cell=17.0, samples=48)
+    parser.add_argument("--resin", action="store_true", help="fill the sea with clear resin")
+    args = parser.parse_args()
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
@@ -102,7 +104,7 @@ def render(path, args):
     render_perspective(terrain, path, args.width, round(args.width * .95), look_at=grid.tf * (cols / 2, rows / 2),
                        pitch=56, distance=2.42 * cols * cell, focal_length=74, exaggeration=EXAGGERATION,
                        samples=args.samples, sun_elevation=34, sun_azimuth=305, sun_intensity=.10, sky_strength=.16,
-                       boundary_extension=True)
+                       boundary_extension=True, resin_level=0.0 if args.resin else None)
 
 
 def colors(z, water, flat, marsh, sand, channel, creeks, streams, rivers, depth, gone):

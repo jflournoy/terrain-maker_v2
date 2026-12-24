@@ -15,7 +15,6 @@ The map is then framed around it, with a campsite sign at each night's camp.
 """
 
 import itertools
-import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -31,10 +30,11 @@ from scipy import ndimage
 from skimage.graph import route_through_array
 
 from lake_country import render_block, water
-from poster_style import TODAY, Page, lay_bands, lay_shape, poster_parser, save_print
-from region import DATA, HEIGHT_UNIT, Grid, overture
+from poster_style import TODAY, Page, poster_parser, save_print
+from region import DATA, Grid, overture
 from terrain_maker.terrain.map_render import ViewImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
+from trips import BLACK, BLUE, SIGN_RED, draw_way, lay_sign, leg_lines, on_picture, read_trip, tent
 
 LIDAR = "https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-2m/8_2-mosaic-2m-dtm.tif"
 UTM = "EPSG:32617"
@@ -47,9 +47,6 @@ EXAGGERATION = 3.5
 CREDIT = "Heights \N{MULTIPLICATION SIGN}3.5. Natural Resources Canada lidar, Overture Maps."
 
 TRIP_ROOM = 1.47              # the map's height, in heights of the trip
-TRIP_WIDTH = 1 / 560          # of the line, in widths of the picture
-SIGN_WIDTH, SIGN_RED, SIGN_BLACK = 1 / 85, (226, 58, 34), (18, 16, 18)
-TRIP_RGB, TRIP_EDGE_RGB = (40, 110, 255), (255, 255, 255)   # blue on white, clear of the hills to color-blind eyes too
 
 
 def main():
@@ -57,7 +54,7 @@ def main():
     parser.add_argument("--trip", type=Path, help="JSON file of a trip to draw and to frame the map around")
     parser.add_argument("--words", default="", help="words at the mark on the line of time")
     args = parser.parse_args()
-    trip = json.loads(args.trip.read_text()) if args.trip else []
+    trip = read_trip(args.trip) if args.trip else []
     grid = frame(trip, args.cell)
     path = args.output_dir / "render.png"
     if not args.compose_only:
@@ -86,43 +83,14 @@ def frame(trip, cell):
 
 
 def draw_trip(image, trip, grid, view):
-    """The way paddled and carried, as a blue line with a white edge, and a campsite sign at each night's camp."""
-    ground = lidar_ground(grid)
-
-    def pixels(xy):
-        col, row = ~grid.tf * np.transpose(xy)
-        height = ndimage.map_coordinates(ground, [row - 0.5, col - 0.5], order=1, mode="nearest") * HEIGHT_UNIT
-        return view.xyz(*np.transpose(xy), height)
-
-    legs = [np.column_stack(utm(*np.transpose(leg["line"]))) for leg in trip]
+    """The way paddled and carried, and a campsite sign at each night's camp."""
+    ground, legs = lidar_ground(grid), leg_lines(trip, UTM)
     joined = [between(a[-1], b[0], grid) for a, b in zip(legs, legs[1:]) if np.hypot(*(b[0] - a[-1])) > grid.cell]
-    # Smoothed over about 60 m, for the GPS wanders
-    even = [shapely.get_coordinates(shapely.segmentize(shapely.LineString(xy), 30)) for xy in legs + joined]
-    lines = [pixels(np.vstack([xy[0], ndimage.gaussian_filter1d(xy, 2, axis=0, mode="nearest")[1:-1], xy[-1]]))
-             for xy in even]
+    draw_way(image, legs + joined, ground, grid, view, BLUE)
     days = [leg["start"][:10] for leg in trip]
-    camps = pixels([leg[-1] for leg, day, after in zip(legs, days, days[1:]) if day != after])
-    thick = image.width * TRIP_WIDTH
-    lay_bands(image, lines, 1.6 * thick, 0.9, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
-    lay_bands(image, lines, thick, 1.0, color=TRIP_RGB, round_ends=True)
-    for camp in camps:
-        lay_camp_sign(image, camp, SIGN_WIDTH * image.width)
-
-
-def lay_camp_sign(image, foot, wide):
-    """The park's campsite sign, standing on a pixel: a red square, and a black tent with its door open."""
-    x, y = foot
-
-    def shape(*points):
-        """From points in widths of the sign, right of and above the foot."""
-        return shapely.Polygon([(x + right * wide, y - up * wide) for right, up in points])
-
-    face = shape((-.5, 0), (-.5, 1), (.5, 1), (.5, 0))
-    tent = shape((-.36, .16), (0, .84), (.36, .16)).difference(shape((-.17, .16), (0, .54), (.17, .16)))
-    lay_shape(image, face.buffer(0.07 * wide, join_style="mitre"), 1.0, color=TRIP_EDGE_RGB, shadow=0.6, blur=0.1 * wide)
-    lay_shape(image, face, 1.0, color=SIGN_BLACK)
-    lay_shape(image, face.buffer(-0.075 * wide, join_style="mitre"), 1.0, color=SIGN_RED)
-    lay_shape(image, tent, 1.0, color=SIGN_BLACK)
+    camps = [leg[-1] for leg, day, after in zip(legs, days, days[1:]) if day != after]
+    for foot in on_picture(camps, ground, grid, view):
+        lay_sign(image, foot, SIGN_RED, tent, BLACK)
 
 
 def between(start, end, grid):

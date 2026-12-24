@@ -1,4 +1,7 @@
-"""Autumn hills and pale water, for any place on Earth: the look of the prints of lakes."""
+"""Hills, lakes, rivers and wetlands, for any place on Earth: the prints of lake country."""
+
+from functools import partial
+from typing import Callable, NamedTuple, Tuple
 
 import numpy as np
 import seaborn as sns
@@ -6,13 +9,27 @@ import shapely
 from scipy import ndimage
 
 from region import overture
-from terrain_maker.terrain.color_mapping import paint
+from terrain_maker.terrain.color_mapping import michigan_cmap, paint
 from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 
-MAKO, LAND = sns.color_palette("mako", as_cmap=True), sns.color_palette("rocket", as_cmap=True)
-LAKE_RGB, LAND_PART = MAKO(.88)[:3], (.25, .85)
-WETLAND_RGB, WETLAND_OPACITY, WETLAND_BLUR_M = MAKO(.62)[:3], 0.5, 12.0
+MAKO = sns.color_palette("mako", as_cmap=True)
+
+
+class Look(NamedTuple):
+    """The colors of a map of lakes, from the viridis family or the library's own ramps."""
+
+    land: Callable                      # colormap, low ground to high
+    part: Tuple[float, float]           # of the colormap that is used
+    curve: float                        # below 1 for more colors in low country
+    lake: Tuple[float, float, float]
+    wetland: Tuple[float, float, float]
+    light: float                        # how bright the sun and sky are
+
+
+LOOKS = {"autumn": Look(sns.color_palette("rocket", as_cmap=True), (.25, .85), 1.0, MAKO(.88)[:3], MAKO(.62)[:3], 1.0),
+         "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, (.16, .33, .47), (.27, .47, .50), 1.45)}
+WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4      # widths they are drawn at
 
 
@@ -46,21 +63,23 @@ def wetlands(grid, crs, box, path):
     return WETLAND_OPACITY * ndimage.gaussian_filter(covered.astype(np.float32), WETLAND_BLUR_M / grid.cell)
 
 
-def colors(z, lakes, rivers, streams, wetlands=0.0):
+def colors(look, z, lakes, rivers, streams, wetlands=0.0):
     low, high = np.nanpercentile(z, [0.5, 99.8])
-    start, end = LAND_PART
-    rgb = LAND(start + (end - start) * np.clip((z - low) / (high - low), 0, 1))[..., :3]
-    rgb = paint(rgb, wetlands * np.ones(z.shape), WETLAND_RGB)
+    start, end = look.part
+    rgb = look.land(start + (end - start) * np.clip((z - low) / (high - low), 0, 1) ** look.curve)[..., :3]
+    rgb = paint(rgb, wetlands * np.ones(z.shape), look.wetland)
     for cover in (streams, rivers, lakes):
-        rgb = paint(rgb, cover, LAKE_RGB)
+        rgb = paint(rgb, cover, look.lake)
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
-def render_block(path, ground, grid, crs, cover, *, width, exaggeration, samples=48):
+def render_block(path, ground, grid, crs, cover, *, width, exaggeration, look="autumn", samples=48):
     """The country as a block seen from the south, on black: cover is what water found, and maybe wetlands."""
-    terrain = terrain_from_grid(ground, grid.tf, crs, colors, cover, target_vertices=int(1.05 * ground.size))
+    terrain = terrain_from_grid(ground, grid.tf, crs, partial(colors, LOOKS[look]), cover,
+                                target_vertices=int(1.05 * ground.size))
     rows, cols = grid.shape
     return render_perspective(terrain, path, width, round(width * .95), look_at=grid.tf * (cols / 2, rows / 2),
                               pitch=56, distance=2.5 * max(rows, cols) * grid.cell, focal_length=74,
                               exaggeration=exaggeration, samples=samples, sun_elevation=34, sun_azimuth=305,
-                              sun_intensity=.10, sky_strength=.16, boundary_extension=True)
+                              sun_intensity=.10 * LOOKS[look].light, sky_strength=.16 * LOOKS[look].light,
+                              boundary_extension=True)
