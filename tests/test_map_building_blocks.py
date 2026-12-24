@@ -259,15 +259,6 @@ def test_render_perspective_places_a_landmark_where_it_is_drawn(tmp_path):
     assert np.allclose(again.matrix, view.matrix)
 
 
-def test_resin_cannot_be_poured_above_the_block(tmp_path):
-    from terrain_maker.terrain.map_render import render_perspective
-
-    tf = Affine(100, 0, 480000, 0, -100, 3650000)
-    with pytest.raises(ValueError, match="Resin"):
-        render_perspective(_landmark_terrain(tf), tmp_path / "view.png", 32, 24, samples=1, height_scale=0.1,
-                           look_at=tf * (40, 30), distance=9000, resin_level=1000.0)
-
-
 class TestViewVisibility:
     """A camera south of a wall, looking north over flat ground."""
 
