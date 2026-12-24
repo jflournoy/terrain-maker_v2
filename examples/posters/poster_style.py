@@ -146,24 +146,31 @@ def lay_bands(image, lines, width, opacity, *, color=(255, 255, 255), shadow=0.0
         shadow: Opacity of a soft dark edge under the bands.
         hollow: Width of a part left out along the middle.
     """
-    fine = 4      # drawn this much larger, then reduced
     cap, join = ("round", "round") if round_ends else ("flat", "mitre")
-    mask = Image.new("L", (image.width * fine, image.height * fine))
-    pen = ImageDraw.Draw(mask)
-    paths = [shapely.LineString(np.array(line) * fine).simplify(0.8 * fine) for line in lines]
+    paths = [shapely.LineString(line).simplify(0.8) for line in lines]
 
     def band(wide):
         # As one shape, so that lines that meet have no seams between them
-        return shapely.union_all(shapely.buffer(paths, wide * fine / 2, cap_style=cap, join_style=join, mitre_limit=2))
+        return shapely.union_all(shapely.buffer(paths, wide / 2, cap_style=cap, join_style=join, mitre_limit=2))
 
     shape = shapely.difference(band(width), band(hollow)) if hollow else band(width)
+    lay_shape(image, shape, opacity, color=color, shadow=shadow, blur=0.7 * width)
+
+
+def lay_shape(image, shape, opacity, *, color=(255, 255, 255), shadow=0.0, blur=0.0):
+    """Lay a see-through shape with smooth edges, given in pixels, over a soft dark edge of its own."""
+    fine = 4      # drawn this much larger, then reduced
+    mask = Image.new("L", (image.width * fine, image.height * fine))
+    pen = ImageDraw.Draw(mask)
     for part in shapely.get_parts(shape):
-        pen.polygon(shapely.get_coordinates(part.exterior).ravel().tolist(), fill=255)
+        if part.geom_type != "Polygon":
+            continue      # where two shapes only touch
+        pen.polygon((shapely.get_coordinates(part.exterior) * fine).ravel().tolist(), fill=255)
         for hole in part.interiors:
-            pen.polygon(shapely.get_coordinates(hole).ravel().tolist(), fill=0)
+            pen.polygon((shapely.get_coordinates(hole) * fine).ravel().tolist(), fill=0)
     mask = mask.resize(image.size, Image.BOX)
     if shadow:
-        soft = mask.filter(ImageFilter.GaussianBlur(0.7 * width))
+        soft = mask.filter(ImageFilter.GaussianBlur(blur))
         image.paste((30, 12, 24), mask=soft.point(lambda v: round(v * shadow)))
     image.paste(color, mask=mask.point(lambda v: round(v * opacity)))
 

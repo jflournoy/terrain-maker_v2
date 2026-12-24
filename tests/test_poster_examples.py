@@ -69,10 +69,13 @@ def test_an_old_road_lies_on_todays_only_where_they_share_the_ground(road_lines)
     old = np.array([[0.0, 8.0], [1000.0, 8.0], [2000.0, 600.0]])
     settled = road_lines.settle(old, today, 10.0)
     np.testing.assert_allclose(settled[settled[:, 0] < 900, 1], 0, atol=0.1)
-    parts = road_lines.sections(today, [settled], 10.0)
-    assert {kind: len(lines) for kind, lines in parts.items()} == {"today": 1, "old": 1, "both": 1}
-    assert abs(parts["both"][0][:, 0].max() - 1000) < 60
+    (branch,) = road_lines.branches([settled], today, 10.0)
+    assert 900 < branch[:, 0].min() < 1050 and abs(branch[:, 1].min()) < 1.5
+    assert road_lines.branches([np.array([[0.0, 8.0], [2000.0, 8.0]])], today, 10.0) == []
     far = settled[settled[:, 0] > 1200]
+    import shapely
+    moved = shapely.distance(shapely.points(settled), shapely.LineString(old)).max()
+    assert moved < road_lines.SAME_WIDTHS * 10
     np.testing.assert_allclose(far[:, 1], 8 + (far[:, 0] - 1000) * 0.592, atol=1.0)
 
 

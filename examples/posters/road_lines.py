@@ -205,7 +205,7 @@ def as_one(lines, road_m):
 def settle(line, roads, road_m):
     """The line, laid exactly on the roads where it runs along them within SAME_WIDTHS, and eased on and off.
 
-    Where it merely crosses them, it stays as it is.
+    It never moves farther than that, and where it merely crosses them it stays as it is.
     """
     xy = resample_line(line, road_m / 2)
     fine = [resample_line(road, road_m / 10) for road in roads]
@@ -216,18 +216,25 @@ def settle(line, roads, road_m):
     pad = 20      # so that the ends of the line count as going on
     along = np.pad((away < SAME_WIDTHS * road_m) & ~beyond, pad, mode="edge")
     along = ndimage.binary_opening(along, iterations=6)[pad:-pad]
-    share = np.clip(2 * ndimage.gaussian_filter1d(along.astype(float), 3, mode="nearest"), 0, 1)[:, None]
-    return share * points[near] + (1 - share) * smoothed(xy, 2)
+    share = np.clip(2 * ndimage.gaussian_filter1d(along.astype(float), 5, mode="nearest"), 0, 1)
+    share *= 1 - smoothstep((away / road_m - SAME_WIDTHS) / 2)      # nothing pulls it from farther off
+    move = (points[near] - xy) * (share * np.minimum(1, SAME_WIDTHS * road_m / np.maximum(away, 1e-9)))[:, None]
+    move = np.where(along[:, None], move, ndimage.gaussian_filter1d(move, 3, axis=0, mode="nearest"))
+    return smoothed(xy + move, 1.5)
 
 
-def sections(today, old, road_m):
-    """Today's roads and settled old ones, cut into {"today", "old", "both"}: each place is in just one."""
-    today, old = union(today), union(old)
-    both = [part for part in merged(shapely.intersection(today, old.buffer(0.7 * road_m))) if part.length > 3 * road_m]
-    taken = shapely.union_all(shapely.buffer(both, 0.75 * road_m, cap_style="flat")) if both else shapely.Point()
-    alone = {name: [part for part in merged(shapely.difference(lines, taken)) if part.length > 0.5 * road_m]
-             for name, lines in (("today", today), ("old", old))}
-    return {name: [shapely.get_coordinates(part) for part in parts] for name, parts in (alone | {"both": both}).items()}
+def branches(old, today, road_m):
+    """The parts of settled old roads that leave today's, each starting and ending on it where it does."""
+    today = union(today)
+    parts = merged(shapely.difference(union(old), today.buffer(0.1 * road_m)))
+    lines = [shapely.get_coordinates(part) for part in parts]
+    return [line for line in lines if shapely.distance(shapely.points(line), today).max() > road_m]
+
+
+def smoothstep(t):
+    """From 0 to 1 with no corner at either end."""
+    t = np.clip(t, 0, 1)
+    return t * t * (3 - 2 * t)
 
 
 def stop_at(line, roads, road_m, frame):

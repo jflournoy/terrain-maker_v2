@@ -4,7 +4,7 @@ The Way Through: how the land around San Diego shapes its roads, old and new.
 
 A map of the whole road system picks out 24 stretches of road. Each has a close-up: a tilted block of
 terrain, turned so that the road runs across it. Where the stretch replaced an older road, that one is
-drawn too, where it ran. Where the two are the same, within a tolerance, they are one line of a third kind.
+drawn too, wherever it left today's road by more than a tolerance.
 
     python examples/posters/the_way_through.py
     python examples/posters/the_way_through.py --only s6 cp      # render some pictures again
@@ -18,7 +18,8 @@ import shapely
 from PIL import Image, ImageDraw
 from rasterio.warp import Resampling
 
-from close_ups import BANDS, EXAGGERATION, NEW_RGB, Stretch, finished_close_up, render_close_up
+from close_ups import (EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch, finished_close_up,
+                       render_close_up)
 from mountain_roads import COLORS, ROAD_RGB
 from poster_style import INK, MUTED, Sheet, font, lay_bands, poster_parser, save_print
 from region import UTM, elevation, lonlat
@@ -159,7 +160,7 @@ def compose(folder):
     foot = page.image.height - page.margin - px(1.6 * page.CREDIT)
     left, bottom = lay_overview(page, folder, foot - page.margin - sum(heights) - len(rows) * (caption + between))
     heading(page, left)
-    key(page, bottom, folder)
+    key(page, bottom)
     y = bottom + between
     for row, height in zip(rows, heights):
         for col, i in enumerate(row):
@@ -167,7 +168,8 @@ def compose(folder):
             page.image.paste(blocks[i], (x + (wide - blocks[i].width) // 2, y + height - blocks[i].height), blocks[i])
             describe(page, x, y + height + px(13.5), i + 1, list(STRETCHES.values())[i])
         y += height + caption + between
-    return page.finish(f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION}. Overture Maps, Terrain Tiles.")
+    return page.finish(f"Old roads within {tolerance(folder)} of today's, depending on scale, are drawn as one with it. "
+                       f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION}. Overture Maps, Terrain Tiles.")
 
 
 def fit(image, width, height=None):
@@ -216,27 +218,31 @@ def heading(page, right):
                        fill=INK, anchor="ls")
 
 
-def key(page, bottom, folder):
+def key(page, bottom):
     px = page.px
-    # Pictures with an old road each have a tolerance that fits their scale
-    within = [json.loads((folder / f"{name}.roads.json").read_text())["same_within_m"]
-              for name, stretch in STRETCHES.items() if stretch.old]
-    same = f"The same, within {round(min(within), -1):.0f}\N{EN DASH}{round(max(within), -1):.0f} m"
-    roads = ("The road today", "today"), ("The road before it", "old"), (same, "both")
-    for up, (words, kind) in zip((42, 21, 0), roads):
+    today = [(NEW_WIDTH, NEW_RGB)]
+    old = [(OLD_EDGE_WIDTH, NEW_RGB), (OLD_WIDTH, OLD_RGB)]
+    for up, words, bands in (21, "The road today", today), (0, "The road before it, where it left this one", old):
         y = bottom - px(12) - px(up)
-        page.image.paste(road_swatch((px(34), px(12)), kind), (page.margin, y))
+        page.image.paste(road_swatch((px(34), px(12)), bands), (page.margin, y))
         page.draw.text((page.margin + px(42), y + px(6)), words, font=page.font(page.KEY), fill=INK, anchor="lm")
 
 
-def road_swatch(size, kind):
-    """How a kind of section looks on the close-ups, on a chip of their ground."""
+def road_swatch(size, bands):
+    """How a road looks on the close-ups, on a chip of their ground."""
     chip = Image.new("RGB", size, KEY_GROUND)
     pen, middle = ImageDraw.Draw(chip), size[1] / 2
-    for width, _, color, _ in BANDS[kind]:
+    for width, color in bands:
         half = 0.23 * width * size[1]
         pen.rectangle([0, middle - half, size[0], middle + half], fill=color)
     return chip
+
+
+def tolerance(folder):
+    """How near today's road an old one counts as the same: it differs with the scale of the pictures."""
+    within = [json.loads((folder / f"{name}.roads.json").read_text())["same_within_m"]
+              for name, stretch in STRETCHES.items() if stretch.old]
+    return f"{round(min(within), -1):.0f}\N{EN DASH}{round(max(within), -1):.0f} m"
 
 
 def describe(page, x, y, i, stretch):

@@ -11,9 +11,10 @@ from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
 from mountain_roads import COLORS
-from poster_style import lay_bands
+from poster_style import lay_shape
 from region import HEIGHT_UNIT, TILE_CACHE, UTM, Grid, lonlat, utm
-from road_lines import SAME_WIDTHS, as_one, carry_on, close_gaps, merged, one_line, sections, settle, stop_at, union
+from road_lines import (SAME_WIDTHS, as_one, branches, carry_on, close_gaps, merged, one_line, settle, smoothstep,
+                        stop_at, union)
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
 from terrain_maker.terrain.elevation_tiles import bbox_tiles, tile_block
 from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
@@ -22,12 +23,9 @@ from terrain_maker.terrain.road_styling import grade_roads, resample_line
 EXAGGERATION = 3.6
 WATER_RGB, OTHER_RGB = (.15, .55, .70), (.3, .3, .32)
 NEW_RGB, OLD_RGB = (255, 253, 248), (14, 12, 16)
-NEW_OPACITY, OLD_OPACITY = 0.8, 0.68
-# How each kind of section is drawn: bands from the bottom up, as (width in road_m, opening in it, color, opacity).
-# Where the two roads are the same there is one line of its own kind, not one road on top of the other
-BANDS = {"today": [(0.72, 0, NEW_RGB, NEW_OPACITY)],
-         "old": [(1.12, 0.88, NEW_RGB, 0.7), (0.88, 0, OLD_RGB, OLD_OPACITY)],
-         "both": [(1.5, 0.5, NEW_RGB, 0.88), (0.5, 0, OLD_RGB, 0.85)]}
+NEW_OPACITY, OLD_OPACITY = 0.82, 0.76
+NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH = 0.76, 0.88, 1.12      # in road_m
+EASE = 4      # how far, in road_m, an old road takes to come out from under today's
 
 
 class Stretch(NamedTuple):
@@ -136,8 +134,8 @@ def render_close_up(stretch, system, path, width, samples, cells):
     ends = view.xyz(x, [block.depth / 2] * 2, [middle * HEIGHT_UNIT] * 2)
     path.with_suffix(".roads.json").write_text(json.dumps({
         "width": float(np.hypot(*(ends[1] - ends[0]))), "same_within_m": SAME_WIDTHS * block.road_m,
-        **{kind: in_picture(lines, view, ground, block)
-           for kind, lines in sections(drawn, old, block.road_m).items()}}))
+        "old": in_picture(branches(old, drawn, block.road_m), view, ground, block),
+        "today": in_picture(drawn, view, ground, block)}))
 
 
 def roads_today(block, route, stretch, system):
@@ -229,6 +227,31 @@ def in_picture(lines, view, ground, block):
     return out
 
 
+def road_shapes(roads):
+    """Today's roads, the dark of the old ones and the white around it, as three shapes that do not overlap."""
+    px = roads["width"]
+    today = shapely.union_all(shapely.buffer([shapely.LineString(line).simplify(0.8) for line in roads["today"]],
+                                             NEW_WIDTH * px / 2))
+    middle = shapely.MultiLineString(roads["today"])
+    old, edge = (shapely.union_all([branch_band(shapely.LineString(line), width * px, middle, px) for line in roads["old"]])
+                 for width in (OLD_WIDTH, OLD_EDGE_WIDTH))
+    return today, shapely.difference(old, today), shapely.difference(edge, shapely.union(old, today))
+
+
+def branch_band(path, width, today, px):
+    """A band along an old road in pixels, narrow enough to hide under today's where it starts or ends on it."""
+    path = path.simplify(0.3)
+    along = np.linspace(0, path.length, max(int(path.length / px * 4), 2))
+    points = shapely.line_interpolate_point(path, along)
+    grown = np.ones(len(along))
+    for end, distance in ((points[0], along), (points[-1], path.length - along)):
+        if end.distance(today) < 0.25 * px:
+            grown = np.minimum(grown, smoothstep(distance / min(EASE * px, path.length / 2)))
+    narrow = 0.4 * px
+    circles = shapely.buffer(points, (narrow + (width - narrow) * grown) / 2)
+    return shapely.union_all([shapely.union(*pair).convex_hull for pair in zip(circles, circles[1:])])
+
+
 def finished_close_up(path):
     """A close-up with its roads laid over it, see-through, and lit and shaded like the ground they lie on."""
     image = Image.open(path).convert("RGB")
@@ -240,11 +263,10 @@ def finished_close_up(path):
     def lit(color):
         return Image.fromarray(np.clip(np.array(color) * relief, 0, 255).astype(np.uint8))
 
-    lay_bands(image, roads["today"] + roads["both"], 0.8 * roads["width"], 0.0, shadow=0.5)
-    for kind in ("old", "today", "both"):
-        for width, hollow, color, opacity in BANDS[kind]:
-            lay_bands(image, roads[kind], width * roads["width"], opacity, hollow=hollow * roads["width"],
-                      color=lit(color) if color == NEW_RGB else color, round_ends=kind == "old")
+    today, old, edge = road_shapes(roads)
+    lay_shape(image, today, 0.0, shadow=0.5, blur=0.56 * roads["width"])
+    lay_shape(image, shapely.union(today, edge), NEW_OPACITY, color=lit(NEW_RGB))
+    lay_shape(image, old, OLD_OPACITY, color=OLD_RGB)
     image = image.crop((left, top, left + ground.width, top + ground.height))
     image.putalpha(ground.getchannel("A"))
     return image
