@@ -17,6 +17,7 @@ from terrain_maker.terrain.road_styling import resample_line
 
 BBOX = (32.52, -117.33, 33.54, -115.96)   # south, west, north, east
 FOLDER = DATA / "san_diego_the_way_through"
+SAME_WIDTHS = 2.0      # roads this near each other, in widths, count as the same
 
 
 class RoadSystem:
@@ -188,32 +189,45 @@ def smoothed(xy, points):
 
 
 def as_one(lines, road_m):
-    """The pieces of a road joined and smoothed, with its two sides on one line where they would overlap."""
+    """The pieces of a road joined and smoothed, with its two sides on one line where they are the same."""
     out = []
     for line in sorted(merged(union(lines)), key=lambda line: -line.length):
         xy = smoothed(resample_line(shapely.get_coordinates(line), road_m / 2), 1)
-        xy = settle(xy, out, road_m) if out else xy
-        if shapely.LineString(xy).length > 0.5 * road_m:      # else it is all under the others
+        if out:
+            settled = shapely.LineString(settle(xy, out, road_m))
+            apart = shapely.get_parts(shapely.difference(settled, union(out).buffer(0.15 * road_m)))
+            out += [shapely.get_coordinates(part) for part in apart if part.length > 0.5 * road_m]
+        else:
             out.append(xy)
     return close_gaps(out, 3 * road_m)
 
 
 def settle(line, roads, road_m):
-    """The line, laid exactly on the roads where it runs along them within about its own width and a half.
+    """The line, laid exactly on the roads where it runs along them within SAME_WIDTHS, and eased on and off.
 
-    There the two share the ground, and drawn side by side they would only look misprinted. The line
-    eases onto the roads and off them again. Where it merely crosses them, it stays as it is.
+    Where it merely crosses them, it stays as it is.
     """
     xy = resample_line(line, road_m / 2)
-    points = np.vstack([resample_line(road, road_m / 10) for road in roads])
+    fine = [resample_line(road, road_m / 10) for road in roads]
+    points = np.vstack(fine)
+    tip = np.concatenate([np.isin(np.arange(len(road)), (0, len(road) - 1)) for road in fine])
     away, near = cKDTree(points).query(xy)
+    beyond = ndimage.binary_opening(tip[near], iterations=1)      # the line goes on where the road has ended
     pad = 20      # so that the ends of the line count as going on
-    along = np.pad(away < 1.6 * road_m, pad, mode="edge")
-    along = ndimage.binary_opening(ndimage.binary_closing(along, iterations=10), iterations=6)[pad:-pad]
-    along &= away < 2.5 * road_m
-    share = ndimage.gaussian_filter1d(along.astype(float), 4, mode="nearest")[:, None]
-    share = np.clip(1.25 * share, 0, 1)
+    along = np.pad((away < SAME_WIDTHS * road_m) & ~beyond, pad, mode="edge")
+    along = ndimage.binary_opening(along, iterations=6)[pad:-pad]
+    share = np.clip(2 * ndimage.gaussian_filter1d(along.astype(float), 3, mode="nearest"), 0, 1)[:, None]
     return share * points[near] + (1 - share) * smoothed(xy, 2)
+
+
+def sections(today, old, road_m):
+    """Today's roads and settled old ones, cut into {"today", "old", "both"}: each place is in just one."""
+    today, old = union(today), union(old)
+    both = [part for part in merged(shapely.intersection(today, old.buffer(0.7 * road_m))) if part.length > 3 * road_m]
+    taken = shapely.union_all(shapely.buffer(both, 0.75 * road_m, cap_style="flat")) if both else shapely.Point()
+    alone = {name: [part for part in merged(shapely.difference(lines, taken)) if part.length > 0.5 * road_m]
+             for name, lines in (("today", today), ("old", old))}
+    return {name: [shapely.get_coordinates(part) for part in parts] for name, parts in (alone | {"both": both}).items()}
 
 
 def stop_at(line, roads, road_m, frame):

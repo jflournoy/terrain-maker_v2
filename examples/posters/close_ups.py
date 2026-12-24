@@ -13,7 +13,7 @@ from scipy import ndimage
 from mountain_roads import COLORS
 from poster_style import lay_bands
 from region import HEIGHT_UNIT, TILE_CACHE, UTM, Grid, lonlat, utm
-from road_lines import as_one, carry_on, close_gaps, merged, one_line, settle, stop_at, union
+from road_lines import SAME_WIDTHS, as_one, carry_on, close_gaps, merged, one_line, sections, settle, stop_at, union
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
 from terrain_maker.terrain.elevation_tiles import bbox_tiles, tile_block
 from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
@@ -21,11 +21,13 @@ from terrain_maker.terrain.road_styling import grade_roads, resample_line
 
 EXAGGERATION = 3.6
 WATER_RGB, OTHER_RGB = (.15, .55, .70), (.3, .3, .32)
-NEW_RGB, OLD_RGB, OLD_EDGE_RGB = (255, 253, 248), (14, 12, 16), (255, 253, 248)
-NEW_OPACITY, OLD_OPACITY, OLD_EDGE_OPACITY = 0.76, 0.62, 0.7
-# Widths as shares of road_m. Today's road is the thinner and lies on top, so where the two share the
-# ground it shows as a white line inside a dark one, and neither has to be moved
-NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH = 0.60, 1.28, 1.52
+NEW_RGB, OLD_RGB = (255, 253, 248), (14, 12, 16)
+NEW_OPACITY, OLD_OPACITY = 0.8, 0.68
+# How each kind of section is drawn: bands from the bottom up, as (width in road_m, opening in it, color, opacity).
+# Where the two roads are the same there is one line of its own kind, not one road on top of the other
+BANDS = {"today": [(0.72, 0, NEW_RGB, NEW_OPACITY)],
+         "old": [(1.12, 0.88, NEW_RGB, 0.7), (0.88, 0, OLD_RGB, OLD_OPACITY)],
+         "both": [(1.5, 0.5, NEW_RGB, 0.88), (0.5, 0, OLD_RGB, 0.85)]}
 
 
 class Stretch(NamedTuple):
@@ -133,8 +135,9 @@ def render_close_up(stretch, system, path, width, samples, cells):
     x = np.array([block.width / 2, block.width / 2 + block.road_m])
     ends = view.xyz(x, [block.depth / 2] * 2, [middle * HEIGHT_UNIT] * 2)
     path.with_suffix(".roads.json").write_text(json.dumps({
-        "width": float(np.hypot(*(ends[1] - ends[0]))),
-        "old": in_picture(old, view, ground, block), "today": in_picture(drawn, view, ground, block)}))
+        "width": float(np.hypot(*(ends[1] - ends[0]))), "same_within_m": SAME_WIDTHS * block.road_m,
+        **{kind: in_picture(lines, view, ground, block)
+           for kind, lines in sections(drawn, old, block.road_m).items()}}))
 
 
 def roads_today(block, route, stretch, system):
@@ -180,7 +183,7 @@ def road_before(block, today, stretch, system):
     pieces = {line.wkb: line for tag in stretch.old for line in system.old[tag]}      # some carry several tags
     old = [xy for line in pieces.values() for xy in block.clip(line)]
     if stretch.old_branches:
-        old = without_scraps(merged(union(close_gaps(old, 8 * road_m))), 3 * road_m)
+        old = without_scraps(merged(union(as_one(close_gaps(old, 8 * road_m), road_m))), 3 * road_m)
     else:
         old = one_line(old, today, road_m)
     if not old:
@@ -232,19 +235,16 @@ def finished_close_up(path):
     ground, (left, top) = cut_out(image)
     roads = json.loads(path.with_suffix(".roads.json").read_text())
     light = ndimage.gaussian_filter(np.asarray(image.convert("L"), np.float32), 1.0) + 12
-    relief = np.clip(light / ndimage.gaussian_filter(light, 7 * roads["width"]), 0.55, 1.2)[..., None]
+    relief = np.clip(light / ndimage.gaussian_filter(light, 7 * roads["width"]), 0.7, 1.15)[..., None]
 
     def lit(color):
         return Image.fromarray(np.clip(np.array(color) * relief, 0, 255).astype(np.uint8))
 
-    land = image.copy()
-    new, old, edge = (share * roads["width"] for share in (NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH))
-    lay_bands(image, roads["today"], 1.2 * new, 0.0, shadow=0.5)      # its shadow only, under the old road
-    lay_bands(image, roads["old"], edge, OLD_EDGE_OPACITY, color=lit(OLD_EDGE_RGB), hollow=old, round_ends=True)
-    lay_bands(image, roads["old"], old, OLD_OPACITY, color=OLD_RGB, round_ends=True)
-    # On the land itself rather than on the dark band, so that its white is the same all along
-    lay_bands(image, roads["today"], new, 1.0, color=land)
-    lay_bands(image, roads["today"], new, NEW_OPACITY, color=lit(NEW_RGB))
+    lay_bands(image, roads["today"] + roads["both"], 0.8 * roads["width"], 0.0, shadow=0.5)
+    for kind in ("old", "today", "both"):
+        for width, hollow, color, opacity in BANDS[kind]:
+            lay_bands(image, roads[kind], width * roads["width"], opacity, hollow=hollow * roads["width"],
+                      color=lit(color) if color == NEW_RGB else color, round_ends=kind == "old")
     image = image.crop((left, top, left + ground.width, top + ground.height))
     image.putalpha(ground.getchannel("A"))
     return image

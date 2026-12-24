@@ -4,7 +4,7 @@ The Way Through: how the land around San Diego shapes its roads, old and new.
 
 A map of the whole road system picks out 24 stretches of road. Each has a close-up: a tilted block of
 terrain, turned so that the road runs across it. Where the stretch replaced an older road, that one is
-drawn too, where it ran. Where the two share the ground, today's shows as a white line inside a dark one.
+drawn too, where it ran. Where the two are the same, within a tolerance, they are one line of a third kind.
 
     python examples/posters/the_way_through.py
     python examples/posters/the_way_through.py --only s6 cp      # render some pictures again
@@ -18,9 +18,7 @@ import shapely
 from PIL import Image, ImageDraw
 from rasterio.warp import Resampling
 
-from close_ups import (
-    EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_RGB, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch, finished_close_up,
-    render_close_up)
+from close_ups import BANDS, EXAGGERATION, NEW_RGB, Stretch, finished_close_up, render_close_up
 from mountain_roads import COLORS, ROAD_RGB
 from poster_style import INK, MUTED, Sheet, font, lay_bands, poster_parser, save_print
 from region import UTM, elevation, lonlat
@@ -161,7 +159,7 @@ def compose(folder):
     foot = page.image.height - page.margin - px(1.6 * page.CREDIT)
     left, bottom = lay_overview(page, folder, foot - page.margin - sum(heights) - len(rows) * (caption + between))
     heading(page, left)
-    key(page, bottom)
+    key(page, bottom, folder)
     y = bottom + between
     for row, height in zip(rows, heights):
         for col, i in enumerate(row):
@@ -218,9 +216,13 @@ def heading(page, right):
                        fill=INK, anchor="ls")
 
 
-def key(page, bottom):
+def key(page, bottom, folder):
     px = page.px
-    roads = ("The road today", "new"), ("The road before it", "old"), ("Both, on the same ground", "both")
+    # Pictures with an old road each have a tolerance that fits their scale
+    within = [json.loads((folder / f"{name}.roads.json").read_text())["same_within_m"]
+              for name, stretch in STRETCHES.items() if stretch.old]
+    same = f"The same, within {round(min(within), -1):.0f}\N{EN DASH}{round(max(within), -1):.0f} m"
+    roads = ("The road today", "today"), ("The road before it", "old"), (same, "both")
     for up, (words, kind) in zip((42, 21, 0), roads):
         y = bottom - px(12) - px(up)
         page.image.paste(road_swatch((px(34), px(12)), kind), (page.margin, y))
@@ -228,11 +230,10 @@ def key(page, bottom):
 
 
 def road_swatch(size, kind):
-    """How a road looks on the close-ups, on a chip of their ground. kind is new, old or both."""
+    """How a kind of section looks on the close-ups, on a chip of their ground."""
     chip = Image.new("RGB", size, KEY_GROUND)
     pen, middle = ImageDraw.Draw(chip), size[1] / 2
-    bands = {"old": [(OLD_EDGE_WIDTH, OLD_EDGE_RGB), (OLD_WIDTH, OLD_RGB)], "new": [(NEW_WIDTH, NEW_RGB)]}
-    for width, color in bands["old"] + bands["new"] if kind == "both" else bands[kind]:
+    for width, _, color, _ in BANDS[kind]:
         half = 0.23 * width * size[1]
         pen.rectangle([0, middle - half, size[0], middle + half], fill=color)
     return chip

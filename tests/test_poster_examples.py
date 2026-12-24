@@ -69,6 +69,9 @@ def test_an_old_road_lies_on_todays_only_where_they_share_the_ground(road_lines)
     old = np.array([[0.0, 8.0], [1000.0, 8.0], [2000.0, 600.0]])
     settled = road_lines.settle(old, today, 10.0)
     np.testing.assert_allclose(settled[settled[:, 0] < 900, 1], 0, atol=0.1)
+    parts = road_lines.sections(today, [settled], 10.0)
+    assert {kind: len(lines) for kind, lines in parts.items()} == {"today": 1, "old": 1, "both": 1}
+    assert abs(parts["both"][0][:, 0].max() - 1000) < 60
     far = settled[settled[:, 0] > 1200]
     np.testing.assert_allclose(far[:, 1], 8 + (far[:, 0] - 1000) * 0.592, atol=1.0)
 
