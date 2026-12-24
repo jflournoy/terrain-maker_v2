@@ -26,13 +26,14 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 from climate import CO2_CURVE, CO2_NOW, FUTURE_YEARS, ICE_AGE_SEA_M, SAN_DIEGO_FUTURE, SEA_LEVEL_CURVE, sea_level
-from poster_style import FONT_DIR, HAIRLINE, INK, MUTED, PAPER, Page, poster_parser, save_print
+from poster_style import FONT_DIR, HAIRLINE, ICE_AGE, INK, MUTED, PAPER, TODAY, Page, poster_parser, save_print
+from region import SAN_DIEGO
 from seafloor import seafloor
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
 from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
 
-PRINT, CHARTS = (20, 30), 128      # inches; and the height kept for the charts, in thousandths of the width
+PRINT, CHARTS = (20, 30), 2.55      # inches: the print, and the height kept for the charts
 EXAGGERATION = 4.77
 CREDIT = ("White line: today's coast. Ages approximate. USGS CoNED, NOAA, Terrain Tiles; "
           "Lambeck 2014, Fairbanks 1989; Bereiter 2015; IPCC AR6.")
@@ -151,12 +152,13 @@ def crossing(z, level):
 
 def compose(picture, ground):
     left, top, right, bottom = terrain_box(picture)
-    page = Page(PRINT, picture.crop((left, top, right, bottom)), "The Drowned Coast", "20,000 years ago", below=CHARTS,
-                corner=(left, top), fill=True)
+    page = Page(PRINT, picture.crop((left, top, right, bottom)), "The Drowned Coast", SAN_DIEGO,
+                (TODAY - ICE_AGE, TODAY), below=CHARTS, corner=(left, top), fill=True)
     label_places(page, ground)
     scale_bar(page, ground)
     px = page.px
-    page.image.paste(charts(px(1000) - 2 * page.margin, px(122), page.unit), (page.margin, page.bottom + px(10)))
+    drawn = charts(px(1000) - 2 * page.margin, px(118), px(1000) / 1000)
+    page.image.paste(drawn, (page.margin, page.bottom + px(10)))
     return page.finish(CREDIT)
 
 

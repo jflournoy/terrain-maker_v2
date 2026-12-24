@@ -1,8 +1,9 @@
 """
 The look the posters share, and the page they are laid out on.
 
-Nearly white paper, EB Garamond in dark French gray, one title, one line of credit, and the largest
-map that fits a standard print size.
+Nearly white paper, small type in French gray like the edge of a USGS sheet, and the largest map that
+fits a standard print size. Every map is one more look at the same ground at another time, so every
+sheet has the same line of time at its foot, with a mark where that map belongs.
 """
 
 import argparse
@@ -15,7 +16,9 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 PAPER = (252, 250, 244)     # a step off bright white: seen beside a white mat, not on its own
 INK = (72, 75, 89)          # dark French gray
 MUTED = (112, 115, 129)     # the same gray, lighter, for sources and notes
+FRENCH_GRAY = (128, 132, 150)      # lighter still, for the title and the lines around the map
 HAIRLINE = (190, 192, 200)
+TODAY, ICE_AGE = 2026, 20_000      # the year, and how many years the line of time goes back
 
 FONT_DIR = Path(__file__).parent / "fonts"
 OUTPUT = Path(__file__).resolve().parents[2] / "output" / "posters"
@@ -32,110 +35,153 @@ def font(size, weight=400, italic=False):
 
 
 class Sheet:
-    """A blank sheet of the paper in a print size.
+    """A sheet of the paper in a print size, with what every poster has around its picture.
 
-    Type sizes and margins are in thousandths of the page's width, and the same on every poster.
+    The title is at the top left and the place at the top right. Along the bottom runs one line of
+    time, from the ice age to today, with a mark at the time the map shows. All of it is measured in
+    inches, so it is the same on every size of print: hang them with their bottoms level, and the
+    line goes on from one to the next.
     """
 
-    MARGIN, TITLE, ASIDE, KEY, CREDIT = 24, 62, 26, 14, 8.5
-    TITLE_BASE, GAP = 68, 12     # the title's baseline, and the space between things
+    MARGIN, TITLE_BASE, LINE = 0.62, 0.94, 1.15      # LINE is the height of the line above the bottom
+    TITLE, PLACE, KEY, SMALL, CREDIT = 0.41, 0.28, 0.27, 0.25, 0.17      # sizes of type
+    GAP, KEY_ROOM = 0.32, 0.42
 
-    def __init__(self, inches, unit):
-        """inches is the (width, height) of the print, and unit the pixels in a thousandth of its width."""
-        self.inches, self.unit = inches, unit
-        self.tall = 1000 * inches[1] / inches[0]
-        self.margin = self.px(self.MARGIN)
-        self.image = Image.new("RGB", (self.px(1000), self.px(self.tall)), PAPER)
+    def __init__(self, inches, ppi, title, where, when, words=""):
+        """
+        Args:
+            inches: (width, height) of the print.
+            where: (latitude, longitude) of the place.
+            when: The year the map shows, a (first, last) pair of years, or None for a map of no one time.
+            words: What to write at the mark.
+        """
+        self.inches, self.ppi = inches, ppi
+        self.margin = self.inch(self.MARGIN)
+        self.image = Image.new("RGB", (self.inch(inches[0]), self.inch(inches[1])), PAPER)
         self.draw = ImageDraw.Draw(self.image)
+        self.line = self.image.height - self.inch(self.LINE)
+        right, base = self.image.width - self.margin, self.inch(self.TITLE_BASE)
+        face, apart = self.type(self.TITLE, 500), 0.21 * self.TITLE * self.ppi
+        x = self.margin
+        for letter in title.upper():
+            self.draw.text((x, base), letter, font=face, fill=FRENCH_GRAY, anchor="ls")
+            x += face.getlength(letter) + apart
+        self.draw.text((right, base), degrees(*where), font=self.type(self.PLACE), fill=FRENCH_GRAY, anchor="rs")
+        self._draw_time(when, words)
+
+    def inch(self, inches):
+        """Inches in pixels."""
+        return round(inches * self.ppi)
 
     def px(self, units):
-        return round(units * self.unit)
+        """Thousandths of the page's width in pixels, for what is drawn on the picture."""
+        return round(units * self.image.width / 1000)
+
+    def type(self, inches, weight=400, italic=False):
+        return font(inches * self.ppi, weight, italic)
 
     def font(self, units, weight=400, italic=False):
-        return font(units * self.unit, weight, italic)
+        return font(units * self.image.width / 1000, weight, italic)
 
-    def keys(self, y, items):
-        """A line of (swatch image or color, words) from the left margin, with its middle at y."""
-        x, face = self.margin, self.font(self.KEY)
+    def _draw_time(self, when, words):
+        pen, inch, right = self.draw, self.inch, self.image.width - self.margin
+
+        def along(year):
+            return self.margin + (right - self.margin) * (1 - since(year))
+
+        y, thick = self.line, max(1, inch(0.02))
+        pen.rectangle([self.margin, y, right, y + thick - 1], fill=FRENCH_GRAY)
+        for ago in (ICE_AGE, 10_000, 1000, 100, 10, 0):
+            x = min(along(TODAY - ago), right - thick)
+            pen.rectangle([x, y - inch(0.12 if ago in (0, ICE_AGE) else 0.07), x + thick - 1, y], fill=FRENCH_GRAY)
+        ends = [("20,000 years ago", self.margin, "ls"), ("today", right, "rs")]
+        face, base, half = self.type(self.SMALL), y + inch(0.32), inch(0.04)
+        if when is not None:
+            first, last = when if isinstance(when, tuple) else (when, when)
+            if first == last:
+                x = min(max(along(first), self.margin + half), right - half)
+                pen.rectangle([x - half, y - inch(0.21), x + half, y + thick - 1], fill=INK)
+            else:
+                pen.rectangle([along(first), y - half + thick / 2, along(last), y + half + thick / 2], fill=INK)
+            words = words or ("today" if first == TODAY else "")
+            wide = face.getlength(words)
+            x = min(max(along(first) - wide / 2, self.margin), right - wide)
+            if words:
+                pen.text((x, base), words, font=face, fill=INK, anchor="ls")
+                # An end of the line keeps its name where there is room
+                ends = [(name, at, anchor) for name, at, anchor in ends
+                        if abs(at - np.clip(at, x, x + wide)) > face.getlength(name) + inch(0.2)]
+        for name, at, anchor in ends:
+            pen.text((at, base), name, font=face, fill=MUTED, anchor=anchor)
+
+    def keys(self, items):
+        """A row of (swatch image or color, words) above the line of time."""
+        x, y, face = self.margin, self.line - self.inch(0.52), self.type(self.KEY)
         for swatch, words in items:
             if not isinstance(swatch, Image.Image):
-                swatch = Image.new("RGB", (self.px(24), self.px(11)), swatch)
+                swatch = Image.new("RGB", (self.inch(0.46), self.inch(0.2)), swatch)
             self.image.paste(swatch, (round(x), round(y - swatch.height / 2)))
-            x += swatch.width + self.px(7)
+            x += swatch.width + self.inch(0.14)
             self.draw.text((x, y), words, font=face, fill=INK, anchor="lm")
-            x += self.draw.textlength(words, font=face) + self.px(22)
-        if x - self.px(22) > self.image.width - self.margin:
+            x += self.draw.textlength(words, font=face) + self.inch(0.45)
+        if x - self.inch(0.45) > self.image.width - self.margin:
             raise ValueError("The key is wider than the page")
 
     def finish(self, credit):
         """The sheet with its one line of credit."""
-        face = self.font(self.CREDIT)
+        face = self.type(self.CREDIT)
         if self.draw.textlength(credit, font=face) > self.image.width - 2 * self.margin:
             raise ValueError(f"The credit is wider than the page: {credit}")
-        self.draw.text((self.margin, self.px(self.tall - self.MARGIN)), credit, font=face, fill=MUTED, anchor="ls")
+        self.draw.text((self.margin, self.line + self.inch(0.62)), credit, font=face, fill=MUTED, anchor="ls")
         self.image.info["dpi"] = (self.image.width / self.inches[0],) * 2
         return self.image
 
 
 class Page(Sheet):
-    """A sheet holding a title and the largest picture that fits.
+    """A sheet with the largest picture that fits.
 
     Attributes:
         left, top, bottom: Where the picture lies on the page, in pixels.
         origin: Add it to a pixel of the render the picture was cut from to get the pixel of the page.
     """
 
-    def __init__(self, inches, picture, title, aside="", below=0, widest=None, corner=(0, 0), fill=False):
+    def __init__(self, inches, picture, title, where, when, words="", below=0.0, corner=(0, 0), fill=False):
         """
         Args:
-            inches: (width, height) of the print.
-            picture: Image, laid down at its own resolution. One with an alpha channel moves up
-                until its skyline nears the title.
-            aside: A few small words after the title.
-            below: Height to keep free under the picture, above the credit.
-            widest: Most width the picture may take. It then sits against the right margin.
+            picture: Image, laid down at its own resolution.
+            below: Inches to keep free under the picture, above the line of time.
             corner: The pixel of the render at the picture's top left, as cut_out returns.
             fill: Take rows off the top of the picture so that it reaches from margin to margin.
+            The others are a Sheet's.
         """
-        tall, room = 1000 * inches[1] / inches[0], 1000 - 2 * self.MARGIN
-        ceiling = self.TITLE_BASE + 0.22 * self.TITLE + self.GAP
-        floor = tall - self.MARGIN - 1.6 * self.CREDIT - below - self.GAP
+        ceiling = self.TITLE_BASE + self.GAP
+        wide, tall = inches[0] - 2 * self.MARGIN, inches[1] - self.LINE - self.GAP - below - ceiling
+        if tall <= 0:
+            raise ValueError("No room for the picture on this page")
         if fill:
-            spare = max(0, int(np.ceil(picture.height - (floor - ceiling) * picture.width / room)))
+            spare = max(0, int(np.ceil(picture.height - tall * picture.width / wide)))
             picture = picture.crop((0, spare, *picture.size))
             corner = (corner[0], corner[1] + spare)
-        aside_at, end = self._heading_ends(title, aside)
-        scale, left, top = self._fit(picture, min(room, widest or room), bool(widest), end, ceiling, floor)
-        super().__init__(inches, 1 / scale)
-        self.left, self.top = self.px(left), self.px(top)
+        super().__init__(inches, max(picture.width / wide, picture.height / tall), title, where, when, words)
+        self.left = (self.image.width - picture.width) // 2
+        self.top = self.inch(ceiling) + max(0, self.inch(tall) - picture.height) // 2
         self.bottom = self.top + picture.height
         self.origin = np.array([self.left - corner[0], self.top - corner[1]])
         self.image.paste(picture, (self.left, self.top), picture if picture.mode == "RGBA" else None)
-        base = self.px(self.TITLE_BASE)
-        self.draw.text((self.margin - self.px(2.5), base), title, font=self.font(self.TITLE, 500), fill=INK, anchor="ls")
-        self.draw.text((self.px(aside_at), base), aside, font=self.font(self.ASIDE), fill=INK, anchor="ls")
 
-    def _heading_ends(self, title, aside):
-        """Where the aside starts, and where the heading ends."""
-        end = self.MARGIN + font(1000, 500).getlength(title) * self.TITLE / 1000
-        start = end + 16
-        return start, start + font(1000).getlength(aside) * self.ASIDE / 1000 if aside else end
 
-    def _fit(self, picture, widest, to_the_right, heading_end, ceiling, floor):
-        """The largest scale at which the picture fits, and its left and top."""
-        skyline = np.zeros(picture.width)
-        if picture.mode == "RGBA":
-            solid = np.asarray(picture.getchannel("A")) > 0
-            skyline = np.where(solid.any(axis=0), solid.argmax(axis=0), solid.shape[0])
-        for wide in np.arange(widest, 200, -1.0):
-            scale = wide / picture.width
-            left = 1000 - self.MARGIN - wide if to_the_right else (1000 - wide) / 2
-            under_heading = skyline[:max(1, round((heading_end + self.GAP - left) / scale))]
-            top = max(self.MARGIN, ceiling - scale * under_heading.min())
-            spare = floor - top - scale * picture.height
-            if spare >= 0:
-                return scale, left, top + spare / 2
-        raise ValueError("No room for the picture on this page")
+def since(year):
+    """How far back a year is, from 0 today to 1 in the ice age. The scale is a logarithm that starts at 20 years."""
+    ago = np.clip(TODAY - year, 0, ICE_AGE)
+    return np.log1p(ago / 20) / np.log1p(ICE_AGE / 20)
+
+
+def degrees(lat, lon):
+    """A place in degrees and minutes."""
+    def one(value, positive, negative):
+        whole, minutes = divmod(round(abs(value) * 60), 60)
+        return f"{whole}\N{DEGREE SIGN}{minutes:02d}\N{PRIME} {positive if value >= 0 else negative}"
+    return f"{one(lat, 'N', 'S')}   {one(lon, 'E', 'W')}"
 
 
 def lay_bands(image, lines, width, opacity, *, color=(255, 255, 255), shadow=0.0, hollow=0.0, round_ends=False):

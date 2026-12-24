@@ -18,9 +18,10 @@ from PIL import Image
 from scipy import ndimage
 
 from poster_style import INK, PAPER, Page, poster_parser, save_print
-from runoff import Runoff
+from runoff import VIEW, Runoff
 from terrain_maker.terrain.hydrology.drainage_tree import basin_divides
 
+PRINT = (24, 20)          # inches
 MIN_KM2 = 4.0             # basins smaller than this are not parted
 FLAT_M, LARGE_KM2 = 25.0, 60.0
 SEA = (221, 227, 233)
@@ -35,8 +36,9 @@ def main():
     args = poster_parser(__doc__, __file__, width=6000).parse_args()
     runoff = Runoff()
     rows, cols = runoff.view()
-    picture = draw(runoff, *ridges(runoff), round(args.width * (1 - 2 * Page.MARGIN / 1000)))
-    page = Page((24, 20), picture, "Ridgelines", fill=True)
+    picture = draw(runoff, *ridges(runoff), round(args.width * (1 - 2 * Page.MARGIN / PRINT[0])))
+    south, west, north, east = VIEW
+    page = Page(PRINT, picture, "Ridgelines", ((south + north) / 2, (west + east) / 2), None, fill=True)
     per_cell = picture.width / (cols.stop - cols.start)
     for places, weight, halo in ((BASINS, 500, PAPER), (WATERS, 400, SEA)):
         for name, lat, lon in places:

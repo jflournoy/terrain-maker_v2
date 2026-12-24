@@ -26,8 +26,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from rasterio import Affine
 from scipy import ndimage
 
-from poster_style import INK, MUTED, Page, poster_parser, save_print
-from region import DATA, HEIGHT_UNIT, MAIN_ROADS, UTM, elevation, north_of_border, on_structure, overture, utm
+from poster_style import INK, MUTED, TODAY, Page, poster_parser, save_print
+from region import DATA, HEIGHT_UNIT, MAIN_ROADS, SAN_DIEGO, UTM, elevation, north_of_border, on_structure, overture, utm
 from runoff import area_km2, storm_flow
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
@@ -264,7 +264,7 @@ def with_open_sea(grid, in_west, in_south):
 def compose(picture, view, counts):
     ground, corner = cut_out(picture)
     ground = fade_top(shining(picture, corner, ground), picture.width)
-    page = Page((24, 20), ground, "River Whiplash", below=48, corner=corner)
+    page = Page((24, 20), ground, "River Whiplash", SAN_DIEGO, TODAY, below=0.95, corner=corner)
     label(page, view, picture.width / 4200)
     legend(page, {name: int(float(f"{count:.2g}")) for name, count in counts.items()})
     return page.finish(CREDIT)
@@ -322,12 +322,12 @@ def legend(page, counts):
              ((70, 150, 240), f"{counts['zone100']:,} buildings", "in the 100-year flood zone"),
              ((42, 92, 150), f"{counts['zone500']:,} more", "in the 500-year zone"),
              ((255, 122, 40), f"{counts['hidden']:,} more", "beside hidden storm channels")]
-    px, y = page.px, page.bottom + page.px(14)
+    inch, y = page.inch, page.line - page.inch(1.05)
     for i, (color, head, note) in enumerate(items):
         x = page.margin + i * (page.image.width - 2 * page.margin) // len(items)
-        page.draw.rounded_rectangle([x, y, x + px(30), y + px(3.5)], px(1.7), fill=color)
-        page.draw.text((x, y + px(23)), head, font=page.font(20, 500), fill=INK, anchor="ls")
-        page.draw.text((x, y + px(38)), note, font=page.font(12.5), fill=MUTED, anchor="ls")
+        page.draw.rounded_rectangle([x, y, x + inch(0.7), y + inch(0.08)], inch(0.04), fill=color)
+        page.draw.text((x, y + inch(0.43)), head, font=page.type(0.34, 500), fill=INK, anchor="ls")
+        page.draw.text((x, y + inch(0.73)), note, font=page.type(0.25), fill=MUTED, anchor="ls")
 
 
 if __name__ == "__main__":

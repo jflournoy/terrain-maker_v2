@@ -8,10 +8,10 @@ river and stream in the park's southwest.
     python examples/posters/canoe_lake.py
     python examples/posters/canoe_lake.py --width 1600 --cell 24 --samples 16      # a draft
     python examples/posters/canoe_lake.py --compose-only
-    python examples/posters/canoe_lake.py --trip trip.json --dates "June 2025"     # a trip of your own
+    python examples/posters/canoe_lake.py --trip trip.json --words "June 2025"     # a trip of your own
 
 A trip is a JSON list of recordings in order, each with its "start" time and its "line" of (lat, lon).
-The map is then framed around it, with a dot at each night's camp.
+The map is then framed around it, with a tent at each night's camp.
 """
 
 import itertools
@@ -21,7 +21,6 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
-import seaborn as sns
 import shapely
 from PIL import Image
 from pyproj import Transformer
@@ -31,33 +30,32 @@ from rasterio.warp import Resampling
 from scipy import ndimage
 from skimage.graph import route_through_array
 
-from poster_style import Page, lay_bands, poster_parser, save_print
+from lake_country import colors, water
+from poster_style import TODAY, Page, lay_bands, lay_shape, poster_parser, save_print
 from region import DATA, HEIGHT_UNIT, Grid, overture
-from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 
 LIDAR = "https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-2m/8_2-mosaic-2m-dtm.tif"
 UTM = "EPSG:32617"
 CANOE_LAKE = (45.555, -78.715)
-WIDE_M, TALL_M = 38_000, 35_000
+WIDE_M, TALL_M = 34_700, 35_000
 DATA_BOX = (45.38, -79.02, 45.76, -78.38)       # what is downloaded of the water
 FOLDER = DATA / "canoe_lake"
+WATER = UTM, DATA_BOX, FOLDER / "water"
 EXAGGERATION = 3.5
 CREDIT = "Heights \N{MULTIPLICATION SIGN}3.5. Natural Resources Canada lidar, Overture Maps."
 
-MAKO, LAND = sns.color_palette("mako", as_cmap=True), sns.color_palette("rocket", as_cmap=True)
-LAKE_RGB, LAND_PART = MAKO(.88)[:3], (.25, .85)       # pale water in autumn hills
-RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4
 TRIP_ROOM = 1.47              # the map's height, in heights of the trip
 TRIP_WIDTH = 1 / 560          # of the line, in widths of the picture
+TENT_WIDTH, TENT_RGB = 1 / 92, (206, 32, 41)
 TRIP_RGB, TRIP_EDGE_RGB = (40, 110, 255), (255, 255, 255)   # blue on white, clear of the hills to color-blind eyes too
 
 
 def main():
     parser = poster_parser(__doc__, __file__, width=5400, cell=10.0, samples=48)
     parser.add_argument("--trip", type=Path, help="JSON file of a trip to draw and to frame the map around")
-    parser.add_argument("--dates", default="", help="words beside the title")
+    parser.add_argument("--words", default="", help="words at the mark on the line of time")
     args = parser.parse_args()
     trip = json.loads(args.trip.read_text()) if args.trip else []
     grid = frame(trip, args.cell)
@@ -68,7 +66,7 @@ def main():
     if trip:
         draw_trip(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
     picture, _ = cut_out(image, threshold=48)      # near the brightness of the block's side, for a clean edge
-    page = Page((24, 20), picture, "Canoe Lake, Algonquin", args.dates)
+    page = Page((24, 20), picture, "Canoe Lake", CANOE_LAKE, TODAY, args.words)
     save_print(page.finish(CREDIT), args.output_dir / "canoe_lake.png")
 
 
@@ -88,7 +86,7 @@ def frame(trip, cell):
 
 def render(path, grid, args):
     ground = lidar_ground(grid)
-    terrain = terrain_from_grid(ground, grid.tf, UTM, colors, water(grid), target_vertices=int(1.05 * ground.size))
+    terrain = terrain_from_grid(ground, grid.tf, UTM, colors, water(grid, *WATER), target_vertices=int(1.05 * ground.size))
     rows, cols = grid.shape
     render_perspective(terrain, path, args.width, round(args.width * .95), look_at=grid.tf * (cols / 2, rows / 2),
                        pitch=56, distance=2.5 * cols * grid.cell, focal_length=74, exaggeration=EXAGGERATION,
@@ -97,7 +95,7 @@ def render(path, grid, args):
 
 
 def draw_trip(image, trip, grid, view):
-    """The way paddled and carried, as a blue line with a white edge, and a dot at each night's camp."""
+    """The way paddled and carried, as a blue line with a white edge, and a tent at each night's camp."""
     ground = lidar_ground(grid)
 
     def pixels(xy):
@@ -114,11 +112,19 @@ def draw_trip(image, trip, grid, view):
     days = [leg["start"][:10] for leg in trip]
     camps = pixels([leg[-1] for leg, day, after in zip(legs, days, days[1:]) if day != after])
     thick = image.width * TRIP_WIDTH
-    dots = [[camp, camp + (0.01, 0)] for camp in camps]
     lay_bands(image, lines, 1.6 * thick, 0.9, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
-    lay_bands(image, dots, 4.6 * thick, 1.0, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
     lay_bands(image, lines, thick, 1.0, color=TRIP_RGB, round_ends=True)
-    lay_bands(image, dots, 3.4 * thick, 1.0, color=TRIP_RGB, round_ends=True)
+    for camp in camps:
+        lay_tent(image, camp, TENT_WIDTH * image.width)
+
+
+def lay_tent(image, foot, wide):
+    """A red tent with a white edge, standing on a pixel."""
+    x, y = foot
+    tent = shapely.Polygon([(x - wide / 2, y), (x, y - 0.86 * wide), (x + wide / 2, y)])
+    door = shapely.Polygon([(x - 0.15 * wide, y), (x, y - 0.42 * wide), (x + 0.15 * wide, y)])
+    lay_shape(image, tent.buffer(0.13 * wide, join_style="mitre"), 1.0, color=TRIP_EDGE_RGB, shadow=0.6, blur=0.12 * wide)
+    lay_shape(image, tent.difference(door), 1.0, color=TENT_RGB)
 
 
 def between(start, end, grid):
@@ -128,7 +134,7 @@ def between(start, end, grid):
     rows = slice(max(0, int(min(r0, r1)) - pad), int(max(r0, r1)) + pad)
     cols = slice(max(0, int(min(c0, c1)) - pad), int(max(c0, c1)) + pad)
     part = grid.window(rows, cols)
-    wet, trail = water(part), part.lines(portages(), 3 * part.cell)
+    wet, trail = water(part, *WATER), part.lines(portages(), 3 * part.cell)
     cost = np.select([wet["lakes"] > 0.5, wet["rivers"] > 0.3, trail > 0.3], [1.0, 1.5, 1.5], 12.0)
     way, _ = route_through_array(cost, *((int(r) - rows.start, int(c) - cols.start) for r, c in ((r0, c0), (r1, c1))))
     middle = np.column_stack(part.tf * (np.array(way)[:, 1] + 0.5, np.array(way)[:, 0] + 0.5))
@@ -174,33 +180,6 @@ def read_lidar(tf, shape, side=500):
     if np.isnan(ground).any():
         raise RuntimeError(f"The lidar has gaps here: {np.isnan(ground).mean():.1%} of the ground")
     return ground
-
-
-def water(grid):
-    """How much of each cell is lake, river and stream."""
-    table = overture(DATA_BOX, "base", "water", ["geometry", "subtype"], FOLDER / "water")
-    lakes, rivers, streams = [], [], []
-    for row in table.to_pylist():
-        shape = project_shapes(row["geometry"], UTM)
-        if row["subtype"] == "physical":
-            continue                                   # bays, capes and falls: the names of parts of others
-        if "Polygon" in shape.geom_type:
-            lakes.append(shape)
-        elif "Line" in shape.geom_type:
-            parts = [shapely.get_coordinates(part) for part in shapely.get_parts(shape)]
-            (rivers if row["subtype"] == "river" else streams).extend(parts)
-    return {"lakes": ndimage.gaussian_filter(grid.burn(lakes).astype(np.float32), 0.6),
-            "rivers": grid.lines(rivers, max(RIVER_M, 1.3 * grid.cell)),
-            "streams": STREAM_OPACITY * grid.lines(streams, max(STREAM_M, 1.3 * grid.cell))}
-
-
-def colors(z, lakes, rivers, streams):
-    low, high = np.nanpercentile(z, [0.5, 99.8])
-    start, end = LAND_PART
-    rgb = LAND(start + (end - start) * np.clip((z - low) / (high - low), 0, 1))[..., :3]
-    for cover in (streams, rivers, lakes):
-        rgb = paint(rgb, cover, LAKE_RGB)
-    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
 if __name__ == "__main__":

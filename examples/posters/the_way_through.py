@@ -21,7 +21,7 @@ from rasterio.warp import Resampling
 from close_ups import (EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch, finished_close_up,
                        render_close_up)
 from mountain_roads import COLORS, ROAD_RGB
-from poster_style import INK, MUTED, Sheet, font, lay_bands, poster_parser, save_print
+from poster_style import INK, MUTED, TODAY, Sheet, lay_bands, poster_parser, save_print
 from region import UTM, elevation, lonlat
 from road_lines import BBOX, FOLDER, RoadSystem
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
@@ -88,8 +88,11 @@ ROAD_WIDTHS_M = {"motorway": 300.0, "trunk": 240.0, "primary": 170.0, "secondary
 FEATURED_M, FEATURED_RGB = 330.0, (12, 8, 16)     # the featured roads on the main map, along their whole length
 HIGHLIGHT_M, HIGHLIGHT_OPACITY = 520.0, 0.65      # and the stretches of the close-ups
 OVERVIEW_EXAGGERATION = 3.7
+OLDEST = 1871                                     # the toll road from Banner up to Julian
 KEY_GROUND = (164, 48, 104)                       # the close-ups' ground, behind the roads in the key
-COLUMNS = 4
+KEY = [([(NEW_WIDTH, NEW_RGB)], "The road today"),
+       ([(OLD_EDGE_WIDTH, NEW_RGB), (OLD_WIDTH, OLD_RGB)], "The road before it, where it left this one")]
+ROWS, COLUMNS = 7, 4
 
 
 def main():
@@ -143,31 +146,27 @@ def render_overview(system, routes, path, width, samples):
 
 
 def compose(folder):
-    """One 24x36 panel: the title beside the main map, then every close-up, four to a row."""
-    page = Sheet((24, 36), 6.0)
+    """One 24x36 panel, four close-ups to a row. The main map has the place of four at the top right."""
+    south, west, north, east = BBOX
+    page = Sheet((24, 36), 250, "The Way Through", ((south + north) / 2, (west + east) / 2), (OLDEST, TODAY), str(OLDEST))
     px, gap = page.px, page.px(13)
     wide = (page.image.width - 2 * page.margin - (COLUMNS - 1) * gap) // COLUMNS
     blocks = [fit(finished_close_up(folder / f"{name}.png"), wide) for name in STRETCHES]
     # A very tall block would leave a hole beside it
-    tallest = 1.35 * np.median([block.height for block in blocks])
+    tallest = 1.2 * np.median([block.height for block in blocks])
     blocks = [block if block.height <= tallest else fit(block, round(block.width * tallest / block.height), round(tallest))
               for block in blocks]
-    rows = [range(i, min(i + COLUMNS, len(blocks))) for i in range(0, len(blocks), COLUMNS)]
-    heights = [max(blocks[i].height for i in row) for row in rows]
-
-    # The main map takes all the height that the close-ups leave
-    caption, between = px(31), px(9)
-    foot = page.image.height - page.margin - px(1.6 * page.CREDIT)
-    left, bottom = lay_overview(page, folder, foot - page.margin - sum(heights) - len(rows) * (caption + between))
-    heading(page, left)
-    key(page, bottom)
-    y = bottom + between
-    for row, height in zip(rows, heights):
-        for col, i in enumerate(row):
-            x = page.margin + col * (wide + gap)
-            page.image.paste(blocks[i], (x + (wide - blocks[i].width) // 2, y + height - blocks[i].height), blocks[i])
-            describe(page, x, y + height + px(13.5), i + 1, list(STRETCHES.values())[i])
-        y += height + caption + between
+    # The first two rows are half as long, beside the main map, and as tall as it needs
+    caption, top = px(36), page.inch(page.TITLE_BASE + page.GAP)
+    main_map = lay_overview(page, folder, 2 * wide + gap, top)
+    rest = (page.line - page.inch(page.GAP + page.KEY_ROOM) - main_map - caption) / (ROWS - 2)
+    floors = [(top + main_map - caption) // 2, main_map, *(main_map + round(rest * (k + 1)) for k in range(ROWS - 2))]
+    cells = [(row, col) for row in range(ROWS) for col in range(COLUMNS) if row > 1 or col < 2]
+    for i, (block, stretch, (row, col)) in enumerate(zip(blocks, STRETCHES.values(), cells, strict=True), 1):
+        x, floor = page.margin + col * (wide + gap), floors[row]
+        page.image.paste(block, (x + (wide - block.width) // 2, floor - block.height), block)
+        describe(page, x, floor + px(13.5), i, stretch)
+    page.keys([(road_swatch((px(34), px(12)), bands), words) for bands, words in KEY])
     return page.finish(f"Old roads within {tolerance(folder)} of today's, depending on scale, are drawn as one with it. "
                        f"Heights \N{MULTIPLICATION SIGN}{EXAGGERATION}. Overture Maps, Terrain Tiles.")
 
@@ -176,8 +175,8 @@ def fit(image, width, height=None):
     return image.resize((width, height or round(image.height * width / image.width)), Image.LANCZOS)
 
 
-def lay_overview(page, folder, height):
-    """Put the main map, numbered, in the top right corner. Returns its left and bottom."""
+def lay_overview(page, folder, width, top):
+    """Put the main map, numbered, against the right margin. Returns its bottom."""
     picture, ground = Image.open(folder / "overview.png").convert("RGB"), MapImage.load(folder / "overview.map.json")
     roads = json.loads((folder / "roads.json").read_text())
     land, scale = picture.copy(), ground.px_per_unit
@@ -188,12 +187,11 @@ def lay_overview(page, folder, height):
     lay_bands(picture, stretches, HIGHLIGHT_M * scale, 0.0, shadow=0.7)
     lay_bands(picture, stretches, HIGHLIGHT_M * scale, 1.0, color=land)
     lay_bands(picture, stretches, HIGHLIGHT_M * scale, HIGHLIGHT_OPACITY, color=NEW_RGB)
-    width = round(picture.width * height / picture.height)
-    left, top = page.image.width - page.margin - width, page.margin
+    left, height = page.image.width - page.margin - width, round(picture.height * width / picture.width)
     page.image.paste(fit(picture, width, height), (left, top))
     middles = np.array([ground.lonlat(*lonlat(*middle)) for middle in roads["middles"].values()])
     number(page, middles * width / picture.width + (left + page.px(9), top - page.px(7)))
-    return left, top + height
+    return top + height
 
 
 def number(page, spots):
@@ -208,24 +206,6 @@ def number(page, spots):
         pen.ellipse([x - r, y - r, x + r, y + r], fill=(13, 9, 17, 130))
         pen.text((x, y - page.px(0.5)), str(i), font=page.font(9, 500), fill=(255, 250, 242, 235), anchor="mm")
     page.image.paste(veil, mask=veil)
-
-
-def heading(page, right):
-    """The title in three lines, as wide as the space left of the main map."""
-    size = 0.93 * (right - page.margin) / font(1000, 500).getlength("Through") * 1000
-    for i, word in enumerate(("The", "Way", "Through")):
-        page.draw.text((page.margin - page.px(3), page.margin + (0.66 + 0.8 * i) * size), word, font=font(size, 500),
-                       fill=INK, anchor="ls")
-
-
-def key(page, bottom):
-    px = page.px
-    today = [(NEW_WIDTH, NEW_RGB)]
-    old = [(OLD_EDGE_WIDTH, NEW_RGB), (OLD_WIDTH, OLD_RGB)]
-    for up, words, bands in (21, "The road today", today), (0, "The road before it, where it left this one", old):
-        y = bottom - px(12) - px(up)
-        page.image.paste(road_swatch((px(34), px(12)), bands), (page.margin, y))
-        page.draw.text((page.margin + px(42), y + px(6)), words, font=page.font(page.KEY), fill=INK, anchor="lm")
 
 
 def road_swatch(size, bands):

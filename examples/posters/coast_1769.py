@@ -21,7 +21,7 @@ from scipy import ndimage
 
 from coast_survey import RIVER_OPACITY, SURVEY_DIR, CoastSurvey, stream_cover
 from poster_style import Page, poster_parser, save_print
-from region import UTM, elevation, lonlat, overture, utm
+from region import SAN_DIEGO, UTM, elevation, lonlat, overture, utm
 from scans import scan
 from seafloor import seafloor_on
 from terrain_maker.terrain.color_mapping import paint
@@ -71,8 +71,9 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    picture, _ = cut_out(Image.open(path))
-    save_print(Page((24, 20), picture, "San Diego, 1769").finish(CREDIT), args.output_dir / "coast_1769.png")
+    picture, _ = cut_out(Image.open(path), threshold=24)
+    page = Page((24, 20), picture, "San Diego", SAN_DIEGO, 1769, "1769")
+    save_print(page.finish(CREDIT), args.output_dir / "coast_1769.png")
 
 
 def render(path, args):

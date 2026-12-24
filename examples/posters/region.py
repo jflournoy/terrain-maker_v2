@@ -20,6 +20,7 @@ UTM = "EPSG:32611"
 OVERTURE_RELEASE = "2026-12-16.0"
 MAIN_ROADS = ("motorway", "trunk", "primary", "secondary", "tertiary")
 HEIGHT_UNIT = 1e-4     # terrain_from_grid's elevation_scale: a ViewImage wants heights in metres times this
+SAN_DIEGO = (32.716, -117.161)      # latitude and longitude of the city
 BORDER = ((-117.1235, 32.5343), (-114.7196, 32.7187))   # the US-Mexico line, lon/lat
 
 _to_utm = Transformer.from_crs("EPSG:4326", UTM, always_xy=True)

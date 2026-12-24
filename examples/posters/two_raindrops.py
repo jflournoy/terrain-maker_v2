@@ -15,8 +15,8 @@ from matplotlib.colors import LinearSegmentedColormap
 from PIL import Image
 from scipy import ndimage
 
-from poster_style import Page, lay_bands, poster_parser, save_print
-from region import UTM
+from poster_style import TODAY, Page, lay_bands, poster_parser, save_print
+from region import UTM, lonlat
 from runoff import Runoff
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
@@ -42,12 +42,13 @@ def main():
     picture, ground = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
     routes = two_routes(runoff)
     lengths = [np.hypot(*np.diff(route, axis=0).T).sum() / 1000 for route in routes]
+    landing = lonlat(*routes[0][0])[::-1]
     # The steps from cell to cell are smoothed away
     routes = [ground.xy(*ndimage.gaussian_filter1d(route, 1.6, axis=0, mode="nearest").T) for route in routes]
     picture = draw_streams(picture, ground, runoff)
     lay_bands(picture, routes, picture.width / 246, 0.47, color=NIGHT, round_ends=True)
     lay_bands(picture, routes, picture.width / 533, 0.92, color=WHITE, round_ends=True)
-    save_print(compose(picture, routes, lengths), args.output_dir / "two_raindrops.png")
+    save_print(compose(picture, routes, lengths, landing), args.output_dir / "two_raindrops.png")
 
 
 def render(path, runoff, args):
@@ -103,8 +104,8 @@ def draw_streams(picture, ground, runoff):
     return draw_segments(picture, segments, width, colors, shade=0.38)
 
 
-def compose(picture, routes, lengths):
-    page = Page((24, 20), picture, "Two Raindrops", below=24, fill=True)
+def compose(picture, routes, lengths, where):
+    page = Page((24, 20), picture, "Two Raindrops", where, TODAY, below=Page.KEY_ROOM, fill=True)
     px, pen = page.px, page.draw
     x, y = routes[0][0] + page.origin
     r = px(3.8)
@@ -115,15 +116,14 @@ def compose(picture, routes, lengths):
         at = route[int(along * len(route))] + page.origin + offset
         pen.text(tuple(at), f"{km:.0f} km to {sea}", font=page.font(16, 500), fill="white", anchor="lm",
                  stroke_width=px(1.8), stroke_fill=NIGHT)
-    page.keys(page.bottom + px(18), [(ramp(page, TO_PACIFIC), "Drains to the Pacific"),
-                                     (ramp(page, TO_DESERT), "Drains to the desert")])
+    page.keys([(ramp(page, TO_PACIFIC), "Drains to the Pacific"), (ramp(page, TO_DESERT), "Drains to the desert")])
     return page.finish(CREDIT)
 
 
 def ramp(page, cmap):
     """A strip of a colormap, for the key."""
-    strip = cmap(np.linspace(0, 1, page.px(120)))[None, :, :3]
-    return Image.fromarray((255 * strip).astype(np.uint8).repeat(page.px(8), axis=0))
+    strip = cmap(np.linspace(0, 1, page.inch(2)))[None, :, :3]
+    return Image.fromarray((255 * strip).astype(np.uint8).repeat(page.inch(0.14), axis=0))
 
 
 if __name__ == "__main__":

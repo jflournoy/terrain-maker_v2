@@ -4,8 +4,12 @@ Each script makes one print, at a standard size, in a shared look. They need `bp
 download their data the first time. A full render takes many minutes; every script's `--help` shows a
 quick draft.
 
+Every map is one more look at the same ground at another time. So every sheet has one line of time at
+its foot, from the ice age to today, with a mark where that map belongs. The line is at the same height
+on every size: hang the prints with their bottoms level, and it goes on from one to the next.
+
 **New here? Start with [`place_to_print.py`](place_to_print.py)**, which takes any place on Earth from
-its edges to a finished print in one short page of code:
+its edges to a finished print, lakes and rivers included, in one short page of code:
 
 ```bash
 python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
@@ -32,7 +36,8 @@ The rest is shared:
 
 | File | What it holds |
 |---|---|
-| `poster_style.py` | Paper, type, page layout, saving a print |
+| `poster_style.py` | Paper, type, the line of time, page layout, saving a print |
+| `lake_country.py` | Autumn hills and pale water, for any place |
 | `region.py` | The map grid and settings for San Diego |
 | `seafloor.py`, `climate.py`, `runoff.py` | Sonar and lidar; sea level and CO₂; rain and rivers |
 | `coast_survey.py`, `scans.py` | The survey of 1851, and scans of old USGS maps |

@@ -18,7 +18,7 @@ from scipy import ndimage
 
 from coast_survey import RIVER_OPACITY, STREAMS, SURVEY_DIR, CoastSurvey, stream_cover
 from poster_style import Page, poster_parser, save_print
-from region import UTM, elevation, overture
+from region import SAN_DIEGO, UTM, elevation, overture
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
@@ -99,8 +99,8 @@ def colors(z, water, flat, marsh, sand, channel, creeks, streams):
 
 
 def compose(picture):
-    page = Page((20, 20), cut_out(picture)[0], "The Wetlands of 1769", below=26)
-    page.keys(page.bottom + page.px(22), [(tuple(int(255 * v) for v in rgb), words) for rgb, words in KEY])
+    page = Page((20, 20), cut_out(picture, threshold=24)[0], "The Wetlands", SAN_DIEGO, 1769, "1769", below=Page.KEY_ROOM)
+    page.keys([(tuple(int(255 * v) for v in rgb), words) for rgb, words in KEY])
     return page.finish(CREDIT)
 
 

@@ -30,9 +30,26 @@ def test_picture_pixels_keep_their_place_on_the_page():
 
     render = Image.new("RGB", (400, 300), (0, 90, 0))
     render.putpixel((250, 200), (255, 0, 0))
-    page = Page((20, 16), render.crop((100, 50, 400, 300)), "Title", corner=(100, 50))
+    page = Page((20, 16), render.crop((100, 50, 400, 300)), "Title", (32.7, -117.2), 1904, corner=(100, 50))
     x, y = page.origin + (250, 200)
     assert page.image.getpixel((int(x), int(y))) == (255, 0, 0)
+
+
+def test_the_line_of_time_is_at_one_height_on_every_size_of_print():
+    from poster_style import Sheet
+
+    small, large = (Sheet(inches, ppi, "Title", (0, 0), None) for inches, ppi in (((20, 16), 60), ((24, 36), 90)))
+    heights = [(sheet.image.height - sheet.line) / sheet.ppi for sheet in (small, large)]
+    np.testing.assert_allclose(heights, Sheet.LINE, atol=0.02)
+
+
+def test_years_and_places_in_words():
+    from poster_style import ICE_AGE, TODAY, degrees, since
+
+    assert since(TODAY) == since(TODAY + 1) == 0 and since(TODAY - ICE_AGE) == 1
+    assert 0 < since(1904) < since(1769) < 1
+    assert degrees(32.716, -117.161) == "32\N{DEGREE SIGN}43\N{PRIME} N   117\N{DEGREE SIGN}10\N{PRIME} W"
+    assert degrees(-0.5, 59.9999).startswith("0\N{DEGREE SIGN}30\N{PRIME} S   60\N{DEGREE SIGN}00")
 
 
 def test_grid_finds_the_place_it_was_asked_for():

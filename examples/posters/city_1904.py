@@ -19,7 +19,7 @@ from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
 from poster_style import Page, poster_parser, save_print
-from region import UTM, Grid, elevation, lonlat, overture, utm
+from region import SAN_DIEGO, UTM, Grid, elevation, lonlat, overture, utm
 from scans import SCAN_DIR, scan
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
@@ -27,7 +27,7 @@ from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.scanned_maps import (
     Shifts, contour_ink, fit_shift, follow_line, load_sheets, mapped_water, measure_shifts, paper_color, water_ink)
 
-VIEW = (32.538, -117.338, 32.925, -116.778)   # the border to Miramar, the ocean to El Capitan: south, west, north, east
+VIEW = (32.538, -117.338, 32.925, -116.826)   # the border to Miramar, the ocean to the hills past El Cajon
 BBOX = (32.50, -117.38, 32.96, -116.74)       # everything the sheets need for matching
 EXAGGERATION = 3.0
 HERE = (32.71095, -117.16632)                 # 500 W Harbor Drive, where the map hangs: a small point of light
@@ -282,8 +282,8 @@ def metres_from_road(rgb, grid):
 
 
 def compose(picture, view):
-    picture, corner = cut_out(picture)
-    page = Page((20, 16), picture, "San Diego, 1904", "pop. 17,700", corner=corner)
+    picture, corner = cut_out(picture, threshold=48)
+    page = Page((20, 16), picture, "San Diego", SAN_DIEGO, 1904, "1904, pop. 17,700", corner=corner)
     x, y = view.lonlat(HERE[1], HERE[0], 0) + page.origin
     row, col = np.mgrid[:page.image.height, :page.image.width]
     away = np.hypot(col - x, row - y) / (picture.width / 4200)
