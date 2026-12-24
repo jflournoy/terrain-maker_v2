@@ -31,7 +31,7 @@ from rasterio.warp import Resampling
 from scipy import ndimage
 from skimage.graph import route_through_array
 
-from poster_style import INK, PAPER, Page, lay_bands, poster_parser, save_print
+from poster_style import Page, lay_bands, poster_parser, save_print
 from region import DATA, HEIGHT_UNIT, Grid, overture
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
@@ -49,8 +49,9 @@ CREDIT = "Heights \N{MULTIPLICATION SIGN}3.5. Natural Resources Canada lidar, Ov
 MAKO, LAND = sns.color_palette("mako", as_cmap=True), sns.color_palette("rocket", as_cmap=True)
 LAKE_RGB, LAND_PART = MAKO(.88)[:3], (.25, .85)       # pale water in autumn hills
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4
-TRIP_ROOM = 1.55              # the map's height, in heights of the trip
-TRIP_WIDTH = 1 / 480          # of the line, in widths of the picture
+TRIP_ROOM = 1.47              # the map's height, in heights of the trip
+TRIP_WIDTH = 1 / 640          # of the line, in widths of the picture
+TRIP_RGB, TRIP_EDGE_RGB = (252, 195, 40), (38, 16, 44)      # canoe yellow, and the dark of the valleys
 
 
 def main():
@@ -95,7 +96,7 @@ def render(path, grid, args):
 
 
 def draw_trip(image, trip, grid, view):
-    """The way paddled and carried, as a pale line with a dark edge, and a dot at each night's camp."""
+    """The way paddled and carried, as a yellow line with a dark edge, and a dot at each night's camp."""
     ground = lidar_ground(grid)
 
     def pixels(xy):
@@ -113,10 +114,10 @@ def draw_trip(image, trip, grid, view):
     camps = pixels([leg[-1] for leg, day, after in zip(legs, days, days[1:]) if day != after])
     thick = image.width * TRIP_WIDTH
     dots = [[camp, camp + (0.01, 0)] for camp in camps]
-    lay_bands(image, lines, 1.8 * thick, 0.9, color=INK, shadow=0.5, round_ends=True)
-    lay_bands(image, dots, 4.6 * thick, 1.0, color=INK, shadow=0.5, round_ends=True)
-    lay_bands(image, lines, thick, 1.0, color=PAPER, round_ends=True)
-    lay_bands(image, dots, 3.4 * thick, 1.0, color=PAPER, round_ends=True)
+    lay_bands(image, lines, 1.8 * thick, 0.9, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
+    lay_bands(image, dots, 4.6 * thick, 1.0, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
+    lay_bands(image, lines, thick, 1.0, color=TRIP_RGB, round_ends=True)
+    lay_bands(image, dots, 3.4 * thick, 1.0, color=TRIP_RGB, round_ends=True)
 
 
 def between(start, end, grid):
