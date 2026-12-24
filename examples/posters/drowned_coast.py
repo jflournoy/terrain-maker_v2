@@ -5,7 +5,8 @@ The Drowned Coast: San Diego 20,000 years ago, when the sea stood about 130 m lo
 So much water was locked in ice that the shore lay kilometres to the west, on what is now the
 continental shelf. All the land of that time, then dry or still dry, is colored by height on one
 ramp, against the sea of that time. The white line is today's coast, and faint lines are the coast at
-a few times in between. Two small charts tell the story since.
+a few times in between. Below, the line of time goes back 3.3 million years, to the last time the air
+held as much carbon dioxide as now, with carbon dioxide and the sea drawn over it.
 
 The ages are approximate: the sea-level curve is global, and local uplift, sediment and the rebound of
 the crust are left out. Sources are in seafloor.py and climate.py.
@@ -25,18 +26,20 @@ from matplotlib.patches import Polygon
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-from climate import CO2_CURVE, CO2_NOW, ICE_AGE_SEA_M, SEA_LEVEL_CURVE, sea_level
-from poster_style import FONT_DIR, HAIRLINE, ICE_AGE, INK, MUTED, PAPER, TODAY, Page, poster_parser, save_print
+from climate import CO2_NOW, ICE_AGE_SEA_M, PLIOCENE, long_co2, long_sea_level, sea_level
+from poster_style import FONT_DIR, HAIRLINE, ICE_AGE, INK, PAPER, TODAY, Page, poster_parser, save_print, since
 from region import SAN_DIEGO
 from seafloor import seafloor
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
 from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
 
-PRINT, CHARTS = (20, 30), 2.55      # inches: the print, and the height kept for the charts
+PRINT, CHARTS = (20, 30), 3.55      # inches: the print, and the height kept for the charts
+BACK = 3_300_000                    # years that the line of time goes back
+EVIDENCE = "#1f5c9e"
 EXAGGERATION = 4.77
-CREDIT = ("White line: today's coast. Ages approximate. USGS CoNED, NOAA, Terrain Tiles; "
-          "Lambeck 2014, Fairbanks 1989; Bereiter 2015.")
+CREDIT = ("White line: today's coast. Pale curve: a model. Blue: range of the evidence (IPCC). USGS CoNED, NOAA, "
+          "Terrain Tiles; Lambeck 2014, Spratt 2016, Rohling 2021; Bereiter 2015, Berends 2021.")
 
 # One ramp for all the land, dark copper to pale stone. Today's sea level is at SHORE on it
 LAND = LinearSegmentedColormap.from_list("land", [
@@ -153,12 +156,13 @@ def crossing(z, level):
 def compose(picture, ground):
     left, top, right, bottom = terrain_box(picture)
     page = Page(PRINT, picture.crop((left, top, right, bottom)), "The Drowned Coast", SAN_DIEGO,
-                (TODAY - ICE_AGE, TODAY), below=CHARTS, corner=(left, top), fill=True)
+                (TODAY - ICE_AGE, TODAY), f"{ICE_AGE:,} years ago", below=CHARTS, corner=(left, top), fill=True,
+                back=BACK)
     label_places(page, ground)
     scale_bar(page, ground)
     px = page.px
-    drawn = charts(px(1000) - 2 * page.margin, px(118), px(1000) / 1000)
-    page.image.paste(drawn, (page.margin, page.bottom + px(10)))
+    drawn = charts(px(1000) - 2 * page.margin, page.inch(CHARTS - 0.45), px(1000) / 1000)
+    page.image.paste(drawn, (page.margin, page.bottom + page.inch(0.3)))
     return page.finish(CREDIT)
 
 
@@ -214,53 +218,62 @@ def scale_bar(page, ground, km=10):
 
 
 def charts(width, height, unit):
-    """Two small charts since the ice age: carbon dioxide, and the sea."""
-    paper, line, quiet = ("#%02x%02x%02x" % color for color in (PAPER, HAIRLINE, MUTED))
+    """Carbon dioxide and the sea, drawn over the line of time and to its scale."""
+    paper, line, ink = ("#%02x%02x%02x" % color for color in (PAPER, HAIRLINE, INK))
     dpi = 72 * unit      # so that a point is a thousandth of the page's width
     font_manager.fontManager.addfont(FONT_DIR / "EBGaramond.ttf")
     with rc_context({"font.family": "EB Garamond"}):
         fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi, facecolor=paper)
-        axes = fig.subplots(1, 2)
-        fig.subplots_adjust(left=0.045, right=0.985, top=0.83, bottom=0.16, wspace=0.14)
-        for ax, draw in zip(axes, (chart_co2, chart_past_sea)):
-            ax.set_facecolor(paper)
-            ax.spines[["top", "right", "left"]].set_visible(False)
-            ax.spines["bottom"].set_color(line)
-            ax.tick_params(colors=quiet, labelsize=10.5, length=0, pad=3)
-            ax.grid(axis="y", color=line, lw=0.5)
-            ax.set_axisbelow(True)
-            draw(ax, "#%02x%02x%02x" % INK)
+        for foot, tall, name, draw in ((0.60, 0.31, "Carbon dioxide", chart_co2), (0.0, 0.48, "Sea level", chart_sea)):
+            ax = fig.add_axes([0, foot, 1, tall], facecolor=paper)
+            ax.spines[:].set_visible(False)
+            draw(ax, ink, line)
+            ax.set(xlim=(0, 1), xticks=[], yticks=[])
+            ax.text(0, 1.0, name, transform=ax.transAxes, fontsize=13, color=ink, va="bottom")
         out = io.BytesIO()
         fig.savefig(out, facecolor=paper)
     return Image.open(out).convert("RGB")
 
 
-HEAD = dict(fontsize=13, loc="left", pad=5)
-SINCE_ICE_AGE = dict(xlim=(21, 0), xticks=[20, 10, 0.8], xticklabels=["20,000 years ago", "10,000", "today"])
+def along(ka):
+    """Where a time stands on the line of time, from 0 at its start to 1 today."""
+    return 1 - since(TODAY - 1000 * np.asarray(ka, dtype=float), BACK)
 
 
-def chart_co2(ax, ink):
+def pliocene(ax, low, high, words):
+    """What the evidence says of the last time the air was like today's, beside the curve."""
+    ax.fill_between(along([3300, 3000]), low, high, color=EVIDENCE, alpha=0.4, lw=0)
+    ax.text(along(3000) + 0.007, (low + high) / 2, words, fontsize=10, color=EVIDENCE, va="center")
+
+
+def chart_co2(ax, ink, line):
     now = CO2_NOW["ppm"]
-    ax.set_title("Carbon dioxide", color=ink, **HEAD)
-    ax.plot(*zip(*CO2_CURVE, (0.0, now)), color=ink, lw=1.3)
-    ax.plot(0, now, "o", color=ink, ms=4, clip_on=False, zorder=5)
-    ax.text(0.8, now, f"{now} ppm", ha="right", va="center", color=ink, fontsize=11)
-    ax.set(ylim=(0, 500), yticks=[200, 400], **SINCE_ICE_AGE)
+    measured, modeled = long_co2(TODAY)
+    ax.axhline(now, color=line, lw=0.6, zorder=0)
+    ax.plot(along(modeled[0]), modeled[1], color=ink, lw=0.8, alpha=0.45)
+    ax.plot(along(measured[0]), measured[1], color=ink, lw=1.2)
+    ax.text(1, now + 8, f"{now} ppm", ha="right", va="bottom", color=ink, fontsize=11)
+    pliocene(ax, PLIOCENE["ppm_low"], PLIOCENE["ppm_high"], f"{PLIOCENE['ppm_low']}–{PLIOCENE['ppm_high']} ppm")
+    ax.set_ylim(150, 450)
 
 
-def chart_past_sea(ax, ink):
+def chart_sea(ax, ink, line):
     """The curve is filled with the map's own colors: each depth drowned when the curve rose past it."""
-    ages, bottom, top = np.linspace(21, 0, 600), -140, 12
-    level = sea_level(ages)
-    ax.set_title("Sea level", color=ink, **HEAD)
-    colors = ax.imshow(land_rgb(np.linspace(bottom, top, 400))[:, None], aspect="auto", extent=(21, 0, bottom, top),
-                       origin="lower", interpolation="bilinear", zorder=2)
-    under = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[level, bottom, bottom]]), closed=True,
+    bottom, top = -142, 42
+    ka, level = long_sea_level()
+    x = along(ka)
+    colors = ax.imshow(land_rgb(np.linspace(bottom, top, 400))[:, None], aspect="auto", extent=(0, 1, bottom, top),
+                       origin="lower", interpolation="bilinear")
+    under = Polygon(np.column_stack([np.r_[x, 0, 1], np.r_[level, bottom, bottom]]), closed=True,
                     transform=ax.transData, facecolor="none", edgecolor="none")
     ax.add_patch(under)
     colors.set_clip_path(under)
-    ax.plot(ages, level, color=ink, lw=1.3)
-    ax.set(ylim=(bottom, top), yticks=[-120, -60, 0], yticklabels=["−120 m", "−60 m", "0"], **SINCE_ICE_AGE)
+    ax.axhline(0, color=line, lw=0.6, zorder=0)
+    ax.plot(x, level, color=ink, lw=0.9)
+    ax.text(along(21), -60, f"−{-ICE_AGE_SEA_M:.0f} m", ha="center", va="center", color=ink, fontsize=11)
+    ax.text(1, 4, "today", ha="right", va="bottom", color=ink, fontsize=11)
+    pliocene(ax, PLIOCENE["low"], PLIOCENE["high"], f"{PLIOCENE['low']:.0f}–{PLIOCENE['high']:.0f} m higher")
+    ax.set_ylim(bottom, top)
 
 
 if __name__ == "__main__":

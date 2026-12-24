@@ -1,6 +1,11 @@
-"""Sea level, carbon dioxide and warming: 21,000 years of record, and what is projected for San Diego."""
+"""Sea level, carbon dioxide and warming: 3.3 million years of record, and what is projected for San Diego."""
+
+import csv
 
 import numpy as np
+
+from region import DATA
+from terrain_maker.terrain.data_loading import download_file
 
 # Global mean sea level (m relative to present) by age (thousand years before present).
 # Approximate, after Lambeck et al. 2014 and Fairbanks 1989; includes the abrupt
@@ -57,6 +62,20 @@ SAN_DIEGO_FUTURE = [
 ]
 # Average daily higher high tide above mean sea level at San Diego (NOAA 9410170)
 HIGH_TIDE_M = 1.745 - 0.896
+# The long records. Nothing in them is adjusted: each is used where it is the best there is, and
+# the two of sea level are joined where they agree within a metre.
+NOAA = "https://www.ncei.noaa.gov/pub/data/paleo/contributions_by_author"
+LONG_RECORDS = {
+    # Seven reconstructions from ocean sediment: Spratt & Lisiecki 2016, doi:10.5194/cp-12-1079-2016
+    "sea_430_ka.txt": f"{NOAA}/spratt2016/spratt2016.txt",
+    # From oxygen isotopes in sediment: Rohling et al. 2021, doi:10.1126/sciadv.abf5326
+    "sea_5300_ka.txt": f"{NOAA}/rohling2021/rohling2021-lr-main.txt",
+    # Measured in ice: Bereiter et al. 2015, doi:10.1002/2014GL061957
+    "co2_ice.csv": "https://raw.githubusercontent.com/datasets/co2-ice-cores/main/data/co2-ice-core.csv",
+    # From a model of ice and climate: Berends et al. 2021, doi:10.5194/cp-17-361-2021 (CC BY 4.0)
+    "co2_model.dat": ("https://zenodo.org/api/records/3793592/files/"
+                      "Berends_etal_2020_CP_supplement.dat/content")}
+SEDIMENT_FROM_KA, ISOTOPES_FROM_KA = 24, 69
 # Mid-Pliocene Warm Period, 3.3-3.0 million years ago (IPCC AR6 WGI Ch. 2)
 PLIOCENE = {"ppm_low": 360, "ppm_high": 420, "low": 5.0, "high": 25.0}
 
@@ -89,3 +108,38 @@ TIPPING = [
 def sea_level(ka):
     """Global mean sea level (m from today's) some thousands of years ago."""
     return np.interp(ka, *zip(*sorted(SEA_LEVEL_CURVE)))
+
+
+def long_sea_level():
+    """Sea level over 5.3 million years: (thousands of years ago, metres from today's), youngest first."""
+    recent = np.array(SEA_LEVEL_CURVE)[::-1]
+    sediment, isotopes = _table("sea_430_ka.txt", (0, 1)), _table("sea_5300_ka.txt", (0, 2)) * (-1, 1)
+    isotopes = isotopes[np.argsort(isotopes[:, 0])]
+    between = (sediment[:, 0] >= SEDIMENT_FROM_KA) & (sediment[:, 0] < ISOTOPES_FROM_KA)
+    return np.concatenate([recent, sediment[between], isotopes[isotopes[:, 0] >= ISOTOPES_FROM_KA]]).T
+
+
+def long_co2(today):
+    """Carbon dioxide over 3.6 million years: two arrays of (thousands of years ago, ppm), youngest first.
+
+    The first was measured, in air and ice. The second is a model's, from where the ice ends.
+    """
+    with open(_record("co2_ice.csv")) as lines:
+        ice = np.array([[float(row["years_before_1950"]) + today - 1950, float(row["co2_ppm"])]
+                        for row in csv.DictReader(lines)]) / (1000, 1)
+    ice = ice[np.argsort(ice[:, 0])]
+    model = np.loadtxt(_record("co2_model.dat"), comments="%", usecols=(0, 4))[::-1] * (-1, 1)
+    measured = np.concatenate([[[(today - CO2_NOW["year"]) / 1000, CO2_NOW["ppm"]]], ice])
+    return measured.T, model[model[:, 0] > ice[-1, 0]].T
+
+
+def _record(name):
+    return download_file(LONG_RECORDS[name], DATA / "climate" / name)
+
+
+def _table(name, columns):
+    """Columns of numbers from one of NOAA's text files, without the rows that lack one of them."""
+    rows = [line.split("\t") for line in _record(name).read_text(errors="replace").splitlines()
+            if line.strip() and not line.startswith("#")][1:]
+    kept = [[row[c].strip() for c in columns] for row in rows]
+    return np.array([[float(v) for v in row] for row in kept if all(row)])

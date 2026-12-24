@@ -35,6 +35,25 @@ def test_picture_pixels_keep_their_place_on_the_page():
     assert page.image.getpixel((int(x), int(y))) == (255, 0, 0)
 
 
+def test_a_longer_line_of_time_keeps_its_ends():
+    from poster_style import TODAY, since
+
+    assert since(TODAY, back=3_300_000) == 0 and since(TODAY - 3_300_000, back=3_300_000) == 1
+    assert since(TODAY - 20_000, back=3_300_000) < since(TODAY - 20_000)
+
+
+def test_long_sea_level_joins_its_records_in_order(monkeypatch):
+    import climate
+
+    tables = {"sea_430_ka.txt": np.array([[10, 9], [30, -105], [60, -80], [100, 9]]),
+              "sea_5300_ka.txt": np.array([[-3300, 10], [-69, -69], [-20, 9]])}
+    monkeypatch.setattr(climate, "_table", lambda name, columns: tables[name].astype(float))
+    ka, level = climate.long_sea_level()
+    assert (np.diff(ka) > 0).all()
+    assert list(level[ka > 21]) == [-105, -80, -69, 10]
+    assert level[ka == 0] == 0 and level.min() == climate.ICE_AGE_SEA_M
+
+
 def test_legs_of_a_trip_become_points_east_and_north():
     from trips import leg_lines
 

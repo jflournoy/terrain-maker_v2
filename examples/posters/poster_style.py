@@ -47,15 +47,16 @@ class Sheet:
     TITLE, PLACE, KEY, SMALL, CREDIT = 0.41, 0.28, 0.27, 0.25, 0.17      # sizes of type
     GAP, KEY_ROOM = 0.32, 0.42
 
-    def __init__(self, inches, ppi, title, where, when, words=""):
+    def __init__(self, inches, ppi, title, where, when, words="", back=ICE_AGE):
         """
         Args:
             inches: (width, height) of the print.
             where: (latitude, longitude) of the place.
             when: The year the map shows, a (first, last) pair of years, or None for a map of no one time.
             words: What to write at the mark.
+            back: How many years the line of time goes back.
         """
-        self.inches, self.ppi = inches, ppi
+        self.inches, self.ppi, self.back = inches, ppi, back
         self.margin = self.inch(self.MARGIN)
         self.image = Image.new("RGB", (self.inch(inches[0]), self.inch(inches[1])), PAPER)
         self.draw = ImageDraw.Draw(self.image)
@@ -87,14 +88,16 @@ class Sheet:
         pen, inch, right = self.draw, self.inch, self.image.width - self.margin
 
         def along(year):
-            return self.margin + (right - self.margin) * (1 - since(year))
+            return self.margin + (right - self.margin) * (1 - since(year, self.back))
 
         y, thick = self.line, max(1, inch(0.02))
         pen.rectangle([self.margin, y, right, y + thick - 1], fill=FRENCH_GRAY)
-        for ago in (ICE_AGE, 10_000, 1000, 100, 10, 0):
+        tens = [10 ** n for n in range(1, 10) if 10 ** n < self.back]
+        for ago in (0, *tens, self.back):
             x = min(along(TODAY - ago), right - thick)
-            pen.rectangle([x, y - inch(0.12 if ago in (0, ICE_AGE) else 0.07), x + thick - 1, y], fill=FRENCH_GRAY)
-        ends = [("20,000 years ago", self.margin, "ls"), ("today", right, "rs")]
+            pen.rectangle([x, y - inch(0.12 if ago in (0, self.back) else 0.07), x + thick - 1, y], fill=FRENCH_GRAY)
+        oldest = f"{self.back / 1e6:g} million" if self.back >= 1e6 else f"{self.back:,}"
+        ends = [(f"{oldest} years ago", self.margin, "ls"), ("today", right, "rs")]
         face, base, half = self.type(self.SMALL), y + inch(0.32), inch(0.04)
         if when is not None:
             first, last = when if isinstance(when, tuple) else (when, when)
@@ -145,7 +148,8 @@ class Page(Sheet):
         origin: Add it to a pixel of the render the picture was cut from to get the pixel of the page.
     """
 
-    def __init__(self, inches, picture, title, where, when, words="", below=0.0, corner=(0, 0), fill=False):
+    def __init__(self, inches, picture, title, where, when, words="", below=0.0, corner=(0, 0), fill=False,
+                 back=ICE_AGE):
         """
         Args:
             picture: Image, laid down at its own resolution.
@@ -162,7 +166,7 @@ class Page(Sheet):
             spare = max(0, int(np.ceil(picture.height - tall * picture.width / wide)))
             picture = picture.crop((0, spare, *picture.size))
             corner = (corner[0], corner[1] + spare)
-        super().__init__(inches, max(picture.width / wide, picture.height / tall), title, where, when, words)
+        super().__init__(inches, max(picture.width / wide, picture.height / tall), title, where, when, words, back)
         self.left = (self.image.width - picture.width) // 2
         self.top = self.inch(ceiling) + max(0, self.inch(tall) - picture.height) // 2
         self.bottom = self.top + picture.height
@@ -170,10 +174,10 @@ class Page(Sheet):
         self.image.paste(picture, (self.left, self.top), picture if picture.mode == "RGBA" else None)
 
 
-def since(year):
-    """How far back a year is, from 0 today to 1 in the ice age. The scale is a logarithm that starts at 20 years."""
-    ago = np.clip(TODAY - year, 0, ICE_AGE)
-    return np.log1p(ago / 20) / np.log1p(ICE_AGE / 20)
+def since(year, back=ICE_AGE):
+    """How far back a year is, from 0 today to 1 so many years ago. The scale is a logarithm that starts at 20 years."""
+    ago = np.clip(TODAY - year, 0, back)
+    return np.log1p(ago / 20) / np.log1p(back / 20)
 
 
 def degrees(lat, lon):
