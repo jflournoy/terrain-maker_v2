@@ -173,7 +173,7 @@ class ViewImage:
 BLEND_PX = 4      # the farthest that the edge of a render blends into its background
 
 
-def cut_out(image, threshold: int = 48, trim: float = 1.5):
+def cut_out(image, threshold: int = 64, trim: float = 1.5):
     """Lift a render_perspective image off its black background, to lay on paper of any color.
 
     Only pure black that reaches the frame counts as background, with the dim pixels where the
