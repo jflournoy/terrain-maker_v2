@@ -231,10 +231,10 @@ def _world_from_map(terrain, mesh):
     return out
 
 
-RESIN_INSET, GLOSS = 0.003, 3.0      # the rim left dry, in widths of the block; and the brightness of the reflection
+RESIN_INSET, GLOSS = 0.003, 1.0      # the rim left dry, in widths of the block; and the brightness of the reflection
 
 
-def _pour_resin(mesh, top, facing):
+def _pour_resin(mesh, top, eye):
     """Clear resin over the low ground of a block, up to a height, and a soft box of light that shines in it."""
     corners = np.array([mesh.matrix_world @ Vector(corner) for corner in mesh.bound_box])
     low, high = corners.min(axis=0), corners.max(axis=0)
@@ -249,15 +249,19 @@ def _pour_resin(mesh, top, facing):
     box.data.materials.append(bpy.data.materials.new("Resin"))
     apply_clear_resin(box.data.materials[0])
 
-    # Where the camera sees the sky mirrored in the resin
-    mirrored = np.array([facing[0], facing[1], -facing[2]])
+    # Where an eye on the deepest part of the resin sees the sky mirrored
+    points = np.empty(3 * len(mesh.data.vertices), dtype=np.float32)
+    mesh.data.vertices.foreach_get("co", points)
+    points = points.reshape(-1, 3) @ np.array(mesh.matrix_world)[:3, :3].T + np.array(mesh.matrix_world)[:3, 3]
+    deepest = np.array([*np.average(points[:, :2], axis=0, weights=np.clip(top - points[:, 2], 0, None)), top])
+    mirrored = (deepest - eye) / np.linalg.norm(deepest - eye) * [1, 1, -1]
     away = 2.5 * size[0]
-    spot = np.array([*middle[:2], top]) + mirrored * away
+    spot = deepest + mirrored * away
     lamp = bpy.data.lights.new("Softbox", "AREA")
-    lamp.shape, lamp.size, lamp.size_y = "RECTANGLE", 0.16 * away, 1.6 * away
+    lamp.shape, lamp.size, lamp.size_y = "RECTANGLE", 0.10 * away, 1.6 * away
     lamp.energy = GLOSS * np.pi * lamp.size * lamp.size_y
     softbox = bpy.data.objects.new("Softbox", lamp)
-    softbox.matrix_world = look_rotation(spot, np.array([*middle[:2], top])).to_matrix().to_4x4()
+    softbox.matrix_world = look_rotation(spot, deepest).to_matrix().to_4x4()
     softbox.location = spot
     softbox.rotation_euler.rotate_axis("Z", np.radians(24))
     softbox.visible_camera = softbox.visible_diffuse = softbox.visible_transmission = False
@@ -385,9 +389,9 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     facing = world[:3, :2] @ [np.sin(h), np.cos(h)]
     scale = np.linalg.norm(facing)
     facing = facing / scale * np.cos(p) - np.array([0, 0, np.sin(p)])
-    if resin_level is not None:
-        _pour_resin(mesh, (world @ [*look_at, resin_level, 1])[2], facing)
     eye = target - facing * distance * scale
+    if resin_level is not None:
+        _pour_resin(mesh, (world @ [*look_at, resin_level, 1])[2], eye)
     camera = setup_camera(look_rotation(eye, target).to_euler(), eye, 1.0, focal_length=focal_length)
     _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
                       sun_intensity, sky_strength)
