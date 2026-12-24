@@ -7,6 +7,7 @@ from scipy import ndimage
 
 from region import overture
 from terrain_maker.terrain.color_mapping import paint
+from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 
 MAKO, LAND = sns.color_palette("mako", as_cmap=True), sns.color_palette("rocket", as_cmap=True)
@@ -42,3 +43,13 @@ def colors(z, lakes, rivers, streams):
     for cover in (streams, rivers, lakes):
         rgb = paint(rgb, cover, LAKE_RGB)
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
+
+
+def render_block(path, ground, grid, crs, cover, *, width, exaggeration, samples=48):
+    """The country as a block seen from the south, on black: cover is what water found."""
+    terrain = terrain_from_grid(ground, grid.tf, crs, colors, cover, target_vertices=int(1.05 * ground.size))
+    rows, cols = grid.shape
+    return render_perspective(terrain, path, width, round(width * .95), look_at=grid.tf * (cols / 2, rows / 2),
+                              pitch=56, distance=2.5 * max(rows, cols) * grid.cell, focal_length=74,
+                              exaggeration=exaggeration, samples=samples, sun_elevation=34, sun_azimuth=305,
+                              sun_intensity=.10, sky_strength=.16, boundary_extension=True)

@@ -30,10 +30,10 @@ from rasterio.warp import Resampling
 from scipy import ndimage
 from skimage.graph import route_through_array
 
-from lake_country import colors, water
+from lake_country import render_block, water
 from poster_style import TODAY, Page, lay_bands, lay_shape, poster_parser, save_print
 from region import DATA, HEIGHT_UNIT, Grid, overture
-from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import ViewImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
 
 LIDAR = "https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-2m/8_2-mosaic-2m-dtm.tif"
@@ -61,7 +61,8 @@ def main():
     grid = frame(trip, args.cell)
     path = args.output_dir / "render.png"
     if not args.compose_only:
-        render(path, grid, args)
+        render_block(path, lidar_ground(grid), grid, UTM, water(grid, *WATER),
+                     width=args.width, exaggeration=EXAGGERATION, samples=args.samples)
     image = Image.open(path)
     if trip:
         draw_trip(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
@@ -82,16 +83,6 @@ def frame(trip, cell):
         (x, y), tall = (xy.min(axis=0) + xy.max(axis=0)) / 2, TRIP_ROOM * np.ptp(xy[:, 1])
     wide = tall * WIDE_M / TALL_M
     return Grid(Affine(cell, 0, x - wide / 2, 0, -cell, y + tall / 2), (round(tall / cell), round(wide / cell)))
-
-
-def render(path, grid, args):
-    ground = lidar_ground(grid)
-    terrain = terrain_from_grid(ground, grid.tf, UTM, colors, water(grid, *WATER), target_vertices=int(1.05 * ground.size))
-    rows, cols = grid.shape
-    render_perspective(terrain, path, args.width, round(args.width * .95), look_at=grid.tf * (cols / 2, rows / 2),
-                       pitch=56, distance=2.5 * cols * grid.cell, focal_length=74, exaggeration=EXAGGERATION,
-                       samples=args.samples, sun_elevation=34, sun_azimuth=305, sun_intensity=.10, sky_strength=.16,
-                       boundary_extension=True)
 
 
 def draw_trip(image, trip, grid, view):
