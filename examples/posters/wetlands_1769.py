@@ -13,14 +13,14 @@ follow today's courses, and smaller streams are modeled from today's terrain.
 import numpy as np
 import shapely
 from matplotlib import colormaps
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image
 from scipy import ndimage
 
 from coast_survey import RIVER_OPACITY, STREAMS, SURVEY_DIR, CoastSurvey, stream_cover
-from poster_style import INK, MUTED, Page, poster_parser, save_print
+from poster_style import Page, poster_parser, save_print
 from region import UTM, elevation, overture
 from terrain_maker.terrain.color_mapping import paint
-from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 
 VIEW = (32.535, -117.285, 32.850, -116.985)   # Tijuana Estuary to False Bay: south, west, north, east
@@ -35,13 +35,6 @@ HABITAT_RGB = {"water": WATER, "flat": FLAT, "marsh": MARSH, "sand": SAND, "chan
 LAND_LOW, LAND_HIGH, LAND_TOP_M = np.array([.085, .085, .11]), np.array([.33, .33, .39]), 320.0
 STREAM_RGB = (.52, .74, .88)
 KEY = [(WATER, "Water"), (FLAT, "Tidal flat"), (MARSH, "Marsh"), (SAND, "Beach and dune")]
-# Name, note, latitude, longitude, and how far down the picture the name stands
-LABELS = [
-    ("False Bay", "Mission Bay today", 32.787, -117.2215, .085),
-    ("San Diego River", "It ran into\nSan Diego Bay", 32.7575, -117.1985, .185),
-    ("Tidal flats", "The airport today", 32.7345, -117.1945, .31),
-    ("Spanish Bight", "Filled in the 1940s", 32.6965, -117.1937, .425),
-    ("Tijuana Estuary", "Still a marsh today", 32.556, -117.122, .80)]
 
 
 def main():
@@ -49,8 +42,7 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    save_print(compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json"))),
-               args.output_dir / "wetlands_1769.png")
+    save_print(compose(Image.open(path)), args.output_dir / "wetlands_1769.png")
 
 
 def render(path, args):
@@ -106,27 +98,9 @@ def colors(z, water, flat, marsh, sand, channel, creeks, streams):
     return (255 * np.clip(paint(rgb, creeks, WATER), 0, 1)).astype(np.uint8)
 
 
-def compose(picture, view):
-    picture, corner = cut_out(picture)
-    page = Page((20, 20), picture, "The Wetlands of 1769", below=26, widest=850, corner=corner)
-    pen, px = page.draw, page.px
-    leaders = Image.new("L", page.image.size)
-    line = ImageDraw.Draw(leaders)
-    r = px(3)
-    for name, note, lat, lon, down in LABELS:
-        x, y = view.lonlat(lon, lat, 0) + page.origin
-        top, face = page.top + down * picture.height, page.font(18, 500)
-        start = page.margin + pen.textlength(name, font=face) + px(6)
-        line.line([(start, top + px(12)), (x, y)], fill=255, width=px(1.1))
-        line.ellipse([x - r, y - r, x + r, y + r], fill=255)
-        pen.text((page.margin, top), name, font=face, fill=INK)
-        pen.multiline_text((page.margin, top + px(22)), note, font=page.font(13.5), fill=MUTED, spacing=px(2))
-    # The leaders are gray on the paper and white on the map
-    land = Image.new("L", page.image.size)
-    land.paste(picture.getchannel("A"), (page.left, page.top))
-    page.image.paste(INK, mask=ImageChops.subtract(leaders, land))
-    page.image.paste((250, 246, 238), mask=ImageChops.darker(leaders, land))
-    page.keys(page.bottom + px(22), [(tuple(int(255 * v) for v in rgb), words) for rgb, words in KEY])
+def compose(picture):
+    page = Page((20, 20), cut_out(picture)[0], "The Wetlands of 1769", below=26)
+    page.keys(page.bottom + page.px(22), [(tuple(int(255 * v) for v in rgb), words) for rgb, words in KEY])
     return page.finish(CREDIT)
 
 
