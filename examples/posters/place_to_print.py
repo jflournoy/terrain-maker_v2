@@ -3,7 +3,7 @@
 Any place on Earth as a print: give a title, and the south, west, north and east edges in degrees.
 
     python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
-    python examples/posters/place_to_print.py "Birch Shores" 46.145 -85.925 46.325 -85.645 --exaggeration 10
+    python examples/posters/place_to_print.py "Birch Shores" 46.091 -86.052 46.342 -85.668 --exaggeration 10
 """
 
 import argparse
@@ -14,7 +14,7 @@ from pyproj.aoi import AreaOfInterest
 from pyproj.database import query_utm_crs_info
 from rasterio.warp import Resampling
 
-from lake_country import render_block, water
+from lake_country import render_block, water, wetlands
 from poster_style import OUTPUT, TODAY, Page, save_print
 from region import Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
@@ -38,8 +38,8 @@ cell = 111_000 * np.cos(np.radians(middle[0])) * (east - west) / (0.75 * args.wi
 dem, transform, crs = tile_dem(edges, 14, utm, cell, folder / "tiles", resampling=Resampling.cubic)
 grid = Grid(transform, dem.shape)
 
-# Color the land by height, lay the lakes and rivers on it, and look at it from the south
-cover = water(grid, crs, edges, folder / "water")
+# Color the land by height, lay the lakes, rivers and wetlands on it, and look at it from the south
+cover = water(grid, crs, edges, folder / "water") | {"wetlands": wetlands(grid, crs, edges, folder / "land")}
 render_block(folder / "render.png", dem, grid, crs, cover, width=args.width, exaggeration=args.exaggeration)
 
 picture, _ = cut_out(Image.open(folder / "render.png"))

@@ -5,7 +5,7 @@ The Drowned Coast: San Diego 20,000 years ago, when the sea stood about 130 m lo
 So much water was locked in ice that the shore lay kilometres to the west, on what is now the
 continental shelf. All the land of that time, then dry or still dry, is colored by height on one
 ramp, against the sea of that time. The white line is today's coast, and faint lines are the coast at
-a few times in between. Three small charts carry the story on, to 2100.
+a few times in between. Two small charts tell the story since.
 
 The ages are approximate: the sea-level curve is global, and local uplift, sediment and the rebound of
 the crust are left out. Sources are in seafloor.py and climate.py.
@@ -25,7 +25,7 @@ from matplotlib.patches import Polygon
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-from climate import CO2_CURVE, CO2_NOW, FUTURE_YEARS, ICE_AGE_SEA_M, SAN_DIEGO_FUTURE, SEA_LEVEL_CURVE, sea_level
+from climate import CO2_CURVE, CO2_NOW, ICE_AGE_SEA_M, SEA_LEVEL_CURVE, sea_level
 from poster_style import FONT_DIR, HAIRLINE, ICE_AGE, INK, MUTED, PAPER, TODAY, Page, poster_parser, save_print
 from region import SAN_DIEGO
 from seafloor import seafloor
@@ -36,7 +36,7 @@ from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_
 PRINT, CHARTS = (20, 30), 2.55      # inches: the print, and the height kept for the charts
 EXAGGERATION = 4.77
 CREDIT = ("White line: today's coast. Ages approximate. USGS CoNED, NOAA, Terrain Tiles; "
-          "Lambeck 2014, Fairbanks 1989; Bereiter 2015; IPCC AR6.")
+          "Lambeck 2014, Fairbanks 1989; Bereiter 2015.")
 
 # One ramp for all the land, dark copper to pale stone. Today's sea level is at SHORE on it
 LAND = LinearSegmentedColormap.from_list("land", [
@@ -214,15 +214,15 @@ def scale_bar(page, ground, km=10):
 
 
 def charts(width, height, unit):
-    """Three small charts: carbon dioxide, the sea since the ice age, and the sea of the next 75 years."""
+    """Two small charts since the ice age: carbon dioxide, and the sea."""
     paper, line, quiet = ("#%02x%02x%02x" % color for color in (PAPER, HAIRLINE, MUTED))
     dpi = 72 * unit      # so that a point is a thousandth of the page's width
     font_manager.fontManager.addfont(FONT_DIR / "EBGaramond.ttf")
     with rc_context({"font.family": "EB Garamond"}):
         fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi, facecolor=paper)
-        axes = fig.subplots(1, 3)
-        fig.subplots_adjust(left=0.045, right=0.985, top=0.83, bottom=0.16, wspace=0.2)
-        for ax, draw in zip(axes, (chart_co2, chart_past_sea, chart_future_sea)):
+        axes = fig.subplots(1, 2)
+        fig.subplots_adjust(left=0.045, right=0.985, top=0.83, bottom=0.16, wspace=0.14)
+        for ax, draw in zip(axes, (chart_co2, chart_past_sea)):
             ax.set_facecolor(paper)
             ax.spines[["top", "right", "left"]].set_visible(False)
             ax.spines["bottom"].set_color(line)
@@ -261,18 +261,6 @@ def chart_past_sea(ax, ink):
     colors.set_clip_path(under)
     ax.plot(ages, level, color=ink, lw=1.3)
     ax.set(ylim=(bottom, top), yticks=[-120, -60, 0], yticklabels=["−120 m", "−60 m", "0"], **SINCE_ICE_AGE)
-
-
-def chart_future_sea(ax, ink):
-    years = np.linspace(2020, 2100, 81)
-    ax.set_title("San Diego's sea, by emissions", color=ink, **HEAD)
-    # The labels move a little apart where the lines end close together
-    for path, color, nudge in zip(SAN_DIEGO_FUTURE, ("#86b4dc", "#4a8fca", "#1f5c9e"), (-0.05, 0, 0.05)):
-        rise = np.interp(years, FUTURE_YEARS, path["m"])
-        ax.plot(years, rise, color=color, lw=1.6)
-        ax.text(2102, rise[-1] + nudge, path["name"].lower(), color=ink, fontsize=10.5, va="center")
-    ax.set(xlim=(2020, 2122), xticks=[2025, 2050, 2075, 2100], ylim=(0, 0.95), yticks=[0.25, 0.5, 0.75],
-           yticklabels=["+0.25", "+0.5", "+0.75 m"])
 
 
 if __name__ == "__main__":
