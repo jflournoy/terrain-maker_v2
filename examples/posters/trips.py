@@ -12,7 +12,8 @@ from region import HEIGHT_UNIT
 
 LINE_WIDTH, SIGN_WIDTH = 1 / 560, 1 / 85      # in widths of the picture
 WHITE, BLACK, SIGN_RED = (255, 255, 255), (18, 16, 18), (226, 58, 34)
-BLUE, GOLD = (40, 110, 255), (255, 176, 32)   # clear of red hills, and of dark water, to color-blind eyes too
+# Clear of red hills, of dark water, and of pale water, to color-blind eyes too
+BLUE, GOLD, NAVY = (40, 110, 255), (255, 176, 32), (24, 28, 78)
 
 
 def read_trip(path):

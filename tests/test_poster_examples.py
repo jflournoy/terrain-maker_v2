@@ -73,6 +73,32 @@ def test_every_look_colors_land_marsh_and_water_apart():
         assert np.abs(dry.astype(int) - marsh).max() > 20 and np.abs(dry.astype(int) - lake).max() > 40
 
 
+def test_a_lake_bed_slopes_evenly_between_its_contours():
+    from michigan_lakes import FOOT, lake_bed
+    from rasterio import Affine
+    from region import Grid
+    from shapely import box
+
+    grid = Grid(Affine(100, 0, 0, 0, -100, 10_000), (100, 100))
+    whole, middle = box(1000, 1000, 9000, 9000), box(4000, 4000, 6000, 6000)
+    depth = lake_bed([(0, 10, whole.difference(middle)), (10, 10, middle)], grid) / FOOT
+    assert depth[50, 50] == pytest.approx(10, abs=0.1) and depth[50, 25] == pytest.approx(5, abs=0.3)
+    assert depth[50, 5] == 0 and (np.diff(depth[50, 10:40]) > 0).all()
+    assert not lake_bed([(0, 10, box(-900, -900, -100, -100))], grid).any()
+
+
+def test_only_a_surveyed_lake_is_colored_by_depth():
+    from lake_country import LOOKS, colors
+
+    z, none = np.linspace(0, 100, 21).reshape(1, -1), np.zeros((1, 21))
+    lakes, depth = none.copy(), none.copy()
+    lakes[0, 2:6] = lakes[0, 10:14] = 1
+    depth[0, 3], depth[0, 4] = 2, 14
+    flat, beds = (colors(LOOKS["dusk"], z - d, lakes, none, none, depth=d).astype(int) for d in (none, depth))
+    assert (flat[0, 6:] == beds[0, 6:]).all() and (flat[0, :2] == beds[0, :2]).all()
+    assert beds[0, 4].sum() < beds[0, 3].sum() < beds[0, 2].sum()
+
+
 def test_the_line_of_time_is_at_one_height_on_every_size_of_print():
     from poster_style import Sheet
 

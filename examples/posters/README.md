@@ -38,6 +38,7 @@ The rest is shared:
 |---|---|
 | `poster_style.py` | Paper, type, the line of time, page layout, saving a print |
 | `lake_country.py` | Hills, lakes, rivers and wetlands, for any place |
+| `michigan_lakes.py` | The beds of lakes that the State of Michigan has surveyed |
 | `trips.py` | A trip of your own as a line, and signs for camps and cabins |
 | `region.py` | The map grid and settings for San Diego |
 | `seafloor.py`, `climate.py`, `runoff.py` | Sonar and lidar; sea level and CO₂; rain and rivers |

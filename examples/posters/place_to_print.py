@@ -3,7 +3,8 @@
 Any place on Earth as a print: give a title, and the south, west, north and east edges in degrees.
 
     python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
-    python examples/posters/place_to_print.py "Birch Shores" 46.091 -86.052 46.342 -85.668 --exaggeration 10 --look michigan
+    python examples/posters/place_to_print.py "Birch Shores" 46.091 -86.052 46.342 -85.668 \\
+        --exaggeration 10 --look dusk --michigan-depths
 """
 
 import argparse
@@ -16,11 +17,12 @@ from pyproj.database import query_utm_crs_info
 from rasterio.warp import Resampling
 
 from lake_country import LOOKS, render_block, water, wetlands
+from michigan_lakes import lake_depths
 from poster_style import OUTPUT, TODAY, Page, save_print
 from region import Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
 from terrain_maker.terrain.map_render import ViewImage, cut_out
-from trips import BLACK, GOLD, LINE_WIDTH, WHITE, cabin, draw_way, lay_sign, leg_lines, on_picture, read_trip
+from trips import BLACK, LINE_WIDTH, WHITE, cabin, draw_way, lay_sign, leg_lines, on_picture, read_trip
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("title")
@@ -30,6 +32,7 @@ parser.add_argument("--width", type=int, default=5000, help="of the render, in p
 parser.add_argument("--inches", nargs=2, type=float, default=(20, 16), help="size of the print")
 parser.add_argument("--exaggeration", type=float, default=1.5, help="of the heights; flat country needs more")
 parser.add_argument("--look", choices=LOOKS, default="autumn", help="the colors")
+parser.add_argument("--michigan-depths", action="store_true", help="show the beds of the lakes Michigan has surveyed")
 parser.add_argument("--trip", type=Path, help="JSON file of a trip to draw; trips.py says what is in it")
 parser.add_argument("--cabin", nargs=2, type=float, metavar=("LAT", "LON"), help="a place to mark")
 parser.add_argument("--words", default="", help="words at the mark on the line of time")
@@ -49,17 +52,20 @@ path = folder / "render.png"
 if not args.compose_only:
     # Color the land by height, lay the lakes, rivers and wetlands on it, and look at it from the south
     cover = water(grid, crs, edges, folder / "water") | {"wetlands": wetlands(grid, crs, edges, folder / "land")}
+    if args.michigan_depths:
+        cover["depth"] = lake_depths(grid, crs, edges, folder)
     render_block(path, dem, grid, crs, cover, width=args.width, exaggeration=args.exaggeration, look=args.look)
 
 # What is yours
 image, view = Image.open(path), ViewImage.load(path.with_suffix(".view.json"))
 if args.trip:
-    draw_way(image, leg_lines(read_trip(args.trip), crs), dem, grid, view, GOLD, wide=LINE_WIDTH / 2)
+    draw_way(image, leg_lines(read_trip(args.trip), crs), dem, grid, view, LOOKS[args.look].way, wide=0.7 * LINE_WIDTH)
 if args.cabin:
     place = leg_lines([{"line": [args.cabin]}], crs)[0]
     lay_sign(image, on_picture(place, dem, grid, view)[0], WHITE, cabin, BLACK)
 
 picture, _ = cut_out(image)
 page = Page(args.inches, picture, args.title, middle, TODAY, args.words)
-credit = f"Heights \N{MULTIPLICATION SIGN}{args.exaggeration:g}. Terrain Tiles, Overture Maps."
+sources = "Terrain Tiles, Overture Maps" + (", State of Michigan" if args.michigan_depths else "")
+credit = f"Heights \N{MULTIPLICATION SIGN}{args.exaggeration:g}. {sources}."
 save_print(page.finish(credit), folder / f"{folder.name}.png")
