@@ -50,12 +50,12 @@ MAKO, LAND = sns.color_palette("mako", as_cmap=True), sns.color_palette("rocket"
 LAKE_RGB, LAND_PART = MAKO(.88)[:3], (.25, .85)       # pale water in autumn hills
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4
 TRIP_ROOM = 1.47              # the map's height, in heights of the trip
-TRIP_WIDTH = 1 / 640          # of the line, in widths of the picture
-TRIP_RGB, TRIP_EDGE_RGB = (252, 195, 40), (38, 16, 44)      # canoe yellow, and the dark of the valleys
+TRIP_WIDTH = 1 / 560          # of the line, in widths of the picture
+TRIP_RGB, TRIP_EDGE_RGB = (40, 110, 255), (255, 255, 255)   # blue on white, clear of the hills to color-blind eyes too
 
 
 def main():
-    parser = poster_parser(__doc__, __file__, width=5000, cell=10.0, samples=48)
+    parser = poster_parser(__doc__, __file__, width=5400, cell=10.0, samples=48)
     parser.add_argument("--trip", type=Path, help="JSON file of a trip to draw and to frame the map around")
     parser.add_argument("--dates", default="", help="words beside the title")
     args = parser.parse_args()
@@ -91,13 +91,13 @@ def render(path, grid, args):
     terrain = terrain_from_grid(ground, grid.tf, UTM, colors, water(grid), target_vertices=int(1.05 * ground.size))
     rows, cols = grid.shape
     render_perspective(terrain, path, args.width, round(args.width * .95), look_at=grid.tf * (cols / 2, rows / 2),
-                       pitch=56, distance=2.3 * cols * grid.cell, focal_length=74, exaggeration=EXAGGERATION,
+                       pitch=56, distance=2.5 * cols * grid.cell, focal_length=74, exaggeration=EXAGGERATION,
                        samples=args.samples, sun_elevation=34, sun_azimuth=305, sun_intensity=.10, sky_strength=.16,
                        boundary_extension=True)
 
 
 def draw_trip(image, trip, grid, view):
-    """The way paddled and carried, as a yellow line with a dark edge, and a dot at each night's camp."""
+    """The way paddled and carried, as a blue line with a white edge, and a dot at each night's camp."""
     ground = lidar_ground(grid)
 
     def pixels(xy):
@@ -115,7 +115,7 @@ def draw_trip(image, trip, grid, view):
     camps = pixels([leg[-1] for leg, day, after in zip(legs, days, days[1:]) if day != after])
     thick = image.width * TRIP_WIDTH
     dots = [[camp, camp + (0.01, 0)] for camp in camps]
-    lay_bands(image, lines, 1.8 * thick, 0.9, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
+    lay_bands(image, lines, 1.6 * thick, 0.9, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
     lay_bands(image, dots, 4.6 * thick, 1.0, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
     lay_bands(image, lines, thick, 1.0, color=TRIP_RGB, round_ends=True)
     lay_bands(image, dots, 3.4 * thick, 1.0, color=TRIP_RGB, round_ends=True)
