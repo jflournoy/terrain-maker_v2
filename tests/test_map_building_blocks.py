@@ -311,6 +311,17 @@ class TestCutOut:
         column = np.asarray(paper)[:, 30, 0]
         assert column.min() >= 178 and column[0] == 255
 
+    def test_black_ink_stays_solid_up_to_the_edge(self):
+        from terrain_maker.terrain.map_render import cut_out
+
+        rgb = self.picture()
+        rows, cols = np.nonzero(rgb.max(axis=2) > 60)
+        row, right = (rows.min() + rows.max()) // 2, cols.max()
+        rgb[row - 1:row + 2, right - 20:right + 1] = 6      # nearly black, but not the background's 0
+        image, (left, top) = cut_out(Image.fromarray(rgb))
+        alpha = np.asarray(image)[..., 3]
+        assert (alpha[row - top, right - left - 20:right - left - 8] == 255).all()
+
     def test_empty_picture_raises(self):
         from PIL import Image
 

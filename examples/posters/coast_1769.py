@@ -71,7 +71,7 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    picture, _ = cut_out(Image.open(path), threshold=24)
+    picture, _ = cut_out(Image.open(path))
     page = Page((24, 20), picture, "San Diego", SAN_DIEGO, 1769, "1769")
     save_print(page.finish(CREDIT), args.output_dir / "coast_1769.png")
 

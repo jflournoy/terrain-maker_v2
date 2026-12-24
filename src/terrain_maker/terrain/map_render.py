@@ -170,21 +170,28 @@ class ViewImage:
         return cls(**json.loads(Path(path).read_text()))
 
 
-def cut_out(image, threshold: int = 14, trim: float = 1.5):
+BLEND_PX = 4      # the farthest that the edge of a render blends into its background
+
+
+def cut_out(image, threshold: int = 48, trim: float = 1.5):
     """Lift a render_perspective image off its black background, to lay on paper of any color.
 
-    Only black that reaches the frame counts as background, so dark ground stays solid.
+    Only pure black that reaches the frame counts as background, with the dim pixels where the
+    terrain blends into it, so dark ground and black ink stay solid up to the edge.
 
     Args:
         image: RGB image of terrain on black.
-        threshold: Brightest a background pixel may be in any channel, 0-255.
+        threshold: Brightest a pixel of that blend may be in any channel, 0-255.
         trim: Pixels taken off the edge, where the render blends into black.
 
     Returns:
         (RGBA image cropped to the terrain with a smooth edge, (left, top) of the crop).
     """
     rgb = np.asarray(image.convert("RGB"))
-    ground = ndimage.binary_fill_holes(rgb.max(axis=2) > threshold)
+    light = rgb.max(axis=2)
+    background = ~ndimage.binary_fill_holes(light > 0)
+    background = ndimage.binary_dilation(background, iterations=BLEND_PX, mask=background | (light <= threshold))
+    ground = ndimage.binary_fill_holes(~background)
     labels, count = ndimage.label(ground)
     if count == 0:
         raise ValueError("The image is all background")

@@ -99,7 +99,7 @@ def colors(z, water, flat, marsh, sand, channel, creeks, streams):
 
 
 def compose(picture):
-    page = Page((20, 20), cut_out(picture, threshold=24)[0], "The Wetlands", SAN_DIEGO, 1769, "1769", below=Page.KEY_ROOM)
+    page = Page((20, 20), cut_out(picture)[0], "The Wetlands", SAN_DIEGO, 1769, "1769", below=Page.KEY_ROOM)
     page.keys([(tuple(int(255 * v) for v in rgb), words) for rgb, words in KEY])
     return page.finish(CREDIT)
 

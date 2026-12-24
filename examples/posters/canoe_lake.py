@@ -11,7 +11,7 @@ river and stream in the park's southwest.
     python examples/posters/canoe_lake.py --trip trip.json --words "June 2025"     # a trip of your own
 
 A trip is a JSON list of recordings in order, each with its "start" time and its "line" of (lat, lon).
-The map is then framed around it, with a tent at each night's camp.
+The map is then framed around it, with a campsite sign at each night's camp.
 """
 
 import itertools
@@ -48,7 +48,7 @@ CREDIT = "Heights \N{MULTIPLICATION SIGN}3.5. Natural Resources Canada lidar, Ov
 
 TRIP_ROOM = 1.47              # the map's height, in heights of the trip
 TRIP_WIDTH = 1 / 560          # of the line, in widths of the picture
-TENT_WIDTH, TENT_RGB = 1 / 92, (206, 32, 41)
+SIGN_WIDTH, SIGN_RED, SIGN_BLACK = 1 / 85, (226, 58, 34), (18, 16, 18)
 TRIP_RGB, TRIP_EDGE_RGB = (40, 110, 255), (255, 255, 255)   # blue on white, clear of the hills to color-blind eyes too
 
 
@@ -65,7 +65,7 @@ def main():
     image = Image.open(path)
     if trip:
         draw_trip(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
-    picture, _ = cut_out(image, threshold=48)      # near the brightness of the block's side, for a clean edge
+    picture, _ = cut_out(image)
     page = Page((24, 20), picture, "Canoe Lake", CANOE_LAKE, TODAY, args.words)
     save_print(page.finish(CREDIT), args.output_dir / "canoe_lake.png")
 
@@ -95,7 +95,7 @@ def render(path, grid, args):
 
 
 def draw_trip(image, trip, grid, view):
-    """The way paddled and carried, as a blue line with a white edge, and a tent at each night's camp."""
+    """The way paddled and carried, as a blue line with a white edge, and a campsite sign at each night's camp."""
     ground = lidar_ground(grid)
 
     def pixels(xy):
@@ -115,16 +115,23 @@ def draw_trip(image, trip, grid, view):
     lay_bands(image, lines, 1.6 * thick, 0.9, color=TRIP_EDGE_RGB, shadow=0.5, round_ends=True)
     lay_bands(image, lines, thick, 1.0, color=TRIP_RGB, round_ends=True)
     for camp in camps:
-        lay_tent(image, camp, TENT_WIDTH * image.width)
+        lay_camp_sign(image, camp, SIGN_WIDTH * image.width)
 
 
-def lay_tent(image, foot, wide):
-    """A red tent with a white edge, standing on a pixel."""
+def lay_camp_sign(image, foot, wide):
+    """The park's campsite sign, standing on a pixel: a red square, and a black tent with its door open."""
     x, y = foot
-    tent = shapely.Polygon([(x - wide / 2, y), (x, y - 0.86 * wide), (x + wide / 2, y)])
-    door = shapely.Polygon([(x - 0.15 * wide, y), (x, y - 0.42 * wide), (x + 0.15 * wide, y)])
-    lay_shape(image, tent.buffer(0.13 * wide, join_style="mitre"), 1.0, color=TRIP_EDGE_RGB, shadow=0.6, blur=0.12 * wide)
-    lay_shape(image, tent.difference(door), 1.0, color=TENT_RGB)
+
+    def shape(*points):
+        """From points in widths of the sign, right of and above the foot."""
+        return shapely.Polygon([(x + right * wide, y - up * wide) for right, up in points])
+
+    face = shape((-.5, 0), (-.5, 1), (.5, 1), (.5, 0))
+    tent = shape((-.36, .16), (0, .84), (.36, .16)).difference(shape((-.17, .16), (0, .54), (.17, .16)))
+    lay_shape(image, face.buffer(0.07 * wide, join_style="mitre"), 1.0, color=TRIP_EDGE_RGB, shadow=0.6, blur=0.1 * wide)
+    lay_shape(image, face, 1.0, color=SIGN_BLACK)
+    lay_shape(image, face.buffer(-0.075 * wide, join_style="mitre"), 1.0, color=SIGN_RED)
+    lay_shape(image, tent, 1.0, color=SIGN_BLACK)
 
 
 def between(start, end, grid):
