@@ -26,7 +26,8 @@ import requests
 from PIL import Image
 from pyproj import Transformer
 from rasterio import Affine
-from rasterio.warp import Resampling, reproject
+from rasterio.transform import array_bounds
+from rasterio.warp import Resampling, reproject, transform_bounds
 
 from terrain_maker.terrain._memory import check_memory
 from terrain_maker.terrain.data_loading import DEMData
@@ -124,7 +125,10 @@ def tile_dem(bbox: BBox, zoom: int, crs: str, cell_m: float, cache_dir, *,
                 raise ValueError(f"{path} holds a different grid ({src.shape}, {src.transform}) than "
                                  f"the one asked for ({shape}, {transform}); delete it to rebuild")
             return DEMData(src.read(1), src.transform, str(src.crs))
-    block = tile_block(zoom, *bbox_tiles(bbox, zoom), cache_dir)
+    # The grid's straight edges reach a little past the bbox, whose edges curve in this CRS
+    left, bottom, right, top = array_bounds(*shape, transform)
+    west, south, east, north = transform_bounds(crs, "EPSG:4326", left, bottom, right, top)
+    block = tile_block(zoom, *bbox_tiles((south, west, north, east), zoom), cache_dir)
     dem = np.full(shape, np.nan, np.float32)
     reproject(block.data, dem, src_transform=block.transform, src_crs=block.crs,
               dst_transform=transform, dst_crs=crs, dst_nodata=np.nan, resampling=resampling)

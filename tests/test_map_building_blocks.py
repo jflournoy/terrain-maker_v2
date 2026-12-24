@@ -68,6 +68,12 @@ def test_tile_dem_puts_heights_where_they_belong_and_caches(tiles, tmp_path):
         elevation_tiles.tile_dem(BBOX, 10, UTM, 300, tmp_path / "c", path=path)
 
 
+def test_tile_dem_fetches_the_tiles_under_the_corners_of_its_grid(tiles, tmp_path):
+    # Near the edge of its zone a grid leans well past the bbox
+    dem, _, _ = elevation_tiles.tile_dem((45.40, -78.98, 45.74, -78.36), 12, "EPSG:32617", 200, tmp_path / "c")
+    assert np.isfinite(dem).all()
+
+
 def test_a_download_that_breaks_partway_is_tried_again(tiles, tmp_path, monkeypatch):
     working, broken = elevation_tiles.requests.get, []
 
