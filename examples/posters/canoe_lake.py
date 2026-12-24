@@ -67,7 +67,7 @@ def main():
     image = Image.open(path)
     if trip:
         draw_trip(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
-    picture, _ = cut_out(image, threshold=35)      # half as bright as the block's side, for a clean edge
+    picture, _ = cut_out(image, threshold=48)      # near the brightness of the block's side, for a clean edge
     page = Page((24, 20), picture, "Canoe Lake, Algonquin", args.dates)
     save_print(page.finish(CREDIT), args.output_dir / "canoe_lake.png")
 
