@@ -3,7 +3,7 @@
 Any place on Earth as a print: give a title, and the south, west, north and east edges in degrees.
 
     python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
-    python examples/posters/place_to_print.py "Birch Shores" 46.145 -85.925 46.325 -85.645 --exaggeration 8
+    python examples/posters/place_to_print.py "Birch Shores" 46.145 -85.925 46.325 -85.645 --exaggeration 10
 """
 
 import argparse
@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 from pyproj.aoi import AreaOfInterest
 from pyproj.database import query_utm_crs_info
+from rasterio.warp import Resampling
 
 from lake_country import render_block, water
 from poster_style import OUTPUT, TODAY, Page, save_print
@@ -31,10 +32,10 @@ edges = south, west, north, east = args.south, args.west, args.north, args.east
 middle = (south + north) / 2, (west + east) / 2
 folder = OUTPUT / args.title.lower().replace(" ", "_")
 
-# The ground, in metres, on a grid with as many cells across as the render has pixels
+# The ground, in metres, on a grid with three cells to every four pixels of the render
 utm = f"EPSG:{query_utm_crs_info('WGS 84', AreaOfInterest(west, south, east, north))[0].code}"
-cell = 111_000 * np.cos(np.radians(middle[0])) * (east - west) / args.width
-dem, transform, crs = tile_dem(edges, 13, utm, cell, folder / "tiles")
+cell = 111_000 * np.cos(np.radians(middle[0])) * (east - west) / (0.75 * args.width)
+dem, transform, crs = tile_dem(edges, 14, utm, cell, folder / "tiles", resampling=Resampling.cubic)
 grid = Grid(transform, dem.shape)
 
 # Color the land by height, lay the lakes and rivers on it, and look at it from the south
