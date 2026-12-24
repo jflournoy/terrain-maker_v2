@@ -116,6 +116,7 @@ examples/output/flow_data/
 
 # Derived render artifacts (JPEGs in docs/images)
 docs/images/**/*.jpg
+!docs/images/posters/*.jpg
 # ...except gallery render jpgs in combined_render (these are the actual gallery images)
 !docs/images/combined_render/*.jpg
 
@@ -167,3 +168,5 @@ data/san_diego_river_whiplash/
 data/san_diego_the_way_through/
 data/san_diego_1904/
 data/san_diego_1769/
+
+/output/posters/

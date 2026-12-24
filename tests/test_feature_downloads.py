@@ -89,3 +89,48 @@ def test_rain_uses_prism_then_worldclim_then_the_nearest_value(tmp_path, monkeyp
     assert np.isfinite(rain).all()
     again = rainfall.annual_precip_on_grid(grid, (20, 20), "EPSG:4326", str(tmp_path))
     assert len(asked) == 2 and np.array_equal(rain, again)
+
+
+def test_shapes_move_to_another_crs_from_wkb_or_geometry():
+    import shapely
+    from pyproj import Transformer
+
+    from terrain_maker.terrain.overture import project_shapes
+
+    line = shapely.LineString([(-117.2, 32.7), (-117.1, 32.8)])
+    expected = [Transformer.from_crs("EPSG:4326", "EPSG:32611", always_xy=True).transform(*p) for p in line.coords]
+    for shape in (line, line.wkb):
+        assert np.allclose(shapely.get_coordinates(project_shapes(shape, "EPSG:32611")), expected)
+    many = project_shapes([line.wkb, line.wkb], "EPSG:32611")
+    assert len(many) == 2 and many[1].geom_type == "LineString"
+    back = project_shapes(many[0], "EPSG:4326", from_crs="EPSG:32611")
+    assert np.allclose(shapely.get_coordinates(back), line.coords)
+    assert len(project_shapes([], "EPSG:32611")) == 0
+
+
+def test_a_file_is_downloaded_once_and_never_left_half_written(tmp_path, monkeypatch):
+    import requests
+
+    from terrain_maker.terrain.data_loading import download_file
+
+    calls = []
+
+    class Response:
+        content = b"map"
+
+        def __init__(self, ok):
+            self.ok = ok
+
+        def raise_for_status(self):
+            if not self.ok:
+                raise requests.HTTPError("404")
+
+    monkeypatch.setattr(requests, "get", lambda url, **_: calls.append(url) or Response("good" in url))
+    path = tmp_path / "scans" / "sheet.tif"
+    with pytest.raises(requests.HTTPError):
+        download_file("https://example.com/bad", path)
+    assert not path.exists()
+    assert download_file("https://example.com/good", path).read_bytes() == b"map"
+    download_file("https://example.com/good", path)
+    assert len(calls) == 2
+    assert [p.name for p in path.parent.iterdir()] == ["sheet.tif"]

@@ -1,0 +1,35 @@
+# San Diego in eight prints
+
+Each script makes one print, at a standard size, in a shared look. They need `bpy` and `pyarrow`, and
+download their data the first time. A full render takes many minutes; every script's `--help` shows a
+quick draft.
+
+**New here? Start with [`place_to_print.py`](place_to_print.py)**, which takes any place on Earth from
+its edges to a finished print in one short page of code:
+
+```bash
+python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
+```
+
+![Mount Rainier](../../docs/images/posters/mount_rainier.jpg)
+
+| | |
+|:---:|:---:|
+| ![](../../docs/images/posters/drowned_coast.jpg)<br>[`drowned_coast.py`](drowned_coast.py)<br>The coast of 20,000 years ago, from sonar | ![](../../docs/images/posters/the_way_through.jpg)<br>[`the_way_through.py`](the_way_through.py)<br>How the land shapes 24 stretches of road |
+| ![](../../docs/images/posters/two_raindrops.jpg)<br>[`two_raindrops.py`](two_raindrops.py)<br>Two drops land side by side and end far apart | ![](../../docs/images/posters/river_whiplash.jpg)<br>[`river_whiplash.py`](river_whiplash.py)<br>Where a big storm's water goes |
+| ![](../../docs/images/posters/coast_1769.jpg)<br>[`coast_1769.py`](coast_1769.py)<br>The land before dams, fill and streets | ![](../../docs/images/posters/wetlands_1769.jpg)<br>[`wetlands_1769.py`](wetlands_1769.py)<br>Its bays, tidal flats and marshes |
+| ![](../../docs/images/posters/city_1904.jpg)<br>[`city_1904.py`](city_1904.py)<br>An old survey draped on today's ground | ![](../../docs/images/posters/ridgelines.jpg)<br>[`ridgelines.py`](ridgelines.py)<br>The ridges between river basins |
+
+[`mountain_roads.py`](mountain_roads.py) is a plain map that shows off the library's road styling, and
+[`web_viewer.py`](web_viewer.py) writes the data for the
+[3D viewer in the browser](../web/drowned_coast/README.md).
+
+The rest is shared:
+
+| File | What it holds |
+|---|---|
+| `poster_style.py` | Paper, type, page layout, saving a print |
+| `region.py` | The map grid and settings for San Diego |
+| `seafloor.py`, `climate.py`, `runoff.py` | Sonar and lidar; sea level and CO₂; rain and rivers |
+| `coast_survey.py`, `scans.py` | The survey of 1851, and scans of old USGS maps |
+| `road_lines.py`, `close_ups.py` | Roads as lines, and the blocks of terrain in The Way Through |

@@ -113,3 +113,5 @@ Color Mapping Functions
            min_slope=0,
            max_slope=45
        )
+
+.. autofunction:: terrain_maker.terrain.color_mapping.paint

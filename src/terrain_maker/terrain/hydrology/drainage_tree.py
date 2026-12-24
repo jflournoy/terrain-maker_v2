@@ -18,6 +18,7 @@ import heapq
 from typing import List, NamedTuple, Tuple
 
 import numpy as np
+from scipy import ndimage
 
 from terrain_maker.terrain._memory import check_memory
 from terrain_maker.terrain._numba_compat import jit
@@ -140,6 +141,25 @@ def drainage_tree(surface, outlets, active=None) -> DrainageTree:
     h, w = z.shape
     parent, order = _flood(z.ravel(), seeds, active.ravel(), w, h)
     return DrainageTree(parent, order, (h, w))
+
+
+def drain_to_water(dem, water) -> DrainageTree:
+    """Drain all the land in a DEM to open water, or off the edge of the grid.
+
+    Args:
+        dem: 2D heights.
+        water: Boolean mask of the sea and of any lake that water does not leave.
+
+    Returns:
+        DrainageTree whose outlets are the water cells along the shore and the land cells on
+        the edge. The rest of the water takes no part.
+    """
+    water = np.asarray(water, dtype=bool)
+    land = ~water
+    shore = water & ndimage.binary_dilation(land, np.ones((3, 3)))
+    edge = np.ones(water.shape, dtype=bool)
+    edge[1:-1, 1:-1] = False
+    return drainage_tree(dem, shore | (edge & land), land | shore)
 
 
 def downstream_path(tree: DrainageTree, cell_m: float) -> Tuple[np.ndarray, np.ndarray]:

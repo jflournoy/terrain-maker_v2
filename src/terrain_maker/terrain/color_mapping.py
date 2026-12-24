@@ -604,6 +604,22 @@ def shoreline_colormap(elevation_m, water, *, land_cmap="rocket", land_part=(0.5
     return np.round(rgb * 255).astype(np.uint8)
 
 
+def paint(rgb, cover, color, opacity=1.0):
+    """Lay a color over others, as paint that may be thin.
+
+    Args:
+        rgb: (..., 3) floats, 0-1.
+        cover: How much of each cell is painted, 0-1; values outside that range are clipped.
+        color: One RGB color, or an array of them the shape of rgb.
+        opacity: Multiplies cover.
+
+    Returns:
+        A new array like rgb.
+    """
+    part = opacity * np.clip(cover, 0, 1)[..., None]
+    return rgb * (1 - part) + np.asarray(color) * part
+
+
 def slope_colormap(slopes, cmap_name="terrain", min_slope=0, max_slope=45):
     """
     Create a simple colormap based solely on terrain slopes.

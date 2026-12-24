@@ -9,6 +9,7 @@ ViewImage. Both place labels and lines drawn on top of the render.
 import json
 import logging
 from pathlib import Path
+from typing import Optional
 
 import bpy
 import numpy as np
@@ -238,11 +239,11 @@ def terrain_from_grid(dem, transform, crs: str, color_func, layers=None, *, targ
 
     Args:
         dem: Heights in metres.
-        color_func: Called with the heights (times elevation_scale) and then each layer, on the
-            mesh's grid; returns RGB colors.
+        color_func: Called with the heights in metres and then each layer, on the mesh's grid;
+            returns RGB colors.
         layers: {name: array on dem's grid}, passed to color_func in this order.
-        elevation_scale: Heights are multiplied by this. For a chosen vertical exaggeration,
-            render with height_scale = exaggeration / (mesh cell in metres * 100 * elevation_scale).
+        elevation_scale: The mesh holds heights times this. It is kept as terrain.elevation_scale,
+            so that render_map and render_perspective can take an exaggeration.
     """
     layers = layers or {}
     terrain = Terrain(dem, transform, dem_crs=crs)
@@ -252,14 +253,26 @@ def terrain_from_grid(dem, transform, crs: str, color_func, layers=None, *, targ
     terrain.apply_transforms()
     for name, layer in layers.items():
         terrain.add_data_layer(name, layer, transform, crs=crs, target_layer="dem")
-    terrain.set_color_mapping(color_func, source_layers=["dem", *layers])
+    terrain.set_color_mapping(lambda z, *covers: color_func(z / elevation_scale, *covers),
+                              source_layers=["dem", *layers])
+    terrain.elevation_scale = elevation_scale
     return terrain
 
 
+def _height_scale(terrain, exaggeration, scale_factor):
+    """The height_scale that draws heights exaggeration times as large as distances."""
+    elevation_scale = getattr(terrain, "elevation_scale", None)
+    if elevation_scale is None:
+        raise ValueError("exaggeration needs a terrain made by terrain_from_grid; pass height_scale instead")
+    cell = abs(terrain.data_layers["dem"]["transformed_transform"].a)
+    return exaggeration / (cell * scale_factor * elevation_scale)
+
+
 def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 100.0,
-               height_scale: float = 10.0, sun_elevation: float = 35.0, sun_azimuth: float = 315.0,
-               sun_intensity: float = 0.14, sky_strength: float = 0.25, samples: int = 48,
-               material: str = "eggshell", background: str = "#0B0F17", padding: float = 1.0,
+               height_scale: float = 10.0, exaggeration: Optional[float] = None,
+               sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
+               sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell",
+               background: str = "#0B0F17", padding: float = 1.0,
                use_gpu: bool = False, **mesh_options) -> MapImage:
     """Render a terrain from straight above, replacing whatever is in the Blender scene.
 
@@ -268,6 +281,8 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
         path: PNG to write. The MapImage is saved beside it as <name>.map.json.
         width, height: Image size in pixels.
         scale_factor, height_scale: As in Terrain.create_mesh.
+        exaggeration: How much taller than true to draw the heights, whatever the mesh's cell
+            size. Replaces height_scale; for terrains made by terrain_from_grid.
         sun_azimuth: Degrees clockwise from north that the light comes from.
         samples: Cycles samples per pixel; the result is denoised.
         padding: Frame size relative to the terrain; 1 fits it exactly.
@@ -277,6 +292,8 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
         MapImage placing map coordinates in the render.
     """
     path = Path(path)
+    if exaggeration is not None:
+        height_scale = _height_scale(terrain, exaggeration, scale_factor)
     clear_scene()
     mesh = terrain.create_mesh(scale_factor=scale_factor, height_scale=height_scale, center_model=True,
                                **{"boundary_extension": False, **mesh_options})
@@ -293,6 +310,7 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
 def render_perspective(terrain, path, width: int, height: int, *, look_at, heading: float = 0.0,
                        pitch: float = 35.0, distance: float, focal_length: float = 50.0,
                        scale_factor: float = 100.0, height_scale: float = 10.0,
+                       exaggeration: Optional[float] = None,
                        sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
                        sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell",
                        use_gpu: bool = False, **mesh_options) -> ViewImage:
@@ -313,6 +331,8 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
         ViewImage placing map coordinates and heights in the render.
     """
     path = Path(path)
+    if exaggeration is not None:
+        height_scale = _height_scale(terrain, exaggeration, scale_factor)
     clear_scene()
     mesh = terrain.create_mesh(scale_factor=scale_factor, height_scale=height_scale, center_model=True,
                                **{"boundary_extension": False, **mesh_options})

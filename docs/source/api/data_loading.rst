@@ -14,6 +14,8 @@ DEM Loading
 
 .. autofunction:: terrain_maker.terrain.data_loading.find_score_file
 
+.. autofunction:: terrain_maker.terrain.data_loading.download_file
+
 Score Data
 ----------
 

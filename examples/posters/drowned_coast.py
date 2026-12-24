@@ -1,0 +1,277 @@
+#!/usr/bin/env python
+"""
+The Drowned Coast: San Diego 20,000 years ago, when the sea stood about 130 m lower.
+
+So much water was locked in ice that the shore lay kilometres to the west, on what is now the
+continental shelf. All the land of that time, then dry or still dry, is colored by height on one
+ramp, against the sea of that time. The white line is today's coast, and faint lines are the coast at
+a few times in between. Three small charts carry the story on, to 2100.
+
+The ages are approximate: the sea-level curve is global, and local uplift, sediment and the rebound of
+the crust are left out. Sources are in seafloor.py and climate.py.
+
+    python examples/posters/drowned_coast.py
+    python examples/posters/drowned_coast.py --width 1200 --samples 8 --target-vertices 1000000
+    python examples/posters/drowned_coast.py --compose-only
+"""
+
+import io
+
+import numpy as np
+from matplotlib import font_manager, rc_context
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.figure import Figure
+from matplotlib.patches import Polygon
+from PIL import Image, ImageDraw
+from scipy import ndimage
+
+from climate import CO2_CURVE, CO2_NOW, FUTURE_YEARS, ICE_AGE_SEA_M, SAN_DIEGO_FUTURE, SEA_LEVEL_CURVE, sea_level
+from poster_style import FONT_DIR, HAIRLINE, INK, MUTED, PAPER, Page, poster_parser, save_print
+from seafloor import seafloor
+from terrain_maker.terrain.color_mapping import paint
+from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
+from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
+
+PRINT, CHARTS = (20, 30), 128      # inches; and the height kept for the charts, in thousandths of the width
+EXAGGERATION = 4.77
+CREDIT = ("White line: today's coast. Ages approximate. USGS CoNED, NOAA, Terrain Tiles; "
+          "Lambeck 2014, Fairbanks 1989; Bereiter 2015; IPCC AR6.")
+
+# One ramp for all the land, dark copper to pale stone. Today's sea level is at SHORE on it
+LAND = LinearSegmentedColormap.from_list("land", [
+    (0.00, (0.55, 0.27, 0.12)),    # copper: the ice-age shore
+    (0.36, (0.90, 0.62, 0.27)),    # amber: today's sea level
+    (0.46, (0.82, 0.72, 0.48)),    # coastal mesas
+    (0.72, (0.87, 0.81, 0.65)),    # foothills
+    (1.00, (0.95, 0.93, 0.88))])   # granite peaks
+SHORE, LAND_TOP_M = 0.36, 1600.0
+SEA = LinearSegmentedColormap.from_list("sea", [(0.05, 0.12, 0.24), (0.16, 0.34, 0.52)])
+SEA_FLOOR_M = -1000.0              # where the sea is darkest
+COASTS_KA = (16.0, 14.0, 12.0, 10.0, 8.0)
+
+CHALK, NIGHT, HALO = (247, 243, 235), (38, 40, 52), (12, 14, 20)
+LETTERING = {                      # kind: size in thousandths of the width, weight, italic, color
+    "city": (17, 500, False, NIGHT),
+    "peak": (13.5, 500, False, NIGHT),
+    "feature": (13.5, 500, False, CHALK),
+    "water": (13.5, 500, True, CHALK),
+    "sea": (14.5, 500, True, (200, 214, 232))}
+# Name, latitude, longitude, kind, and where the name stands if it would hide the place itself
+PLACES = [
+    ("Oceanside", 33.196, -117.380, "city", None),
+    ("Carlsbad", 33.158, -117.350, "city", None),
+    ("Escondido", 33.119, -117.086, "city", None),
+    ("Del Mar", 32.959, -117.265, "city", None),
+    ("La Jolla", 32.842, -117.274, "city", None),
+    ("San Diego", 32.716, -117.150, "city", None),
+    ("Tijuana", 32.515, -117.030, "city", None),
+    ("Point Loma", 32.700, -117.243, "feature", (32.705, -117.335)),
+    ("San Diego Bay", 32.660, -117.140, "water", None),
+    ("Mission Bay", 32.785, -117.228, "water", (32.792, -117.325)),
+    ("La Jolla Canyon", 32.872, -117.278, "sea", (32.905, -117.385)),
+    ("Coronado Bank", 32.563, -117.353, "sea", (32.590, -117.470)),
+    ("Islas Coronado", 32.418, -117.252, "sea", (32.440, -117.370)),
+    ("Mt. Woodson", 33.009, -116.971, "peak", None)]
+
+
+def main():
+    args = poster_parser(__doc__, __file__, width=5200, samples=64, target_vertices=11_000_000).parse_args()
+    path = args.output_dir / "render.png"
+    if not args.compose_only:
+        render(path, args)
+    save_print(compose(Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))),
+               args.output_dir / "drowned_coast.png")
+
+
+def render(path, args):
+    floor, tf, crs = seafloor()
+    # The mesh is the world of the ice age: its sea lies flat, and hides the deeper floor
+    terrain = terrain_from_grid(np.maximum(floor, ICE_AGE_SEA_M), tf, crs, with_coasts, {"floor": floor},
+                                target_vertices=args.target_vertices)
+    render_map(terrain, path, args.width, round(args.width * 4 / 3), exaggeration=EXAGGERATION, padding=1.03,
+               samples=args.samples, sun_elevation=22, sun_azimuth=300, sun_intensity=0.2, sky_strength=0.2,
+               boundary_extension=True, base_depth=0.3, edge_base_material=(0.08, 0.09, 0.11))
+
+
+# Color --------------------------------------------------------------------------------------------
+
+
+def land_rgb(z):
+    """Color of dry land at heights in metres, from the ice-age shore up, without a step at today's."""
+    shelf = SHORE * np.clip(1 - z / ICE_AGE_SEA_M, 0, 1)
+    hills = SHORE + (1 - SHORE) * np.clip(z / LAND_TOP_M, 0, 1) ** 0.6
+    return LAND(np.where(z < 0, shelf, hills))[..., :3]
+
+
+def ground_rgb(z, floor):
+    """Land and ice-age sea as float RGB, with no coastline drawn. z is the mesh, floor today's true seafloor."""
+    dry, drowned, sea = parts(floor)
+    rgb = land_rgb(np.where(dry, z, floor).astype(float))
+    depth = np.clip((floor - SEA_FLOOR_M) / (ICE_AGE_SEA_M - SEA_FLOOR_M), 0, 1) ** 1.5
+    rgb[sea] = SEA(depth[sea])[:, :3]
+    return rgb
+
+
+def parts(floor):
+    """Masks of the land that is dry today, the land the sea has drowned, and the sea of the ice age."""
+    # The mesh's grid runs from south to north, and no open water enters it from the east
+    ocean = detect_ocean_mask(floor, np.nextafter(0, -1), borders=("top", "bottom", "left"))
+    drowned = ocean & (floor >= ICE_AGE_SEA_M)
+    return ~ocean, drowned, ocean & ~drowned
+
+
+def with_coasts(z, floor):
+    """The ground, with the coasts of the past and today's over it."""
+    rgb = ground_rgb(z, floor)
+    dry, drowned, sea = parts(floor)
+    k = max(1, round(floor.shape[0] / 2000))      # lines keep their share of the map on finer grids
+
+    def widen(mask, cells):
+        return ndimage.binary_dilation(mask, iterations=cells) if cells else mask
+
+    for ka in COASTS_KA:
+        rgb = paint(rgb, widen(crossing(floor, sea_level(ka)) & drowned, k - 1) & drowned, (0, 0, 0), 0.18)
+    rgb = paint(rgb, widen(sea, k) & drowned, (0.99, 0.93, 0.78), 0.6)
+    coast = widen(~dry, 3 * k) & dry
+    rgb = paint(rgb, widen(coast, k) & ~coast, (0.08, 0.07, 0.06), 0.35)
+    rgb = paint(rgb, coast, (1, 1, 1), 0.6)
+    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
+
+
+def crossing(z, level):
+    """Mask of the cells whose neighbor below or to the right is on the other side of a level."""
+    above, edge = z >= level, np.zeros(z.shape, bool)
+    edge[:-1] |= above[:-1] != above[1:]
+    edge[:, :-1] |= above[:, :-1] != above[:, 1:]
+    return edge
+
+
+# Page ---------------------------------------------------------------------------------------------
+
+
+def compose(picture, ground):
+    left, top, right, bottom = terrain_box(picture)
+    page = Page(PRINT, picture.crop((left, top, right, bottom)), "The Drowned Coast", "20,000 years ago", below=CHARTS,
+                corner=(left, top), fill=True)
+    label_places(page, ground)
+    scale_bar(page, ground)
+    px = page.px
+    page.image.paste(charts(px(1000) - 2 * page.margin, px(122), page.unit), (page.margin, page.bottom + px(10)))
+    return page.finish(CREDIT)
+
+
+def terrain_box(picture):
+    """The part of the render inside the plain border it leaves around the terrain."""
+    pixels = np.asarray(picture).astype(np.int16)
+    terrain = np.abs(pixels - pixels[4, 4]).max(axis=2) > 10
+    rows, cols = (np.flatnonzero(terrain.mean(axis=axis) > 0.5) for axis in (1, 0))
+    return cols[0] + 2, rows[0] + 2, cols[-1] - 1, rows[-1] - 1
+
+
+def label_places(page, ground):
+    pen, px = page.draw, page.px
+    r = px(2.6)
+    leaders, dots, words = [], [], []
+    for name, lat, lon, kind, stand in PLACES:
+        size, weight, italic, color = LETTERING[kind]
+        face = page.font(size, weight, italic)
+        place = at = ground.lonlat(lon, lat) + page.origin
+        anchor = "mm"
+        if stand:
+            at = ground.lonlat(stand[1], stand[0]) + page.origin
+            leaders.append([*edge_toward(pen.textbbox(tuple(at), name, font=face, anchor="mm"), at, place, px(3)), *place])
+        if kind == "city":
+            at, anchor = place + (px(6), 0), "lm"
+        if stand or kind == "city":
+            dots.append(place)
+        words.append((tuple(at), name, face, color, anchor))
+    veil = Image.new("RGBA", page.image.size)
+    for color, width in (((*HALO, 70), 2.2), ((*CHALK, 140), 1.1)):
+        for line in leaders:
+            ImageDraw.Draw(veil).line(line, fill=color, width=px(width))
+    page.image.paste(veil, mask=veil)
+    for x, y in dots:
+        pen.ellipse([x - r, y - r, x + r, y + r], fill=CHALK, outline=HALO, width=px(1))
+    for at, name, face, color, anchor in words:
+        pen.text(at, name, font=face, fill=color, anchor=anchor, stroke_width=px(0.8),
+                 stroke_fill=(250, 238, 208) if color == NIGHT else HALO)
+
+
+def edge_toward(box, middle, target, pad):
+    """The point where a line from the middle of a text box to a target leaves the box."""
+    half = np.array([box[2] - box[0], box[3] - box[1]]) / 2 + pad
+    step = target - middle
+    return middle + step * min(1, (half / np.maximum(np.abs(step), 1e-6)).min())
+
+
+def scale_bar(page, ground, km=10):
+    pen, px = page.draw, page.px
+    x, y, long = page.left + px(16), page.bottom - px(18), 1000 * km * ground.px_per_unit
+    pen.rectangle([x, y, x + long, y + px(3)], fill=CHALK)
+    pen.text((x + long / 2, y - px(4)), f"{km} km", font=page.font(11.5, 500), fill=CHALK, anchor="mb")
+
+
+def charts(width, height, unit):
+    """Three small charts: carbon dioxide, the sea since the ice age, and the sea of the next 75 years."""
+    paper, line, quiet = ("#%02x%02x%02x" % color for color in (PAPER, HAIRLINE, MUTED))
+    dpi = 72 * unit      # so that a point is a thousandth of the page's width
+    font_manager.fontManager.addfont(FONT_DIR / "EBGaramond.ttf")
+    with rc_context({"font.family": "EB Garamond"}):
+        fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi, facecolor=paper)
+        axes = fig.subplots(1, 3)
+        fig.subplots_adjust(left=0.045, right=0.985, top=0.83, bottom=0.16, wspace=0.2)
+        for ax, draw in zip(axes, (chart_co2, chart_past_sea, chart_future_sea)):
+            ax.set_facecolor(paper)
+            ax.spines[["top", "right", "left"]].set_visible(False)
+            ax.spines["bottom"].set_color(line)
+            ax.tick_params(colors=quiet, labelsize=10.5, length=0, pad=3)
+            ax.grid(axis="y", color=line, lw=0.5)
+            ax.set_axisbelow(True)
+            draw(ax, "#%02x%02x%02x" % INK)
+        out = io.BytesIO()
+        fig.savefig(out, facecolor=paper)
+    return Image.open(out).convert("RGB")
+
+
+HEAD = dict(fontsize=13, loc="left", pad=5)
+SINCE_ICE_AGE = dict(xlim=(21, 0), xticks=[20, 10, 0.8], xticklabels=["20,000 years ago", "10,000", "today"])
+
+
+def chart_co2(ax, ink):
+    now = CO2_NOW["ppm"]
+    ax.set_title("Carbon dioxide", color=ink, **HEAD)
+    ax.plot(*zip(*CO2_CURVE, (0.0, now)), color=ink, lw=1.3)
+    ax.plot(0, now, "o", color=ink, ms=4, clip_on=False, zorder=5)
+    ax.text(0.8, now, f"{now} ppm", ha="right", va="center", color=ink, fontsize=11)
+    ax.set(ylim=(0, 500), yticks=[200, 400], **SINCE_ICE_AGE)
+
+
+def chart_past_sea(ax, ink):
+    """The curve is filled with the map's own colors: each depth drowned when the curve rose past it."""
+    ages, bottom, top = np.linspace(21, 0, 600), -140, 12
+    level = sea_level(ages)
+    ax.set_title("Sea level", color=ink, **HEAD)
+    colors = ax.imshow(land_rgb(np.linspace(bottom, top, 400))[:, None], aspect="auto", extent=(21, 0, bottom, top),
+                       origin="lower", interpolation="bilinear", zorder=2)
+    under = Polygon(np.column_stack([np.r_[ages, 0, 21], np.r_[level, bottom, bottom]]), closed=True,
+                    transform=ax.transData, facecolor="none", edgecolor="none")
+    ax.add_patch(under)
+    colors.set_clip_path(under)
+    ax.plot(ages, level, color=ink, lw=1.3)
+    ax.set(ylim=(bottom, top), yticks=[-120, -60, 0], yticklabels=["−120 m", "−60 m", "0"], **SINCE_ICE_AGE)
+
+
+def chart_future_sea(ax, ink):
+    years = np.linspace(2020, 2100, 81)
+    ax.set_title("San Diego's sea, by emissions", color=ink, **HEAD)
+    # The labels move a little apart where the lines end close together
+    for path, color, nudge in zip(SAN_DIEGO_FUTURE, ("#86b4dc", "#4a8fca", "#1f5c9e"), (-0.05, 0, 0.05)):
+        rise = np.interp(years, FUTURE_YEARS, path["m"])
+        ax.plot(years, rise, color=color, lw=1.6)
+        ax.text(2102, rise[-1] + nudge, path["name"].lower(), color=ink, fontsize=10.5, va="center")
+    ax.set(xlim=(2020, 2122), xticks=[2025, 2050, 2075, 2100], ylim=(0, 0.95), yticks=[0.25, 0.5, 0.75],
+           yticklabels=["+0.25", "+0.5", "+0.75 m"])
+
+
+if __name__ == "__main__":
+    main()

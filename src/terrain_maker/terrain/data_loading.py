@@ -29,6 +29,26 @@ class DEMData(NamedTuple):
     crs: str
 
 
+def download_file(url: str, path) -> Path:
+    """The file at url, saved at path the first time and read from there afterwards.
+
+    A download that stops partway leaves nothing at path.
+    """
+    import requests
+
+    path = Path(path)
+    if path.exists():
+        return path
+    logger.info(f"Downloading {url}...")
+    response = requests.get(url, timeout=120)
+    response.raise_for_status()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(response.content)
+    part.replace(path)
+    return path
+
+
 def _merge_datasets(datasets) -> DEMData:
     """Merge open rasterio datasets into one band, refusing missing or mixed CRSs.
 

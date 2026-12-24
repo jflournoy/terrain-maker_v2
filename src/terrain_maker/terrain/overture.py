@@ -9,12 +9,41 @@ numbers, bridge and tunnel spans, and building footprints. Needs pyarrow.
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Sequence, Tuple
+
+import numpy as np
+import shapely
+from pyproj import Transformer
 
 logger = logging.getLogger(__name__)
 
 BUCKET = "overturemaps-us-west-2"
+
+
+@lru_cache
+def _transformer(from_crs, to_crs):
+    return Transformer.from_crs(from_crs, to_crs, always_xy=True)
+
+
+def project_shapes(shapes, crs: str, from_crs: str = "EPSG:4326"):
+    """Shapes moved to another CRS.
+
+    Args:
+        shapes: A shapely geometry, WKB bytes such as Overture's geometry column holds, or a
+            sequence of either.
+        from_crs: Their CRS; the default is longitude and latitude, as in Overture.
+
+    Returns:
+        A geometry, or an array of them for a sequence.
+    """
+    one = isinstance(shapes, (bytes, shapely.Geometry))
+    first = shapes if one else next(iter(shapes), None)
+    if isinstance(first, bytes):
+        shapes = shapely.from_wkb(shapes)
+    move = _transformer(from_crs, crs)
+    return shapely.transform(shapes, lambda xy: np.column_stack(move.transform(*xy.T)))
 
 
 def download_overture(bbox: Tuple[float, float, float, float], theme: str, feature_type: str,

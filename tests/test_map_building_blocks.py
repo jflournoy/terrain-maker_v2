@@ -312,3 +312,52 @@ class TestCutOut:
 
         with pytest.raises(ValueError, match="background"):
             cut_out(Image.new("RGB", (20, 20)))
+
+
+class TestTerrainFromGrid:
+    CRS, CELL = "EPSG:32611", 40.0
+
+    def terrain(self):
+        from rasterio import Affine
+
+        from terrain_maker.terrain.map_render import terrain_from_grid
+
+        dem = np.linspace(0, 900, 30 * 40, dtype=np.float32).reshape(30, 40)
+        seen = {}
+
+        def colors(z, cover):
+            seen["z"], seen["cover"] = z, cover
+            return np.zeros((*z.shape, 3), np.uint8)
+
+        tf = Affine(self.CELL, 0, 500_000, 0, -self.CELL, 3_600_000)
+        terrain = terrain_from_grid(dem, tf, self.CRS, colors, {"cover": dem / 900}, target_vertices=2 * dem.size)
+        return terrain, dem, seen
+
+    def test_colors_get_heights_in_metres_beside_their_layers(self):
+        terrain, dem, seen = self.terrain()
+        terrain.compute_colors()
+        assert np.allclose(np.sort(seen["z"].ravel()), dem.ravel(), atol=0.01)
+        assert np.allclose(seen["cover"], seen["z"] / 900, atol=1e-3)
+
+    def test_exaggeration_does_not_depend_on_the_cell(self):
+        from terrain_maker.terrain.map_render import _height_scale
+
+        terrain, dem, _ = self.terrain()
+        scale_factor = 100.0
+        height = 900 * terrain.elevation_scale * _height_scale(terrain, 3.0, scale_factor)
+        assert height == pytest.approx(3 * 900 / (self.CELL * scale_factor))
+        del terrain.elevation_scale
+        with pytest.raises(ValueError, match="terrain_from_grid"):
+            _height_scale(terrain, 3.0, scale_factor)
+
+
+def test_paint_lays_thin_color_over_what_is_there():
+    from terrain_maker.terrain.color_mapping import paint
+
+    ground = np.full((1, 4, 3), 0.5)
+    out = paint(ground, np.array([[0.0, 1.0, 0.5, 7.0]]), (1.0, 0.0, 0.5), opacity=0.8)
+    assert np.allclose(out[0, 0], 0.5)
+    assert np.allclose(out[0, 1], (0.9, 0.1, 0.5))
+    assert np.allclose(out[0, 2], (0.7, 0.3, 0.5))
+    assert np.allclose(out[0, 3], out[0, 1])
+    assert np.allclose(ground, 0.5)

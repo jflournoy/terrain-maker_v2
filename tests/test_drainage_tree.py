@@ -5,7 +5,7 @@ import pytest
 
 from terrain_maker.terrain.hydrology.accumulation import accumulate
 from terrain_maker.terrain.hydrology.drainage_tree import (
-    downstream_path, drainage_tree, trace_channels)
+    downstream_path, drain_to_water, drainage_tree, trace_channels)
 
 
 def edge(shape):
@@ -159,3 +159,16 @@ class TestBasinDivides:
         from terrain_maker.terrain.hydrology.drainage_tree import basin_divides
         tree, area = valleys
         assert len(basin_divides(tree, area, min_area=2000)[0]) == 0
+
+
+def test_land_drains_to_the_sea_or_off_the_map():
+    y, x = np.mgrid[0:9, 0:12]
+    z = x + 3.0 * np.abs(y - 4)     # a valley that falls to the sea
+    sea = x < 3
+    tree = drain_to_water(z, sea)
+    root, _ = downstream_path(tree, 1.0)
+    # Only the column of sea beside the land takes part, and the middle row runs to it
+    assert (tree.parent.reshape(z.shape)[:, :2] == -2).all()
+    assert (root[4, 3:11] % 12 == 2).all()
+    # The high edge is an outlet of its own
+    assert root[4, 11] == 4 * 12 + 11

@@ -2,6 +2,15 @@
 
 Complete examples showing how to use terrain-maker for real-world visualizations.
 
+## Posters
+
+Eight finished prints of San Diego, and one short script that makes a print of any place on Earth.
+See [examples/posters](../examples/posters/README.md).
+
+| The Drowned Coast | River Whiplash | San Diego, 1904 |
+|:---:|:---:|:---:|
+| ![The Drowned Coast](images/posters/drowned_coast.jpg) | ![River Whiplash](images/posters/river_whiplash.jpg) | ![San Diego, 1904](images/posters/city_1904.jpg) |
+
 ## Detroit Elevation Visualization
 
 A complete example showing how to create stunning 3D terrain visualizations from real SRTM elevation data with just a few lines of Python.
