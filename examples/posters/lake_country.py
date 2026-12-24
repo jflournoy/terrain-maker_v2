@@ -28,7 +28,7 @@ class Look(NamedTuple):
 
 
 LOOKS = {"autumn": Look(sns.color_palette("rocket", as_cmap=True), (.25, .85), 1.0, MAKO(.88)[:3], MAKO(.62)[:3], 1.0),
-         "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, (.16, .33, .47), (.27, .47, .50), 1.45)}
+         "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, (.13, .27, .39), (.27, .47, .50), 1.45)}
 WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4      # widths they are drawn at
 
