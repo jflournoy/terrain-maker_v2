@@ -29,7 +29,7 @@ from terrain_maker.terrain.scanned_maps import Sheet, load_sheets, split_tint
 
 VIEW = (32.535, -117.315, 32.9975, -116.880)      # the border to Poway, the ocean to El Cajon
 BBOX = (32.50, -117.38, 33.02, -116.84)
-EXAGGERATION = 4.0             # more than 1904's, as this view is from higher up, which flattens the hills
+EXAGGERATION = 5.0             # more than 1904's, as this view is from higher up, which flattens the hills
 CREDIT = ("USGS survey, 1952\N{EN DASH}55. Rose: built up. The dark outline is today's shore. Population: 1950 census. "
           "Terrain Tiles, Overture Maps.")
 
@@ -52,6 +52,7 @@ PALE_SEA = (32.50, -117.38, 32.752, -117.125)     # the sea on that sheet is har
 SALT_PONDS = (32.5870, -117.1215, 32.6065, -117.0950)
 # Channels of the Tijuana and Sweetwater marshes: water then and still, though not on today's shore
 MARSHES = [(32.530, -117.142, 32.580, -117.095), (32.632, -117.1135, 32.6475, -117.095)]
+ON_PALE = 1.7                  # how much larger a light is that stands on the pale land, to look as bright
 FINER = 4                      # cells of a scan to one of the map
 BUILT, GROVES = np.array([.96, .78, .70]), np.array([.86, .94, .76])      # these multiply the paper
 SPECK_M2 = 4e4                 # patches of color smaller than this are left out
@@ -68,7 +69,7 @@ def main():
         render(path, args)
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
                    "1953, pop. 334,400", CREDIT, darkest=24,
-                   lights=[(*place, height_at(*place, args.cell)) for place in (HERE, *args.light)])
+                   lights=[(*HERE, 0, 1), *((*place, height_at(*place, args.cell), ON_PALE) for place in args.light)])
     save_print(page, args.output_dir / "city_1953.png")
 
 

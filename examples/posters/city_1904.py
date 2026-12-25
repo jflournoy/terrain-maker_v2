@@ -233,7 +233,7 @@ def close_seams(rgb, cell):
     missing = np.isnan(rgb).any(axis=2)
     away, near = ndimage.distance_transform_edt(missing, return_indices=True)
     n = round(SEAM_M / 2 / cell)
-    closed = ndimage.binary_closing(np.pad(~missing, n, mode="edge"), iterations=n)[n:-n, n:-n]      # to the grid's edge
+    closed = ndimage.binary_closing(np.pad(~missing, n, mode="edge"), iterations=n)[n:-n, n:-n]
     seam = closed & missing & (away * cell < SEAM_M)
     rgb[seam] = rgb[near[0][seam], near[1][seam]]
     return rgb
@@ -284,14 +284,14 @@ def metres_from_road(rgb, grid):
 
 
 def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64,
-            lights=((*HERE, 0),)):
-    """The page, with a small point of light at each (latitude, longitude, height in metres)."""
+            lights=((*HERE, 0, 1),)):
+    """The page, with a small point of light at each (latitude, longitude, height in metres, size)."""
     picture, corner = cut_out(picture, darkest)
     page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner)
     row, col = np.mgrid[:page.image.height, :page.image.width]
-    for lat, lon, height in lights:
+    for lat, lon, height, size in lights:
         x, y = view.lonlat(lon, lat, height * HEIGHT_UNIT) + page.origin
-        away = np.hypot(col - x, row - y) / (picture.width / 4200)
+        away = np.hypot(col - x, row - y) / (size * picture.width / 4200)
         halo = 0.75 * np.exp(-(away / (2.2 * LIGHT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * LIGHT_R)) ** 2)
         light = np.clip(np.maximum(halo, LIGHT_R + 0.5 - away), 0, 1)
         page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
