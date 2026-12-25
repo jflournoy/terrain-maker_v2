@@ -24,6 +24,9 @@ python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -1
 | ![](../../docs/images/posters/coast_1769.jpg)<br>[`coast_1769.py`](coast_1769.py)<br>The land before dams, fill and streets | ![](../../docs/images/posters/wetlands_1769.jpg)<br>[`wetlands_1769.py`](wetlands_1769.py)<br>Its bays, tidal flats and marshes |
 | ![](../../docs/images/posters/city_1904.jpg)<br>[`city_1904.py`](city_1904.py)<br>An old survey draped on today's ground | ![](../../docs/images/posters/ridgelines.jpg)<br>[`ridgelines.py`](ridgelines.py)<br>The ridges between river basins |
 
+[`warm_coast.py`](warm_coast.py) is a companion to The Drowned Coast: the coast of 3 million years ago,
+reconstructed from the seabed rocks of that time and the rise of the land since.
+
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
 ![Canoe Lake](../../docs/images/posters/canoe_lake.jpg)

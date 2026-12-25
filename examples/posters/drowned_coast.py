@@ -5,7 +5,8 @@ The Drowned Coast: San Diego 20,000 years ago, when the sea stood about 130 m lo
 So much water was locked in ice that the shore lay kilometres to the west, on what is now the
 continental shelf. All the land of that time, then dry or still dry, is colored by height on one
 ramp, against the sea of that time. The white line is today's coast, and faint lines are the coast at
-a few times in between. Below, the line of time goes back 3.3 million years, to the last time the air
+a few times in between; the blue line is where a sea 25 m higher, as warm times have had, would reach on
+today's land. Below, the line of time goes back 3.3 million years, to the last time the air
 held as much carbon dioxide as now, with carbon dioxide and the sea drawn over it.
 
 The ages are approximate: the sea-level curve is global, and local uplift, sediment and the rebound of
@@ -38,8 +39,9 @@ PRINT, CHARTS = (20, 30), 3.55      # inches: the print, and the height kept for
 BACK = 3_300_000                    # years that the line of time goes back
 EVIDENCE = "#1f5c9e"
 EXAGGERATION = 4.77
-CREDIT = ("White line: today's coast. Pale curve: a model. Blue: range of the evidence (IPCC). USGS CoNED, NOAA, "
-          "Terrain Tiles; Lambeck 2014, Spratt 2016, Rohling 2021; Bereiter 2015, Berends 2021.")
+SOURCES = ("Pale curve: a model. Blue block: range of the evidence (IPCC). USGS CoNED, NOAA, Terrain Tiles; "
+           "Lambeck 2014, Spratt 2016, Rohling 2021; Bereiter 2015, Berends 2021.")
+CREDIT = "White line: today's coast. Blue line: a sea 25 m higher, as 3 million years ago, on today's land. " + SOURCES
 
 # One ramp for all the land, dark copper to pale stone. Today's sea level is at SHORE on it
 LAND = LinearSegmentedColormap.from_list("land", [
@@ -51,6 +53,7 @@ LAND = LinearSegmentedColormap.from_list("land", [
 SHORE, LAND_TOP_M = 0.36, 1600.0
 SEA = LinearSegmentedColormap.from_list("sea", [(0.05, 0.12, 0.24), (0.16, 0.34, 0.52)])
 SEA_FLOOR_M = -1000.0              # where the sea is darkest
+WARM_SEA = (0.12, 0.36, 0.62)
 COASTS_KA = (16.0, 14.0, 12.0, 10.0, 8.0)
 
 CHALK, NIGHT, HALO = (247, 243, 235), (38, 40, 52), (12, 14, 20)
@@ -83,15 +86,18 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    save_print(compose(Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))),
-               args.output_dir / "drowned_coast.png")
+    page = compose(path, "The Drowned Coast", (TODAY - ICE_AGE, TODAY), f"{ICE_AGE:,} years ago")
+    save_print(page.finish(CREDIT), args.output_dir / "drowned_coast.png")
 
 
 def render(path, args):
     floor, tf, crs = seafloor()
     # The mesh is the world of the ice age: its sea lies flat, and hides the deeper floor
-    terrain = terrain_from_grid(np.maximum(floor, ICE_AGE_SEA_M), tf, crs, with_coasts, {"floor": floor},
-                                target_vertices=args.target_vertices)
+    render_coast(path, args, terrain_from_grid(np.maximum(floor, ICE_AGE_SEA_M), tf, crs, with_coasts, {"floor": floor},
+                                               target_vertices=args.target_vertices))
+
+
+def render_coast(path, args, terrain):
     render_map(terrain, path, args.width, round(args.width * 4 / 3), exaggeration=EXAGGERATION, padding=1.03,
                samples=args.samples, sun_elevation=22, sun_azimuth=300, sun_intensity=0.2, sky_strength=0.2,
                boundary_extension=True, base_depth=0.3, edge_base_material=(0.08, 0.09, 0.11))
@@ -136,6 +142,9 @@ def with_coasts(z, floor):
     for ka in COASTS_KA:
         rgb = paint(rgb, widen(crossing(floor, sea_level(ka)) & drowned, k - 1) & drowned, (0, 0, 0), 0.18)
     rgb = paint(rgb, widen(sea, k) & drowned, (0.99, 0.93, 0.78), 0.6)
+    higher = ~detect_ocean_mask(floor, PLIOCENE["high"], borders=("top", "bottom", "left"))
+    rgb = paint(rgb, dry & ~higher, WARM_SEA, 0.22)
+    rgb = paint(rgb, widen(higher, 2 * k) & ~higher & dry, WARM_SEA, 0.8)
     coast = widen(~dry, 3 * k) & dry
     rgb = paint(rgb, widen(coast, k) & ~coast, (0.08, 0.07, 0.06), 0.35)
     rgb = paint(rgb, coast, (1, 1, 1), 0.6)
@@ -153,17 +162,18 @@ def crossing(z, level):
 # Page ---------------------------------------------------------------------------------------------
 
 
-def compose(picture, ground):
+def compose(path, title, when, words):
+    """The page of a render of the coast, with its charts, still without its credit."""
+    picture, ground = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
     left, top, right, bottom = terrain_box(picture)
-    page = Page(PRINT, picture.crop((left, top, right, bottom)), "The Drowned Coast", SAN_DIEGO,
-                (TODAY - ICE_AGE, TODAY), f"{ICE_AGE:,} years ago", below=CHARTS, corner=(left, top), fill=True,
-                back=BACK)
+    page = Page(PRINT, picture.crop((left, top, right, bottom)), title, SAN_DIEGO, when, words,
+                below=CHARTS, corner=(left, top), fill=True, back=BACK)
     label_places(page, ground)
     scale_bar(page, ground)
     px = page.px
     drawn = charts(px(1000) - 2 * page.margin, page.inch(CHARTS - 0.45), px(1000) / 1000)
     page.image.paste(drawn, (page.margin, page.bottom + page.inch(0.3)))
-    return page.finish(CREDIT)
+    return page
 
 
 def terrain_box(picture):

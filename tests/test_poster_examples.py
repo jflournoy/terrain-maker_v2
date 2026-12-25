@@ -186,3 +186,17 @@ def test_an_old_road_stops_where_it_meets_todays(road_lines):
     frame, today = shapely.box(-1000, -1000, 1000, 1000), [np.array([[-1000.0, 0.0], [1000.0, 0.0]])]
     line = road_lines.stop_at(np.array([[0.0, 500.0], [0.0, 100.0], [0.0, -20.0]]), today, 10.0, frame)
     np.testing.assert_allclose(line[[0, -1]], [[0, 500], [0, 4.5]])
+
+
+def test_the_old_sea_reaches_over_its_seabed():
+    from warm_coast import TILT, sea_then
+
+    surface = np.full((60, 60), 200.0)
+    surface[:, 30:] = 150.0
+    seabed = np.zeros(surface.shape, bool)
+    seabed[30, 40] = True
+    level = sea_then(surface, seabed, 100.0, 100.0)
+    assert level[30, 40] == pytest.approx(150, abs=8) and level.max() <= 150
+    assert level[30, 0] == 100 and level[30, 50] == pytest.approx(level[30, 40] - 1000 * TILT, abs=8)
+    with pytest.raises(RuntimeError, match="no seabed"):
+        sea_then(surface, seabed & False, 100.0, 100.0)

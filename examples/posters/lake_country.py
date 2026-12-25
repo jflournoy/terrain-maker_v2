@@ -52,8 +52,8 @@ CIVIDIS = matplotlib.colormaps["cividis"]
 LOOKS = {"autumn": Look(ROCKET, (.25, .85), 1.0, mako(.88, .40), MAKO(.62)[:3], 1.0, BLUE),
          "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, CLEAR, (.27, .47, .50), 1.45, GOLD),
          "october": Look(OCTOBER, (0, 1), 0.75, CLEAR, (.27, .36, .31), 1.35, GOLD),
-         "cividis": Look(CIVIDIS, (.27, .92), 0.68, mako(.65, .06, (1.3, 1.2, 1.43)), CIVIDIS(.25)[:3],
-                         1.35, GOLD),
+         "cividis": Look(CIVIDIS, (.16, .97), 0.8, mako(.72, .04, (1.2, 1.11, 1.32)), CIVIDIS(.16)[:3],
+                         1.25, GOLD),
          "dusk": Look(MAGMA, (.22, .98), 0.75, mako(.88, .30), MAKO(.60)[:3], 1.2, NAVY)}
 DEEP_M = 15.0
 WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
