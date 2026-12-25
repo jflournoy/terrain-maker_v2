@@ -22,9 +22,17 @@ CLEAR = LinearSegmentedColormap.from_list("clear", [
     (0, (.20, .40, .55)), (.3, (.13, .28, .43)), (.6, (.06, .14, .26)), (1, (.02, .04, .12))])
 
 
-def mako(shore, deep):
-    """Part of mako, from one place on it to another."""
-    return lambda depth: MAKO(shore + (deep - shore) * np.asarray(depth))
+def mako(shore, deep, light=None):
+    """Part of mako, from one place on it to another.
+
+    light is how many times brighter the sun and sky make red, green and blue. Given it, the water is
+    darkened by as much, and mako itself is what gets printed.
+    """
+    def color(depth):
+        rgba = MAKO(shore + (deep - shore) * np.asarray(depth))
+        return rgba if light is None else np.asarray(rgba)[..., :3] / np.power(light, 1 / 2.2)
+
+    return color
 
 
 class Look(NamedTuple):
@@ -44,7 +52,8 @@ CIVIDIS = matplotlib.colormaps["cividis"]
 LOOKS = {"autumn": Look(ROCKET, (.25, .85), 1.0, mako(.88, .40), MAKO(.62)[:3], 1.0, BLUE),
          "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, CLEAR, (.27, .47, .50), 1.45, GOLD),
          "october": Look(OCTOBER, (0, 1), 0.75, CLEAR, (.27, .36, .31), 1.35, GOLD),
-         "cividis": Look(CIVIDIS, (.40, .84), 0.8, CLEAR, CIVIDIS(.34)[:3], 1.35, GOLD),
+         "cividis": Look(CIVIDIS, (.40, .84), 0.8, mako(.57, .10, (1.3, 1.2, 1.43)), CIVIDIS(.34)[:3],
+                         1.35, GOLD),
          "dusk": Look(MAGMA, (.22, .98), 0.75, mako(.88, .30), MAKO(.60)[:3], 1.2, NAVY)}
 DEEP_M = 15.0
 WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
