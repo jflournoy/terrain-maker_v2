@@ -19,7 +19,7 @@ from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
 from poster_style import Page, poster_parser, save_print
-from region import SAN_DIEGO, UTM, Grid, elevation, lonlat, overture, utm
+from region import HEIGHT_UNIT, SAN_DIEGO, UTM, Grid, elevation, lonlat, overture, utm
 from scans import SCAN_DIR, scan
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
@@ -283,15 +283,18 @@ def metres_from_road(rgb, grid):
     return grid.distance(grid.burn([line], all_touched=True))
 
 
-def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64):
+def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64,
+            lights=((*HERE, 0),)):
+    """The page, with a small point of light at each (latitude, longitude, height in metres)."""
     picture, corner = cut_out(picture, darkest)
     page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner)
-    x, y = view.lonlat(HERE[1], HERE[0], 0) + page.origin
     row, col = np.mgrid[:page.image.height, :page.image.width]
-    away = np.hypot(col - x, row - y) / (picture.width / 4200)
-    halo = 0.75 * np.exp(-(away / (2.2 * LIGHT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * LIGHT_R)) ** 2)
-    light = np.clip(np.maximum(halo, LIGHT_R + 0.5 - away), 0, 1)
-    page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
+    for lat, lon, height in lights:
+        x, y = view.lonlat(lon, lat, height * HEIGHT_UNIT) + page.origin
+        away = np.hypot(col - x, row - y) / (picture.width / 4200)
+        halo = 0.75 * np.exp(-(away / (2.2 * LIGHT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * LIGHT_R)) ** 2)
+        light = np.clip(np.maximum(halo, LIGHT_R + 0.5 - away), 0, 1)
+        page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
     return page.finish(credit)
 
 

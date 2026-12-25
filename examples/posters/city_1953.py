@@ -19,7 +19,7 @@ from PIL import Image
 from rasterio.transform import Affine
 from scipy import ndimage
 
-from city_1904 import PAPER, close_seams, colors, compose, shore_line, todays_sea, view_ground, window_of
+from city_1904 import HERE, PAPER, close_seams, colors, compose, shore_line, todays_sea, view_ground, window_of
 from poster_style import poster_parser, save_print
 from region import UTM, Grid, lonlat, utm
 from scans import scan
@@ -59,13 +59,26 @@ LINE_M = 80.0                  # and strips narrower than this, which are lines
 
 
 def main():
-    args = poster_parser(__doc__, __file__, width=4400, cell=13.0, samples=48).parse_args()
+    parser = poster_parser(__doc__, __file__, width=4400, cell=13.0, samples=48)
+    parser.add_argument("--light", nargs=2, type=float, action="append", default=[], metavar=("LAT", "LON"),
+                        help="another point of light on the map; may be given more than once")
+    args = parser.parse_args()
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
-                   "1953, pop. 334,400", CREDIT, darkest=24)
+                   "1953, pop. 334,400", CREDIT, darkest=24,
+                   lights=[(*place, height_at(*place, args.cell)) for place in (HERE, *args.light)])
     save_print(page, args.output_dir / "city_1953.png")
+
+
+def height_at(lat, lon, cell):
+    """Height of the ground at a place, in metres."""
+    dem, grid = view_ground(cell, VIEW, BBOX, "dem_1953")
+    row, col = (int(v) for v in grid.at(lat, lon))
+    if not (0 <= row < grid.shape[0] and 0 <= col < grid.shape[1]):
+        raise ValueError(f"{lat}, {lon} is not on the map")
+    return float(dem[row, col])
 
 
 def render(path, args):
