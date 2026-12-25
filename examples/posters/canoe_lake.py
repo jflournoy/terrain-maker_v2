@@ -46,7 +46,7 @@ WATER = UTM, DATA_BOX, FOLDER / "water"
 EXAGGERATION = 3.5
 CREDIT = "Heights \N{MULTIPLICATION SIGN}3.5. Natural Resources Canada lidar, Overture Maps."
 
-TRIP_ROOM = 1.47              # the map's height, in heights of the trip
+TRIP_ROOM = 1.33              # the map's height, in heights of the trip
 
 
 def main():
