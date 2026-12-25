@@ -27,6 +27,8 @@ python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -1
 [`warm_coast.py`](warm_coast.py) is a companion to The Drowned Coast: the coast of 3 million years ago,
 reconstructed from the seabed rocks of that time and the rise of the land since.
 
+![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
+
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
 ![Canoe Lake](../../docs/images/posters/canoe_lake.jpg)
