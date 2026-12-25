@@ -5,7 +5,7 @@ The Drowned Coast: San Diego 20,000 years ago, when the sea stood about 130 m lo
 So much water was locked in ice that the shore lay kilometres to the west, on what is now the
 continental shelf. All the land of that time, then dry or still dry, is colored by height on one
 ramp, against the sea of that time. The white line is today's coast, and faint lines are the coast at
-a few times in between; the blue line is where a sea 25 m higher, as warm times have had, would reach on
+a few times in between; light blue is where a sea 25 m higher, as warm times have had, would reach on
 today's land. Below, the line of time goes back 3.3 million years, to the last time the air
 held as much carbon dioxide as now, with carbon dioxide and the sea drawn over it.
 
@@ -41,7 +41,7 @@ EVIDENCE = "#1f5c9e"
 EXAGGERATION = 4.77
 SOURCES = ("Pale curve: a model. Blue block: range of the evidence (IPCC). USGS CoNED, NOAA, Terrain Tiles; "
            "Lambeck 2014, Spratt 2016, Rohling 2021; Bereiter 2015, Berends 2021.")
-CREDIT = "White line: today's coast. Blue line: a sea 25 m higher, as 3 million years ago, on today's land. " + SOURCES
+CREDIT = "White line: today's coast. Light blue: a sea 25 m higher, as 3 million years ago, on today's land. " + SOURCES
 
 # One ramp for all the land, dark copper to pale stone. Today's sea level is at SHORE on it
 LAND = LinearSegmentedColormap.from_list("land", [
