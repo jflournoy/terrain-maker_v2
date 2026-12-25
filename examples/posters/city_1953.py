@@ -19,7 +19,7 @@ from PIL import Image
 from rasterio.transform import Affine
 from scipy import ndimage
 
-from city_1904 import EXAGGERATION, PAPER, close_seams, colors, compose, shore_line, todays_sea, view_ground, window_of
+from city_1904 import PAPER, close_seams, colors, compose, shore_line, todays_sea, view_ground, window_of
 from poster_style import poster_parser, save_print
 from region import UTM, Grid, lonlat, utm
 from scans import scan
@@ -29,6 +29,7 @@ from terrain_maker.terrain.scanned_maps import Sheet, load_sheets, split_tint
 
 VIEW = (32.535, -117.315, 32.9975, -116.880)      # the border to Poway, the ocean to El Cajon
 BBOX = (32.50, -117.38, 33.02, -116.84)
+EXAGGERATION = 4.0             # more than 1904's, as this view is from higher up, which flattens the hills
 CREDIT = ("USGS survey, 1952\N{EN DASH}55. Rose: built up. The dark outline is today's shore. Population: 1950 census. "
           "Terrain Tiles, Overture Maps.")
 
