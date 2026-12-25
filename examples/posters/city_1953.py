@@ -12,7 +12,9 @@ where today's shore runs through the water of that time.
     python examples/posters/city_1953.py --compose-only
 """
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -52,7 +54,6 @@ PALE_SEA = (32.50, -117.38, 32.752, -117.125)     # the sea on that sheet is har
 SALT_PONDS = (32.5870, -117.1215, 32.6065, -117.0950)
 # Channels of the Tijuana and Sweetwater marshes: water then and still, though not on today's shore
 MARSHES = [(32.530, -117.142, 32.580, -117.095), (32.632, -117.1135, 32.6475, -117.095)]
-ON_PALE = 1.7                  # how much larger a light is that stands on the pale land, to look as bright
 FINER = 4                      # cells of a scan to one of the map
 BUILT, GROVES = np.array([.96, .78, .70]), np.array([.86, .94, .76])      # these multiply the paper
 SPECK_M2 = 4e4                 # patches of color smaller than this are left out
@@ -61,25 +62,29 @@ LINE_M = 80.0                  # and strips narrower than this, which are lines
 
 def main():
     parser = poster_parser(__doc__, __file__, width=4400, cell=13.0, samples=48)
-    parser.add_argument("--light", nargs=2, type=float, action="append", default=[], metavar=("LAT", "LON"),
-                        help="another point of light on the map; may be given more than once")
+    parser.add_argument("--light", nargs=3, type=float, action="append", default=[], metavar=("LAT", "LON", "SIZE"),
+                        help="another point of light; one on pale land needs a size near 1.7 to look as bright")
+    parser.add_argument("--routes", type=Path, help="JSON list of routes to draw, each a list of [latitude, longitude]")
     args = parser.parse_args()
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
+    routes = json.loads(args.routes.read_text()) if args.routes else []
+    lights = [(lat, lon, *height_at(lat, lon, args.cell), size) for lat, lon, size in args.light]
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
                    "1953, pop. 334,400", CREDIT, darkest=24,
-                   lights=[(*HERE, 0, 1), *((*place, height_at(*place, args.cell), ON_PALE) for place in args.light)])
+                   lights=[(*HERE, 0, 1), *lights],
+                   routes=[np.column_stack([route, height_at(*np.transpose(route), args.cell)]) for route in routes])
     save_print(page, args.output_dir / "city_1953.png")
 
 
 def height_at(lat, lon, cell):
-    """Height of the ground at a place, in metres."""
+    """Heights of the ground at places, in metres."""
     dem, grid = view_ground(cell, VIEW, BBOX, "dem_1953")
-    row, col = (int(v) for v in grid.at(lat, lon))
-    if not (0 <= row < grid.shape[0] and 0 <= col < grid.shape[1]):
-        raise ValueError(f"{lat}, {lon} is not on the map")
-    return float(dem[row, col])
+    rows, cols, inside = grid.locate(*utm(np.atleast_1d(lat), np.atleast_1d(lon)))
+    if not inside.all():
+        raise ValueError(f"{(~inside).sum()} of the places are not on the map")
+    return dem[rows, cols]
 
 
 def render(path, args):

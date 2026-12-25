@@ -18,7 +18,7 @@ from rasterio.transform import Affine
 from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
-from poster_style import Page, poster_parser, save_print
+from poster_style import Page, lay_bands, poster_parser, save_print
 from region import HEIGHT_UNIT, SAN_DIEGO, UTM, Grid, elevation, lonlat, overture, utm
 from scans import SCAN_DIR, scan
 from terrain_maker.terrain.color_mapping import paint
@@ -70,6 +70,7 @@ HEIGHTS_M = (0.0, 120.0, 350.0, 900.0)        # and so do these, at these height
 TINTS = np.array([(.86, .95, .88), (.95, .98, .88), (1.0, .96, .86), (1.0, .87, .81)])
 ROAD_RGB, SHORE_RGB = np.array([92, 24, 26]) / 255, (.13, .10, .12)
 LIGHT_RGB, LIGHT_R = (255, 252, 240), 3.2
+ROUTE_PX = 7.5
 
 
 def main():
@@ -284,10 +285,18 @@ def metres_from_road(rgb, grid):
 
 
 def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64,
-            lights=((*HERE, 0, 1),)):
-    """The page, with a small point of light at each (latitude, longitude, height in metres, size)."""
+            lights=((*HERE, 0, 1),), routes=()):
+    """The page, with a small point of light at each (latitude, longitude, height in metres, size).
+
+    Routes are lists of (latitude, longitude, height).
+    """
     picture, corner = cut_out(picture, darkest)
     page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner)
+    if len(routes):
+        lines = [view.lonlat(lon, lat, height * HEIGHT_UNIT) + page.origin
+                 for lat, lon, height in map(np.transpose, routes)]
+        lay_bands(page.image, lines, ROUTE_PX * picture.width / 4200, 0.85, color=tuple(int(v) for v in 255 * ROAD_RGB),
+                  round_ends=True)
     row, col = np.mgrid[:page.image.height, :page.image.width]
     for lat, lon, height, size in lights:
         x, y = view.lonlat(lon, lat, height * HEIGHT_UNIT) + page.origin
