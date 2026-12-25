@@ -49,6 +49,8 @@ SHEETS = {
 SQUEEZED = {"CA_Point Loma_294279_1953_24000_geo.tif": 7.5 / 8}
 PALE_SEA = (32.50, -117.38, 32.752, -117.125)     # the sea on that sheet is hardly darker than its paper
 SALT_PONDS = (32.5870, -117.1215, 32.6065, -117.0950)
+# Channels of the Tijuana and Sweetwater marshes: water then and still, though not on today's shore
+MARSHES = [(32.530, -117.142, 32.580, -117.095), (32.632, -117.1135, 32.6475, -117.095)]
 FINER = 4                      # cells of a scan to one of the map
 BUILT, GROVES = np.array([.96, .78, .70]), np.array([.86, .94, .76])      # these multiply the paper
 SPECK_M2 = 4e4                 # patches of color smaller than this are left out
@@ -61,7 +63,7 @@ def main():
     if not args.compose_only:
         render(path, args)
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
-                   "1953, pop. 334,400", CREDIT)
+                   "1953, pop. 334,400", CREDIT, darkest=24)
     save_print(page, args.output_dir / "city_1953.png")
 
 
@@ -79,6 +81,8 @@ def render(path, args):
     wide = round(60 / grid.cell)
     made = tidy(ndimage.binary_opening(water & ~now & (dem < 15), iterations=max(1, wide // 2)), grid.cell, 2.5e5)
     made &= ndimage.binary_dilation(now, iterations=round(1500 / grid.cell))      # a drained pond is not the shore
+    for marsh in MARSHES:
+        made &= ~within(marsh, grid)
 
     rgb = np.where(empty[..., None], 1, lines) * PAPER
     for mask, tint in ((built, BUILT), (groves, GROVES)):

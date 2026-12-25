@@ -283,8 +283,8 @@ def metres_from_road(rgb, grid):
     return grid.distance(grid.burn([line], all_touched=True))
 
 
-def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT):
-    picture, corner = cut_out(picture)
+def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64):
+    picture, corner = cut_out(picture, darkest)
     page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner)
     x, y = view.lonlat(HERE[1], HERE[0], 0) + page.origin
     row, col = np.mgrid[:page.image.height, :page.image.width]
