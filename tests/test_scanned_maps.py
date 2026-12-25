@@ -142,3 +142,20 @@ def test_follow_line_needs_ink_near_each_point():
     ink[5] = 1
     with pytest.raises(ValueError, match="no ink"):
         follow_line(ink, [(5, 5), (30, 30)])
+
+
+def test_split_tint_parts_lines_from_flat_colors():
+    from terrain_maker.terrain.scanned_maps import split_tint
+
+    rose, paper = np.array([.95, .7, .65]), np.array([1, .98, .9])
+    flat = np.where((np.arange(240) < 120)[None, :, None], rose, paper) * np.ones((240, 240, 1))
+    ink = np.ones((240, 240, 1))
+    ink[::20] = 0.2
+    rgb = (flat * ink).astype(np.float32)
+    rgb[:40] = np.nan
+    lines, tint = split_tint(rgb, 4)
+    assert np.isnan(lines[:10]).all() and np.isfinite(lines[10:]).all()
+    np.testing.assert_allclose(tint[12:, :28], np.broadcast_to(rose, tint[12:, :28].shape), atol=0.01)
+    np.testing.assert_allclose(tint[12:, 32:], np.broadcast_to(paper, tint[12:, 32:].shape), atol=0.01)
+    np.testing.assert_allclose(lines[15], 0.8, atol=0.01)      # one row in four of a block has ink of 0.2
+    np.testing.assert_allclose(lines[16], 1, atol=0.01)

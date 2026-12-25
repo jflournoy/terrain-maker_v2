@@ -29,6 +29,8 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 
 ![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
 
+[`city_1953.py`](city_1953.py) hangs beside 1904: the survey of 1952–55, from the border to Poway, with the city in rose.
+
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
 ![Canoe Lake](../../docs/images/posters/canoe_lake.jpg)

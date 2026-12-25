@@ -174,9 +174,9 @@ def made_land(group, shifts, dem, grid):
     return made & large[patches], now
 
 
-def todays_sea():
+def todays_sea(bbox=BBOX, name="water_county"):
     """The ocean and the bays, as UTM shapes."""
-    table = overture(BBOX, "base", "water", ["geometry", "subtype"], SCAN_DIR / "water_county")
+    table = overture(bbox, "base", "water", ["geometry", "subtype"], SCAN_DIR / name)
     shapes = [shapely.from_wkb(row["geometry"]) for row in table.to_pylist() if row["subtype"] == "ocean"]
     return project_shapes(shapely.make_valid(shapes), UTM)
 
@@ -194,10 +194,10 @@ def window_of(group, grid, pad_m=600.0):
 # The survey as a picture --------------------------------------------------------------------------
 
 
-def view_ground(cell):
-    """Heights over VIEW, with the sea at 0, and their Grid."""
-    dem, grid = elevation(BBOX, cell, SCAN_DIR / f"dem_county_{cell:g}m.tif")
-    south, west, north, east = VIEW
+def view_ground(cell, view=VIEW, bbox=BBOX, name="dem_county"):
+    """Heights over a view, with the sea at 0, and their Grid."""
+    dem, grid = elevation(bbox, cell, SCAN_DIR / f"{name}_{cell:g}m.tif")
+    south, west, north, east = view
     (x0, y0), (x1, y1) = utm(south, west), utm(north, east)
     (left, top), (right, bottom) = (~grid.tf * corner for corner in ((x0, y1), (x1, y0)))
     rows, cols = slice(int(top), int(bottom)), slice(int(left), int(right))
@@ -232,7 +232,9 @@ def close_seams(rgb, cell):
     """Fill the narrow gaps between sheets from beside them."""
     missing = np.isnan(rgb).any(axis=2)
     away, near = ndimage.distance_transform_edt(missing, return_indices=True)
-    seam = ndimage.binary_closing(~missing, iterations=round(SEAM_M / 2 / cell)) & missing & (away * cell < SEAM_M)
+    n = round(SEAM_M / 2 / cell)
+    closed = ndimage.binary_closing(np.pad(~missing, n, mode="edge"), iterations=n)[n:-n, n:-n]      # to the grid's edge
+    seam = closed & missing & (away * cell < SEAM_M)
     rgb[seam] = rgb[near[0][seam], near[1][seam]]
     return rgb
 
@@ -281,16 +283,16 @@ def metres_from_road(rgb, grid):
     return grid.distance(grid.burn([line], all_touched=True))
 
 
-def compose(picture, view):
+def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT):
     picture, corner = cut_out(picture)
-    page = Page((20, 16), picture, "San Diego", SAN_DIEGO, 1904, "1904, pop. 17,700", corner=corner)
+    page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner)
     x, y = view.lonlat(HERE[1], HERE[0], 0) + page.origin
     row, col = np.mgrid[:page.image.height, :page.image.width]
     away = np.hypot(col - x, row - y) / (picture.width / 4200)
     halo = 0.75 * np.exp(-(away / (2.2 * LIGHT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * LIGHT_R)) ** 2)
     light = np.clip(np.maximum(halo, LIGHT_R + 0.5 - away), 0, 1)
     page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
-    return page.finish(CREDIT)
+    return page.finish(credit)
 
 
 if __name__ == "__main__":

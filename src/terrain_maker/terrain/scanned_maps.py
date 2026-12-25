@@ -81,6 +81,36 @@ def paper_color(rgb, cells: int = 400, step: int = 20) -> np.ndarray:
     return np.stack(paper, axis=-1).astype(np.float32)
 
 
+def split_tint(rgb, block: int, window: int = 7, level: float = 0.7) -> Tuple[np.ndarray, np.ndarray]:
+    """Part a printed map's lines from the flat colors under them, such as woods, water and built-up areas.
+
+    Printings of one map series differ in their flat colors, so replace those to make their sheets match:
+    the map is lines * tint.
+
+    Args:
+        rgb: A sheet from load_sheets, finer than the result by a factor of block. NaN is left out.
+        block: Cells a side to join into one. Their lighter part shows the color between the lines.
+        window: Side in joined cells of the median that removes what is left of lines and letters.
+        level: Which share of a block's cells is darker than its flat color.
+
+    Returns:
+        (lines, tint), each RGB 0-1 on the coarser grid; NaN where the sheet does not reach.
+    """
+    rows, cols = (n // block for n in rgb.shape[:2])
+    cells = rgb[:rows * block, :cols * block].reshape(rows, block, cols, block, 3).swapaxes(1, 2)
+    cells = cells.reshape(rows, cols, block * block, 3)
+    missing = ~np.isfinite(cells).all(axis=(2, 3))
+    if missing.all():
+        raise ValueError("The sheet does not reach the grid")
+    k = min(int(level * block * block), block * block - 1)
+    tint = np.partition(cells, k, axis=2)[:, :, k]
+    near = ndimage.distance_transform_edt(missing, return_distances=False, return_indices=True)
+    tint = ndimage.median_filter(tint[tuple(near)], size=(window, window, 1))
+    lines = np.clip(cells / np.maximum(tint, 0.02)[:, :, None], 0, 1).mean(axis=2)
+    lines[missing] = tint[missing] = np.nan
+    return lines, tint
+
+
 def contour_ink(rgb, paper) -> np.ndarray:
     """How much brown contour ink each cell has: it takes blue light out but leaves red."""
     density = np.log((paper + 0.02) / (np.nan_to_num(rgb, nan=1.0) + 0.02))
