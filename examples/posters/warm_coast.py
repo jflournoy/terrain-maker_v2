@@ -24,7 +24,7 @@ from scipy import ndimage
 from shapely.geometry import shape as as_shape
 
 from climate import PLIOCENE
-from drowned_coast import SEA, SEA_FLOOR_M, SOURCES, compose, crossing, land_rgb, render_coast
+from drowned_coast import PLACES, SEA, SEA_FLOOR_M, SOURCES, compose, crossing, land_rgb, render_coast
 from poster_style import TODAY, poster_parser, save_print
 from region import DATA, Grid
 from seafloor import BBOX, seafloor
@@ -47,6 +47,7 @@ LOWLAND_M = 2.0              # the floors of today's canyons stay this far above
 ROCKS = ("https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/"
          "SB_5888bf4fe4b05ccb964bab9d_USGS_SGMC_feature/FeatureServer")
 ROCK_LAYER, SEABED = 3, "P"
+UNDER_WATER = ("Oceanside", "Carlsbad", "Del Mar", "La Jolla", "San Diego", "Tijuana")
 CREDIT = "White line: today's coast. Reconstructed from the seabed rocks of that time and the rise of the land. " + SOURCES
 
 
@@ -59,8 +60,17 @@ def main():
         layers = {"floor": dem, "old": old, "low": low, "high": high}
         render_coast(path, args, terrain_from_grid(np.maximum(old, 0), tf, crs, colors, layers,
                                                    target_vertices=args.target_vertices))
-    page = compose(path, "The Warm Coast", TODAY - AGE, "3 million years ago")
+    page = compose(path, "The Warm Coast", TODAY - AGE, "3 million years ago", places())
     save_print(page.finish(CREDIT), args.output_dir / "warm_coast.png")
+
+
+def places():
+    """The names of today's places, but for those of the seafloor."""
+    for name, lat, lon, kind, stand in PLACES:
+        if name in UNDER_WATER:
+            yield name, lat, lon, "drowned city", (32.842, -117.345) if name == "La Jolla" else None
+        elif name not in ("La Jolla Canyon", "Coronado Bank"):
+            yield name, lat, lon, kind, stand
 
 
 def old_ground(dem, grid, crs, estimate):
@@ -121,7 +131,7 @@ def colors(z, floor, old, low, high):
         rgb = paint(rgb, line(other < 0, k), (0, 0, 0), 0.18)
     rgb = paint(rgb, line(sea, k), (0.99, 0.93, 0.78), 0.6)
     today = detect_ocean_mask(floor, np.nextafter(0, -1), borders=("top", "bottom", "left"))
-    rgb = paint(rgb, line(today, 2 * k), (1, 1, 1), 0.6)
+    rgb = paint(rgb, line(today, k), (1, 1, 1), 0.6)
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 

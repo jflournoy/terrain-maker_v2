@@ -53,12 +53,13 @@ LAND = LinearSegmentedColormap.from_list("land", [
 SHORE, LAND_TOP_M = 0.36, 1600.0
 SEA = LinearSegmentedColormap.from_list("sea", [(0.05, 0.12, 0.24), (0.16, 0.34, 0.52)])
 SEA_FLOOR_M = -1000.0              # where the sea is darkest
-WARM_SEA = (0.12, 0.36, 0.62)
+WARM_SEA, WARM_SHORE = (0.30, 0.56, 0.82), (0.12, 0.36, 0.62)
 COASTS_KA = (16.0, 14.0, 12.0, 10.0, 8.0)
 
 CHALK, NIGHT, HALO = (247, 243, 235), (38, 40, 52), (12, 14, 20)
 LETTERING = {                      # kind: size in thousandths of the width, weight, italic, color
     "city": (17, 500, False, NIGHT),
+    "drowned city": (17, 500, False, CHALK),
     "peak": (13.5, 500, False, NIGHT),
     "feature": (13.5, 500, False, CHALK),
     "water": (13.5, 500, True, CHALK),
@@ -143,8 +144,8 @@ def with_coasts(z, floor):
         rgb = paint(rgb, widen(crossing(floor, sea_level(ka)) & drowned, k - 1) & drowned, (0, 0, 0), 0.18)
     rgb = paint(rgb, widen(sea, k) & drowned, (0.99, 0.93, 0.78), 0.6)
     higher = ~detect_ocean_mask(floor, PLIOCENE["high"], borders=("top", "bottom", "left"))
-    rgb = paint(rgb, dry & ~higher, WARM_SEA, 0.22)
-    rgb = paint(rgb, widen(higher, 2 * k) & ~higher & dry, WARM_SEA, 0.8)
+    rgb = paint(rgb, dry & ~higher, WARM_SEA, 0.72)
+    rgb = paint(rgb, widen(higher, 2 * k) & ~higher & dry, WARM_SHORE, 0.8)
     coast = widen(~dry, 3 * k) & dry
     rgb = paint(rgb, widen(coast, k) & ~coast, (0.08, 0.07, 0.06), 0.35)
     rgb = paint(rgb, coast, (1, 1, 1), 0.6)
@@ -162,13 +163,13 @@ def crossing(z, level):
 # Page ---------------------------------------------------------------------------------------------
 
 
-def compose(path, title, when, words):
+def compose(path, title, when, words, places=PLACES):
     """The page of a render of the coast, with its charts, still without its credit."""
     picture, ground = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
     left, top, right, bottom = terrain_box(picture)
     page = Page(PRINT, picture.crop((left, top, right, bottom)), title, SAN_DIEGO, when, words,
                 below=CHARTS, corner=(left, top), fill=True, back=BACK)
-    label_places(page, ground)
+    label_places(page, ground, places)
     scale_bar(page, ground)
     px = page.px
     drawn = charts(px(1000) - 2 * page.margin, page.inch(CHARTS - 0.45), px(1000) / 1000)
@@ -184,11 +185,11 @@ def terrain_box(picture):
     return cols[0] + 2, rows[0] + 2, cols[-1] - 1, rows[-1] - 1
 
 
-def label_places(page, ground):
+def label_places(page, ground, places):
     pen, px = page.draw, page.px
     r = px(2.6)
     leaders, dots, words = [], [], []
-    for name, lat, lon, kind, stand in PLACES:
+    for name, lat, lon, kind, stand in places:
         size, weight, italic, color = LETTERING[kind]
         face = page.font(size, weight, italic)
         place = at = ground.lonlat(lon, lat) + page.origin
@@ -196,9 +197,9 @@ def label_places(page, ground):
         if stand:
             at = ground.lonlat(stand[1], stand[0]) + page.origin
             leaders.append([*edge_toward(pen.textbbox(tuple(at), name, font=face, anchor="mm"), at, place, px(3)), *place])
-        if kind == "city":
+        elif "city" in kind:
             at, anchor = place + (px(6), 0), "lm"
-        if stand or kind == "city":
+        if stand or "city" in kind:
             dots.append(place)
         words.append((tuple(at), name, face, color, anchor))
     veil = Image.new("RGBA", page.image.size)
