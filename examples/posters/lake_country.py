@@ -18,6 +18,13 @@ from trips import BLUE, GOLD, NAVY
 
 MAKO = sns.color_palette("mako", as_cmap=True)
 OCTOBER = LinearSegmentedColormap.from_list("october", [(.27, .22, .12), (.58, .40, .11), (.88, .64, .20), (.97, .90, .70)])
+CLEAR = LinearSegmentedColormap.from_list("clear", [
+    (0, (.20, .40, .55)), (.3, (.13, .28, .43)), (.6, (.06, .14, .26)), (1, (.02, .04, .12))])
+
+
+def mako(shore, deep):
+    """Part of mako, from one place on it to another."""
+    return lambda depth: MAKO(shore + (deep - shore) * np.asarray(depth))
 
 
 class Look(NamedTuple):
@@ -26,20 +33,27 @@ class Look(NamedTuple):
     land: Callable                      # colormap, low ground to high
     part: Tuple[float, float]           # of the colormap that is used
     curve: float                        # below 1 for more colors in low country
-    lakes: Tuple[float, float]          # the parts of mako for water: at the shore, or of no known depth, and at DEEP_M
+    lakes: Callable                     # colormap of water: 0 at the shore, or of no known depth, and 1 at DEEP_M
     wetland: Tuple[float, float, float]
     light: float                        # how bright the sun and sky are
     way: Tuple[int, int, int]           # the line of a trip
 
 
-MAGMA = matplotlib.colormaps["magma"]
-LOOKS = {"autumn": Look(sns.color_palette("rocket", as_cmap=True), (.25, .85), 1.0, (.88, .40), MAKO(.62)[:3], 1.0, BLUE),
-         "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, (.50, .18), (.27, .47, .50), 1.45, GOLD),
-         "october": Look(OCTOBER, (0, 1), 0.75, (.48, .12), (.27, .36, .31), 1.35, GOLD),
-         "dusk": Look(MAGMA, (.22, .98), 0.75, (.88, .30), MAKO(.60)[:3], 1.2, NAVY)}
+ROCKET, MAGMA = sns.color_palette("rocket", as_cmap=True), matplotlib.colormaps["magma"]
+LOOKS = {"autumn": Look(ROCKET, (.25, .85), 1.0, mako(.88, .40), MAKO(.62)[:3], 1.0, BLUE),
+         "michigan": Look(michigan_cmap, (.33, 1.0), 0.7, CLEAR, (.27, .47, .50), 1.45, GOLD),
+         "october": Look(OCTOBER, (0, 1), 0.75, mako(.48, .12), (.27, .36, .31), 1.35, GOLD),
+         "dusk": Look(MAGMA, (.22, .98), 0.75, mako(.88, .30), MAKO(.60)[:3], 1.2, NAVY)}
 DEEP_M = 15.0
 WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4      # widths they are drawn at
+
+
+def lake_shapes(crs, box, path):
+    """The lakes and seas of today; box and path are as in water."""
+    rows = overture(box, "base", "water", ["geometry", "subtype"], path).to_pylist()
+    shapes = [project_shapes(row["geometry"], crs) for row in rows if row["subtype"] != "physical"]
+    return [shape for shape in shapes if "Polygon" in shape.geom_type]
 
 
 def water(grid, crs, box, path):
@@ -47,14 +61,12 @@ def water(grid, crs, box, path):
 
     box is the (south, west, north, east) to download, and path the download's name.
     """
-    lakes, rivers, streams = [], [], []
+    lakes, rivers, streams = lake_shapes(crs, box, path), [], []
     for row in overture(box, "base", "water", ["geometry", "subtype"], path).to_pylist():
         shape = project_shapes(row["geometry"], crs)
         if row["subtype"] == "physical":
             continue                                   # bays, capes and falls: the names of parts of others
-        if "Polygon" in shape.geom_type:
-            lakes.append(shape)
-        elif "Line" in shape.geom_type:
+        if "Line" in shape.geom_type:
             parts = [shapely.get_coordinates(part) for part in shapely.get_parts(shape)]
             (rivers if row["subtype"] == "river" else streams).extend(parts)
     covered = grid.burn(lakes) if lakes else np.zeros(grid.shape)
@@ -79,9 +91,9 @@ def colors(look, z, lakes, rivers, streams, wetlands=0.0, depth=0.0):
     start, end = look.part
     rgb = look.land(start + (end - start) * np.clip((z - low) / (high - low), 0, 1) ** look.curve)[..., :3]
     rgb = paint(rgb, wetlands * np.ones(z.shape), look.wetland)
-    shore, deep = look.lakes
-    bed = MAKO(shore + (deep - shore) * np.clip(depth * np.ones(z.shape) / DEEP_M, 0, 1) ** 0.6)[..., :3]
-    for cover, color in ((streams, MAKO(shore)[:3]), (rivers, MAKO(shore)[:3]), (lakes, bed)):
+    bed = look.lakes(np.clip(depth * np.ones(z.shape) / DEEP_M, 0, 1) ** 0.6)[..., :3]
+    shore = look.lakes(0.0)[:3]
+    for cover, color in ((streams, shore), (rivers, shore), (lakes, bed)):
         rgb = paint(rgb, cover, color)
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 

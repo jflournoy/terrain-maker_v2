@@ -4,7 +4,7 @@ Any place on Earth as a print: give a title, and the south, west, north and east
 
     python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
     python examples/posters/place_to_print.py "Birch Shores" 46.091 -86.052 46.342 -85.668 \\
-        --exaggeration 10 --look dusk --michigan-depths
+        --exaggeration 10 --look michigan --michigan-depths
 """
 
 import argparse
@@ -16,7 +16,7 @@ from pyproj.aoi import AreaOfInterest
 from pyproj.database import query_utm_crs_info
 from rasterio.warp import Resampling
 
-from lake_country import LOOKS, render_block, water, wetlands
+from lake_country import LOOKS, lake_shapes, render_block, water, wetlands
 from michigan_lakes import lake_depths
 from poster_style import OUTPUT, TODAY, Page, save_print
 from region import Grid
@@ -53,7 +53,7 @@ if not args.compose_only:
     # Color the land by height, lay the lakes, rivers and wetlands on it, and look at it from the south
     cover = water(grid, crs, edges, folder / "water") | {"wetlands": wetlands(grid, crs, edges, folder / "land")}
     if args.michigan_depths:
-        cover["depth"] = lake_depths(grid, crs, edges, folder)
+        cover["depth"] = lake_depths(grid, crs, edges, folder, lake_shapes(crs, edges, folder / "water"))
     render_block(path, dem, grid, crs, cover, width=args.width, exaggeration=args.exaggeration, look=args.look)
 
 # What is yours

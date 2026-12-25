@@ -73,18 +73,38 @@ def test_every_look_colors_land_marsh_and_water_apart():
         assert np.abs(dry.astype(int) - marsh).max() > 20 and np.abs(dry.astype(int) - lake).max() > 40
 
 
-def test_a_lake_bed_slopes_evenly_between_its_contours():
-    from michigan_lakes import FOOT, lake_bed
+@pytest.fixture
+def pond():
+    """A round lake a kilometre wide, whose old survey put it 100 m too far east."""
+    from michigan_lakes import Survey
+    from shapely import Point
+
+    old = Point(5100, 5000)
+    survey = Survey("Pond", [old.buffer(1000).boundary], [(10, old.buffer(500).boundary)], [(25, old)])
+    return Point(5000, 5000).buffer(1000), survey
+
+
+def test_a_lake_bed_keeps_to_what_was_measured(pond):
+    from michigan_lakes import FOOT, bend, lake_bed
     from rasterio import Affine
     from region import Grid
-    from shapely import box
 
-    grid = Grid(Affine(100, 0, 0, 0, -100, 10_000), (100, 100))
-    whole, middle = box(1000, 1000, 9000, 9000), box(4000, 4000, 6000, 6000)
-    depth = lake_bed([(0, 10, whole.difference(middle)), (10, 10, middle)], grid) / FOOT
-    assert depth[50, 50] == pytest.approx(10, abs=0.1) and depth[50, 25] == pytest.approx(5, abs=0.3)
-    assert depth[50, 5] == 0 and (np.diff(depth[50, 10:40]) > 0).all()
-    assert not lake_bed([(0, 10, box(-900, -900, -100, -100))], grid).any()
+    lake, survey = pond
+    grid = Grid(Affine(20, 0, 3500, 0, -20, 6500), (150, 150))
+    depth = lake_bed(lake, bend(survey, lake), grid) / FOOT
+    assert depth[75, 75] == pytest.approx(25, abs=2) == depth.max()
+    assert depth[75, 50] == pytest.approx(10, abs=1.5) and depth[75, 100] == pytest.approx(10, abs=1.5)
+    assert not depth[75, :24].any() and (np.diff(depth[75, 28:72]) > 0).all()
+    assert not lake_bed(lake, survey, Grid(Affine(20, 0, 90_000, 0, -20, 6500), (50, 50))).any()
+
+
+def test_an_old_survey_is_bent_to_todays_shore(pond):
+    from michigan_lakes import bend
+
+    lake, survey = pond
+    moved = bend(survey, lake)
+    assert moved.deepest[0][1].x == pytest.approx(5000, abs=40)
+    assert moved.contours[0][1].centroid.x == pytest.approx(5000, abs=40)
 
 
 def test_only_a_surveyed_lake_is_colored_by_depth():
