@@ -200,3 +200,13 @@ def test_the_old_sea_reaches_over_its_seabed():
     assert level[30, 0] == 100 and level[30, 50] == pytest.approx(level[30, 40] - 1000 * TILT, abs=8)
     with pytest.raises(RuntimeError, match="no seabed"):
         sea_then(surface, seabed & False, 100.0, 100.0)
+
+
+def test_colors_survive_oklab_and_back():
+    for needed in ("bpy", "geopandas"):
+        pytest.importorskip(needed)
+    from ecoregions import from_oklab, to_oklab
+
+    for rgb in ((0.27, 0.0, 0.33), (0.99, 0.91, 0.15), (0.5, 0.5, 0.5)):
+        assert from_oklab(to_oklab(rgb)) == pytest.approx(rgb, abs=1e-3)
+    assert to_oklab((1, 1, 1)) == pytest.approx((1, 0, 0), abs=1e-3)

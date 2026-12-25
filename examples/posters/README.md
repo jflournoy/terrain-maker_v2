@@ -33,6 +33,11 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 
 ![San Diego, 1953](../../docs/images/posters/city_1953.jpg)
 
+[`ecoregions.py`](ecoregions.py) shows the land from Mexico to Menifee colored by its climate, soil, terrain and
+plants, under the lines of EPA's finest ecoregions; `--flat 1` gives each ecoregion one color.
+
+![Ecoregions](../../docs/images/posters/ecoregions.jpg)
+
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
 ![Canoe Lake](../../docs/images/posters/canoe_lake.jpg)
