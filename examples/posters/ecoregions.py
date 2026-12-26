@@ -1,247 +1,199 @@
-"""Ecoregions from the Mexican border to Menifee, colored by the environment that sets them apart.
+"""Ecoregions: the white lines are where scientists drew them, the colors are what clustering finds on its own.
 
-Every cell has a climate, a soil, a terrain and a plant cover. Some of the ecoregions have a color of the viridis
-family that says what they are, and each cell blends them by how much its environment is like theirs. The lines are
-the finest ecoregions there are, EPA's Level IV, which experts drew.
+The lines are EPA's Levels III and IV. The colors are the groups of kinds_of_place.py. Groups of one family share
+a stretch of one color scale, all from the viridis family, and lie evenly along it.
 
-    python examples/posters/ecoregions.py                 # the environment, cell by cell
-    python examples/posters/ecoregions.py --flat 1        # each ecoregion in the color of its average
+    python examples/posters/ecoregions.py                      # San Diego to Menifee and the Salton Sea, 20 x 24
+    python examples/posters/ecoregions.py --state 1            # all of California, 24 x 20
 """
 
-import zipfile
-from concurrent.futures import ThreadPoolExecutor
+import json
 
+import cv2
 import geopandas as gpd
 import numpy as np
 import rasterio
-import requests
+import seaborn  # noqa: F401  (gives matplotlib mako, rocket and crest)
 import shapely
 from matplotlib import colormaps
-from PIL import Image
-from rasterio.enums import Resampling
+from PIL import Image, ImageDraw
 from rasterio.features import rasterize
-from rasterio.vrt import WarpedVRT
 from scipy import ndimage
 
-from poster_style import Page, poster_parser, save_print
-from region import DATA, SAN_DIEGO, UTM, elevation, lonlat, north_of_border, overture, utm
-from terrain_maker.terrain.color_mapping import paint
+from kinds_of_place import CRS, EPA, FACTS, FOLDER, KEPT, climate, fetched
+from poster_style import INK, MUTED, PAPER, poster_parser
 from terrain_maker.terrain.map_render import render_map, terrain_from_grid
-from terrain_maker.terrain.overture import project_shapes
 
-FOLDER = DATA / "ecoregions"
-VIEW = (32.50, -117.80, 33.74, -115.70)      # south, west, north, east
-BBOX = (32.40, -117.90, 33.84, -115.60)
-EXAGGERATION = 9.0
-CREDIT = ("Ecoregions: U.S. EPA, Level IV. Climate: PRISM 1991-2020. Soil: SoilGrids 2.0. Plants: ESA WorldCover, "
-          "Sentinel-2, 2021. Heights: USGS 3DEP and others.")
-
-EPA = "https://dmap-prod-oms-edc.s3.us-east-1.amazonaws.com/ORD/Ecoregions/ca/ca_eco_l4.zip"
-PRISM = "https://ftp.prism.oregonstate.edu/normals/us/800m/{0}/monthly/prism_{0}_us_30s_{1}_avg_30y.zip"
-CLIMATE = [("ppt", "2020"), ("ppt", "202008"), ("tmean", "2020"), ("tdmean", "2020"), ("tmax", "202008"),
-           ("tmax", "202001"), ("tmin", "202001"), ("vpdmax", "202008")]
-SOIL = ("clay", "sand", "phh2o", "soc", "cfvo", "cec")
-SOILGRIDS = "/vsicurl/https://files.isric.org/soilgrids/latest/data/{0}/{0}_5-15cm_mean.vrt"
-GREENNESS = ("/vsicurl/https://esa-worldcover-s2.s3.eu-central-1.amazonaws.com/ndvi/2021/N{0}/"
-             "ESA_WorldCover_10m_2021_v200_N{0}W{1}_NDVI.tif")      # high, middle and low of the year
-# The ecoregions that have a color of their own: a colormap, a place on it, and how much lighter to make it
-NATURE = {"85e": ("viridis", .10, .16),       # coastal terraces: fog
-          "85f": ("viridis", .20, .10),       # coastal hills: sage scrub
-          "85g": ("viridis", .30, .02),       # granite foothills: chaparral
-          "85k": ("cividis", .52, .06),       # inland valleys: dry grass
-          "8e": ("viridis", .62, -.02),       # lower mountains: oak and shrub
-          "8f": ("viridis", .50, -.08),       # high mountains: conifers
-          "81b": ("viridis", .84, -.06),      # desert mountains: pinyon and juniper
-          "81a": ("viridis", .93, -.06),      # desert mountains: bare
-          "81c": ("cividis", .93, 0),         # desert basins: sand
-          "81f": ("plasma", .84, .03),        # Salton trough: the hottest
-          "farms": ("viridis", .76, 0)}       # and its greenest fifth, which is watered
-COMPONENTS, BLEND = 6, 0.12    # principal components that likeness is measured in; how far a color reaches
-LINE_M = 260.0                 # width of the lines between ecoregions
-LAKE_M2 = 1.5e5                # smaller ones are left out
-LINE_RGB, ABROAD = (.12, .10, .14), (.80, .79, .77)
-SEA_DEPTHS_M, SEA_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20)
+SAMPLE = np.linspace(0, 1, 120)
+CASING = (30, 28, 36)
+FINE_INCHES, BROAD_INCHES = (.0195, .0095), (.044, .028)      # widths of the dark edge and of the white line
+FINE_OPACITY, BROAD_OPACITY = (.30, .88), (.42, .96)
 
 
 def main():
-    parser = poster_parser(__doc__, __file__, width=4400, cell=60.0, samples=48, flat=0)
+    import ecoregions_california
+    import ecoregions_san_diego
+
+    parser = poster_parser(__doc__, __file__, width=5600, samples=48, state=0)
     args = parser.parse_args()
-    name = "ecoregions_flat" if args.flat else "ecoregions"
-    path = args.output_dir / f"{name}_render.png"
-    if not args.compose_only:
-        render(path, args)
-    page = Page((20, 16), Image.open(path).convert("RGB"), "Ecoregions", SAN_DIEGO, None)
-    save_print(page.finish(CREDIT), args.output_dir / f"{name}.png")
+    (ecoregions_california if args.state else ecoregions_san_diego).make(args)
 
 
-def render(path, args):
-    heights, grid = elevation(BBOX, args.cell, FOLDER / f"dem_{args.cell:g}m.tif", zoom=12)
-    left, top = ~grid.tf * utm(VIEW[2], VIEW[1])
-    right, bottom = ~grid.tf * utm(VIEW[0], VIEW[3])
-    rows, cols = slice(int(top), int(bottom)), slice(int(left), int(right))
-    heights, grid = heights[rows, cols], grid.window(rows, cols)
-    regions, codes = ecoregions(grid)
-    shapes = waters()
-    sea = grid.burn(shapes["ocean"])
-    regions[sea] = 0
-    abroad = (regions == 0) & ~sea & ~north_of_border(*grid.centers())
-    missed = (regions == 0) & ~sea & ~abroad      # beside the lines that EPA drew for the shore and the border
-    regions[missed] = filled(np.where(regions, regions, np.nan), missed)[missed]
-    rgb = environment_colors(environment(heights, regions > 0, grid), regions, codes, args.flat)
-    rgb[abroad] = ABROAD
-    depths = -elevation(BBOX, args.cell, FOLDER / f"sea_{args.cell:g}m.tif", zoom=10)[0][rows, cols]
-    rgb[sea] = colormaps["mako"](np.interp(depths[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
-    rgb[grid.burn(shapes["lakes"]) & ~sea] = colormaps["mako"](SEA_MAKO[1])[:3]
-    rgb = paint(rgb, borders(regions, grid.cell), LINE_RGB, 0.9)
-    layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
-    dem = np.where(sea, 0, np.maximum(heights, 0)).astype(np.float32)
-    terrain = terrain_from_grid(dem, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * dem.size))
-    render_map(terrain, path, args.width, round(args.width * grid.shape[0] / grid.shape[1]), exaggeration=EXAGGERATION,
-               samples=args.samples, sun_elevation=40, sun_azimuth=315, sun_intensity=.10, sky_strength=.17)
+def facts(area):
+    """What is known about the groups in "california" or "san_diego"; see kinds_of_place.py."""
+    return json.loads(FACTS.read_text())[area]
 
 
-def colors(z, red, green, blue):
-    return (255 * np.clip(np.stack([red, green, blue], axis=-1), 0, 1)).astype(np.uint8)
+def kept_groups():
+    """The group of every square kilometre, -1 where there is none, and its rasterio transform."""
+    with rasterio.open(KEPT) as source:
+        groups = source.read(1).astype(int)
+        return np.where(groups == source.nodata, -1, groups), source.transform
 
 
-# The data ----------------------------------------------------------------------------------------
+def shades(families, scales):
+    """{group: RGB}. families has the groups in the order of their shade, scales the (colormap, from, to) of each."""
+    colors = {}
+    for family, groups in families.items():
+        name, start, end = scales[family]
+        colors.update(zip(groups, colormaps[name](np.linspace(start, end, len(groups)))[:, :3]))
+    return colors
 
 
-def fetched(url):
-    """Folder with what is in a zip file on the web, downloaded once."""
-    folder = FOLDER / url.rsplit("/", 1)[1].removesuffix(".zip")
-    if not folder.exists():
-        FOLDER.mkdir(parents=True, exist_ok=True)
-        reply = requests.get(url, timeout=300)
-        reply.raise_for_status()
-        path = folder.with_suffix(".zip")
-        path.write_bytes(reply.content)
-        with zipfile.ZipFile(path) as files:
-            files.extractall(folder)
-    return folder
+# The map -----------------------------------------------------------------------------------------
 
 
-def ecoregions(grid):
-    """Number of the ecoregion in each cell, 0 where there is none, and the codes that 1, 2, ... stand for."""
-    shapes = gpd.read_file(next(fetched(EPA).glob("*.shp"))).to_crs(UTM)
+def region_names(level):
+    """{code: name} of the ecoregions of Level 3 or 4."""
+    shapes = gpd.read_file(next(fetched(EPA).glob("*.shp")), ignore_geometry=True)
+    return dict(zip(shapes[f"US_L{level}CODE"], shapes[f"US_L{level}NAME"]))
+
+
+def ecoregions(grid, crs):
+    """Number of the Level IV ecoregion in each cell, 0 where there is none, and the codes 1, 2, ... stand for."""
+    shapes = gpd.read_file(next(fetched(EPA).glob("*.shp"))).to_crs(crs)
     codes = sorted(shapes.US_L4CODE.unique())
     numbers = shapes.US_L4CODE.map(codes.index) + 1
     return rasterize(zip(shapes.geometry, numbers), out_shape=grid.shape, transform=grid.tf, dtype="int32"), codes
 
 
-def waters():
-    """The ocean with its bays, and the lakes that hold water all year, as UTM shapes."""
-    rows = overture(BBOX, "base", "water", ["geometry", "subtype", "is_intermittent"], FOLDER / "water").to_pylist()
-    kinds = {"ocean": ("ocean",), "lakes": ("lake", "reservoir", "water")}
-    found = {}
-    for name, subtypes in kinds.items():
-        shapes = [shapely.from_wkb(row["geometry"]) for row in rows
-                  if row["subtype"] in subtypes and not row["is_intermittent"]]
-        found[name] = [shape for shape in project_shapes(shapely.make_valid(shapes), UTM) if shape.area > LAKE_M2]
+def borders():
+    """The lines between Level IV ecoregions, and between Level III ones, in CRS; not the edge of the state."""
+    path = FOLDER / "borders.parquet"
+    if not path.exists():
+        shapes = gpd.read_file(next(fetched(EPA).glob("*.shp"))).to_crs(CRS)
+        shapes["geometry"] = shapely.make_valid(shapes.geometry.values)
+        broad = shapes.dissolve("US_L3CODE").geometry.buffer(0).boundary.union_all()
+        edge = shapes.geometry.union_all().boundary.buffer(400)
+        fine = shapes.geometry.boundary.union_all().difference(shapely.union(broad.buffer(150), edge))
+        gpd.GeoDataFrame(geometry=[fine, broad.difference(edge)], crs=CRS).to_parquet(path)
+    return list(gpd.read_parquet(path).geometry)
+
+
+def draw_borders(image, lines, to_pixels, ppi):
+    """The image with fine and broad white lines, each on a soft dark edge; to_pixels turns CRS points into pixels."""
+    for shape, widths, opacities in zip(lines, (FINE_INCHES, BROAD_INCHES), (FINE_OPACITY, BROAD_OPACITY)):
+        for inches, opacity, color in zip(widths, opacities, (CASING, (255, 255, 255))):
+            image = _draw(image, shape, inches * ppi, opacity, color, to_pixels)
+    return image
+
+
+def _draw(image, shape, width, opacity, color, to_pixels):
+    paths = []
+    for line in shapely.get_parts(shapely.line_merge(shapely.simplify(shape, 60))):
+        points = shapely.get_coordinates(line)
+        for _ in range(2):                                  # cut the corners, twice
+            a, b = points[:-1], points[1:]
+            cut = np.stack([.75 * a + .25 * b, .25 * a + .75 * b], axis=1).reshape(-1, 2)
+            points = np.vstack([points[:1], cut, points[-1:]])
+        paths.append(np.round(to_pixels(points) * 2 * 16).astype(np.int32).reshape(-1, 1, 2))
+    cover = np.zeros((image.height * 2, image.width * 2), np.uint8)
+    cv2.polylines(cover, paths, False, 255, max(1, round(width * 2)), cv2.LINE_AA, 4)
+    cover = Image.fromarray(cover).resize(image.size, Image.BOX).point(lambda v: int(v * opacity))
+    return Image.composite(Image.new("RGB", image.size, color), image, cover)
+
+
+def soft_majority(masks, shape):
+    """The place in a list of the mask that is strongest in each cell; masks yields (rows and columns, strength)."""
+    best, found = np.zeros(shape, np.float32), np.zeros(shape, np.uint8)
+    for number, (at, strength) in enumerate(masks):
+        wins = strength > best[at]
+        best[at][wins] = strength[wins]
+        found[at][wins] = number
+    empty = best == 0
+    if empty.any():
+        found = found[tuple(ndimage.distance_transform_edt(empty, return_distances=False, return_indices=True))]
     return found
 
 
-def on_grid(path, grid, how=Resampling.cubic_spline):
-    """A raster's bands on the grid, NaN where it has no data."""
-    with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_MAX_RETRY=4), rasterio.open(path) as source:
-        with WarpedVRT(source, crs=UTM, transform=grid.tf, width=grid.shape[1], height=grid.shape[0],
-                       resampling=how) as warped:
-            return warped.read(masked=True).astype(np.float32).filled(np.nan)
+def render(path, heights, tf, crs, rgb, width, samples, **light):
+    layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
+    terrain = terrain_from_grid(heights.astype(np.float32), tf, crs, _colors, layers,
+                                target_vertices=int(1.05 * heights.size))
+    render_map(terrain, path, width, round(width * heights.shape[0] / heights.shape[1]), samples=samples,
+               sun_azimuth=315, **light)
 
 
-def environment(heights, land, grid):
-    """What a place is like: {theme: list of arrays}, each filled from the nearest cell where data are missing."""
-    path = FOLDER / f"environment_{grid.cell:g}m_{'_'.join(map(str, VIEW))}.npz"
-    if not path.exists():
-        with ThreadPoolExecutor(4) as pool:
-            climate = pool.map(lambda item: on_grid(next(fetched(PRISM.format(*item)).glob("*.tif")), grid)[0], CLIMATE)
-            soil = pool.map(lambda kind: on_grid(SOILGRIDS.format(kind), grid)[0], SOIL)
-            tiles = [GREENNESS.format(lat, lon) for lat in (32, 33) for lon in (115, 116, 117, 118)]
-            green = np.nanmax(list(pool.map(lambda tile: on_grid(tile, grid, Resampling.average), tiles)), axis=0)
-            green[:, beside_tiles(grid)] = np.nan
-            np.savez(path, climate=list(climate), soil=list(soil), plants=green)
-    with np.load(path) as kept:
-        rain, august, mean, dew, summer, winter, cold, dry_air = kept["climate"]
-        soil, plants = list(kept["soil"]), list(kept["plants"])
-    ground = np.maximum(heights, 0)
-    slope = np.hypot(*np.gradient(ndimage.gaussian_filter(ground, 250 / grid.cell), grid.cell))
-    themes = {"climate": [np.log(rain), np.log1p(august), mean, dew, cold, dry_air, summer - winter],
-              "soil": soil, "terrain": [ground, np.sqrt(slope)], "plants": plants}
-    return {theme: [filled(layer, land) for layer in layers] for theme, layers in themes.items()}
+def _colors(z, red, green, blue):
+    return (255 * np.clip(np.stack([red, green, blue], axis=-1), 0, 1)).astype(np.uint8)
 
 
-def beside_tiles(grid):
-    """Mask of the cells that the greenness tiles, a degree on a side, cover only in part."""
-    off = [np.abs(degrees - np.round(degrees)) for degrees in lonlat(*grid.centers())]
-    return np.minimum(*off) * 111e3 < 1.5 * grid.cell
+def rain_and_august(grid, crs):
+    """Inches of rain a year, and the highs of August in Fahrenheit."""
+    layers = climate(grid, crs)
+    return layers["ppt"] / 25.4, layers["tmax_aug"] * 1.8 + 32
 
 
-def filled(layer, land):
-    """A layer with its gaps on land filled from the nearest cell."""
-    missing = ~np.isfinite(layer)
-    if missing[land].any():
-        layer = layer[tuple(ndimage.distance_transform_edt(missing, return_distances=False, return_indices=True))]
-    return layer
+# The page ----------------------------------------------------------------------------------------
 
 
-# The colors --------------------------------------------------------------------------------------
-
-LAB_TO_CONES = np.array([[1, 1, 1],
-                         [.3963377774, -.1055613458, -.0894841775], [.2158037573, -.0638541728, -1.2914855480]])
-CONES_TO_LIGHT = np.array([[4.0767416621, -1.2684380046, -.0041960863], [-3.3077115913, 2.6097574011, -.7034186147],
-                           [.2309699292, -.3413193965, 1.7076147010]])
+def pale(color, strength=.42):
+    """A color let down with paper."""
+    return tuple(int(p * (1 - strength) + c * strength) for p, c in zip(PAPER, color))
 
 
-def environment_colors(themes, regions, codes, flat):
-    """RGB blended from the colors of NATURE, with each theme given the same weight; NaN off land."""
-    land = regions > 0
-    parts = []
-    for layers in themes.values():
-        table = np.stack([layer[land] for layer in layers], axis=1).astype(np.float64)
-        table = np.clip((table - table.mean(axis=0)) / table.std(axis=0), -4, 4)
-        parts.append(table / np.sqrt(len(layers)))
-    table = np.concatenate(parts, axis=1)
-    table -= table.mean(axis=0)
-    _, axes = np.linalg.eigh(table.T @ table)
-    scores, numbers = table @ axes[:, -COMPONENTS:], regions[land]
-    lab = np.array([to_oklab(colormaps[name](place)[:3]) + (lift, 0, 0) for name, place, lift in NATURE.values()])
-    places = {code: numbers == codes.index(code) + 1 for code in NATURE if code != "farms"}
-    green, trough = themes["plants"][0][land], places["81f"]
-    places["farms"] = trough & (green > np.percentile(green[trough], 80))
-    centers = np.array([scores[places[code]].mean(axis=0) for code in NATURE])
-    apart = np.stack([((scores - center) ** 2).sum(axis=1) for center in centers], axis=1)
-    alike = np.exp((apart.min(axis=1, keepdims=True) - apart) / (BLEND * np.median(apart)))
-    lab = alike @ lab / alike.sum(axis=1, keepdims=True)
-    if flat:
-        count = np.maximum(np.bincount(numbers), 1)
-        lab = np.stack([np.bincount(numbers, band) / count for band in lab.T], axis=1)[numbers]
-    rgb = np.full((*regions.shape, 3), np.nan)
-    rgb[land] = from_oklab(lab)
-    return rgb
+def ink(share, shares):
+    """Black for the most important of the shares, gray for the least."""
+    t = (share - min(shares)) / (max(shares) - min(shares))
+    return tuple(round(gray * (1 - t)) for gray in (178, 180, 188))
 
 
-def to_oklab(rgb):
-    """OKLab of one sRGB color, 0-1."""
-    rgb = np.asarray(rgb)
-    light = np.where(rgb < .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
-    cones = np.cbrt(light @ np.linalg.inv(CONES_TO_LIGHT))
-    return cones @ np.linalg.inv(LAB_TO_CONES)
+def to_rgb(color):
+    return tuple(int(255 * value) for value in color)
 
 
-def from_oklab(lab):
-    """sRGB, 0-1, of colors in OKLab, where equal steps look equal."""
-    light = (lab @ LAB_TO_CONES) ** 3 @ CONES_TO_LIGHT
-    light = np.clip(light, 0, 1)
-    return np.where(light < .0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - .055)
+def line_sample(page, x, y, long, broad):
+    """A wavy piece of one of the two kinds of line, on paper."""
+    wave = [(x + long * t, y + page.inch(.045) * np.sin(t * 7 + (not broad))) for t in SAMPLE]
+    widths = ((.075, (140, 140, 148)), (.046, (255, 255, 255))) if broad else (
+        (.035, (150, 150, 156)), (.0145, (255, 255, 255)))
+    for wide, color in widths:
+        page.draw.line(wave, fill=color, width=page.inch(wide), joint="curve")
 
 
-def borders(regions, cell):
-    """How much of each cell the lines between ecoregions cover."""
-    edge = np.zeros(regions.shape, bool)
-    for a, b in ((np.s_[:-1], np.s_[1:]), (np.s_[:, :-1], np.s_[:, 1:])):
-        edge[a] |= (regions[a] != regions[b]) & (regions[a] > 0) & (regions[b] > 0)
-    away = ndimage.distance_transform_edt(~edge) * cell
-    return np.clip((LINE_M / 2 - away) / cell + 0.5, 0, 1)
+def number(page, x, y, words):
+    """A number on the map, dark with a pale edge."""
+    page.draw.text((x, y), words, font=page.type(.22, 500), fill=(25, 24, 34), anchor="mm",
+                   stroke_width=max(1, page.inch(.024)), stroke_fill=(250, 248, 240))
+
+
+def smooth_canvas(size, scale=4):
+    """A sheet of paper to draw on at several times the size, and the pen for it."""
+    image = Image.new("RGB", (round(size[0]) * scale, round(size[1]) * scale), PAPER)
+    return image, ImageDraw.Draw(image)
+
+
+def lay(page, canvas, at, scale=4):
+    page.image.paste(canvas.resize((canvas.width // scale, canvas.height // scale), Image.LANCZOS),
+                     (round(at[0]), round(at[1])))
+
+
+def heading(page, x, y, words, size=.28):
+    page.draw.text((x, y), words, font=page.type(size, 450, True), fill=INK, anchor="lt")
+
+
+def note(page, x, y, words, size=.18, anchor="lt", color=MUTED, **options):
+    page.draw.multiline_text((x, y), words, font=page.type(size), fill=color, anchor=anchor, **options)
 
 
 if __name__ == "__main__":

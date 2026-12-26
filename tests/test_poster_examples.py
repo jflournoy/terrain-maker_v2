@@ -202,11 +202,54 @@ def test_the_old_sea_reaches_over_its_seabed():
         sea_then(surface, seabed & False, 100.0, 100.0)
 
 
-def test_colors_survive_oklab_and_back():
+def test_shades_lie_evenly_along_their_scale():
     for needed in ("bpy", "geopandas"):
         pytest.importorskip(needed)
-    from ecoregions import from_oklab, to_oklab
+    from matplotlib import colormaps
 
-    for rgb in ((0.27, 0.0, 0.33), (0.99, 0.91, 0.15), (0.5, 0.5, 0.5)):
-        assert from_oklab(to_oklab(rgb)) == pytest.approx(rgb, abs=1e-3)
-    assert to_oklab((1, 1, 1)) == pytest.approx((1, 0, 0), abs=1e-3)
+    from ecoregions import shades
+
+    colors = shades({"coast": [7, 3, 5], "lake": [1]}, {"coast": ("magma", .2, .4), "lake": ("cividis", .5, .5)})
+    assert set(colors) == {7, 3, 5, 1}
+    assert colors[3] == pytest.approx(colormaps["magma"](.3)[:3])
+
+
+def test_every_kept_kind_of_place_has_a_family_and_a_shade():
+    for needed in ("bpy", "geopandas"):
+        pytest.importorskip(needed)
+    from ecoregions import facts, kept_groups
+
+    groups, _ = kept_groups()
+    known = facts("california")
+    for families in (known["families"], known["shades"]):
+        assert sorted(sum(families.values(), [])) == sorted(set(groups[groups >= 0]))
+    assert len(known["profiles"]) == groups.max() + 1
+
+
+def test_the_best_columns_are_the_ones_that_make_the_groups():
+    pytest.importorskip("geopandas")
+    from kinds_of_place import tell_apart
+
+    chance = np.random.default_rng(0)
+    groups = np.repeat([0, 1, 2], 200)
+    table = chance.normal(size=(600, 5))
+    table[:, 1] += 9 * (groups == 1)
+    table[:, 3] += 4 * (groups == 2)
+    picked, share = tell_apart(table, groups, 2)
+    assert picked[int(share.argmax())] == 1
+    assert set(picked) == {1, 3}
+    assert share.sum() == pytest.approx(1)
+
+
+def test_lakes_lie_flat_at_their_shore():
+    for needed in ("bpy", "geopandas"):
+        pytest.importorskip(needed)
+    from ecoregions_san_diego import flat
+
+    lakes = np.zeros((9, 9), bool)
+    lakes[2:7, 2:7] = True
+    heights = np.where(lakes, 50.0, 100.0)
+    heights[3:6, 3:6] = 10.0
+    level = flat(heights, lakes)
+    assert set(level[lakes]) == {50.0}
+    assert set(level[~lakes]) == {100.0}

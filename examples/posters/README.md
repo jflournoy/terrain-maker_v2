@@ -33,10 +33,19 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 
 ![San Diego, 1953](../../docs/images/posters/city_1953.jpg)
 
-[`ecoregions.py`](ecoregions.py) shows the land from Mexico to Menifee colored by its climate, soil, terrain and
-plants, under the lines of EPA's finest ecoregions; `--flat 1` gives each ecoregion one color.
+[`ecoregions.py`](ecoregions.py) lays the ecoregions that scientists drew, in white, over kinds of place that
+clustering found on its own: 186 of them in California, from 27 measures of climate, soil, terrain, plants and rock.
+The colors are all from the viridis family, one stretch of a scale for each family of places. `--state 1` makes the
+map of the whole state.
 
-![Ecoregions](../../docs/images/posters/ecoregions.jpg)
+| | |
+|:---:|:---:|
+| ![](../../docs/images/posters/ecoregions.jpg)<br>San Diego to the Salton Sea | ![](../../docs/images/posters/ecoregions_california.jpg)<br>California |
+
+[`sledding.py`](sledding.py) shows where to sled in Michigan: the hills, in the color of how many days a winter snow
+lies on them, from NOAA's model of 43 winters.
+
+![Sledding in Michigan](../../docs/images/posters/sledding.jpg)
 
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
@@ -50,6 +59,8 @@ The rest is shared:
 
 | File | What it holds |
 |---|---|
+| `kinds_of_place.py`, `.tif`, `.json` | The clustering behind the ecoregions, and the groups that it found |
+| `ecoregions_san_diego.py`, `ecoregions_california.py` | The pages of the two ecoregion maps |
 | `poster_style.py` | Paper, type, the line of time, page layout, saving a print |
 | `lake_country.py` | Hills, lakes, rivers and wetlands, for any place |
 | `michigan_lakes.py` | The beds of lakes that the State of Michigan has surveyed |
