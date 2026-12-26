@@ -70,7 +70,7 @@ HEIGHTS_M = (0.0, 120.0, 350.0, 900.0)        # and so do these, at these height
 TINTS = np.array([(.86, .95, .88), (.95, .98, .88), (1.0, .96, .86), (1.0, .87, .81)])
 ROAD_RGB, SHORE_RGB = np.array([92, 24, 26]) / 255, (.13, .10, .12)
 LIGHT_RGB, LIGHT_R = (255, 252, 240), 3.2
-ROUTE_PX = 7.5
+ROUTE_PX, ROUTE_RGB, ROUTE_OPACITY = 17, (255, 253, 248), 0.62      # wide, with the hills showing through
 
 
 def main():
@@ -295,7 +295,7 @@ def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700"
     if len(routes):
         lines = [view.lonlat(lon, lat, height * HEIGHT_UNIT) + page.origin
                  for lat, lon, height in map(np.transpose, routes)]
-        lay_bands(page.image, lines, ROUTE_PX * picture.width / 4200, 0.85, color=tuple(int(v) for v in 255 * ROAD_RGB),
+        lay_bands(page.image, lines, ROUTE_PX * picture.width / 4200, ROUTE_OPACITY, color=ROUTE_RGB, shadow=0.45,
                   round_ends=True)
     row, col = np.mgrid[:page.image.height, :page.image.width]
     for lat, lon, height, size in lights:
