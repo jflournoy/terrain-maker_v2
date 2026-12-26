@@ -110,3 +110,11 @@ def elevation(bbox, cell, path, **options):
     zoom = options.pop("zoom", 14 if cell < 14 else 13)
     dem, tf, _ = tile_dem(bbox, zoom, UTM, cell, TILE_CACHE, path=path, **options)
     return dem, Grid(tf, dem.shape)
+
+
+def flat(heights, lakes):
+    """The heights with every lake at the level of its shore; the survey is older than some of the dams."""
+    numbers, count = ndimage.label(lakes)
+    shore = np.where(ndimage.binary_erosion(lakes), 0, numbers)
+    level = ndimage.median(heights, shore, np.arange(1, count + 1))
+    return np.where(lakes, np.append(np.nan, level)[numbers], heights)

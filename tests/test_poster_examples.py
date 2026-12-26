@@ -242,9 +242,7 @@ def test_the_best_columns_are_the_ones_that_make_the_groups():
 
 
 def test_lakes_lie_flat_at_their_shore():
-    for needed in ("bpy", "geopandas"):
-        pytest.importorskip(needed)
-    from ecoregions_san_diego import flat
+    from region import flat
 
     lakes = np.zeros((9, 9), bool)
     lakes[2:7, 2:7] = True

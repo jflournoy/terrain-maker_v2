@@ -12,7 +12,7 @@ from ecoregions import (borders, draw_borders, ecoregions, facts, heading, ink, 
                         to_rgb)
 from kinds_of_place import CRS, FOLDER, SOIL, climate, filled, greenness, soil
 from poster_style import INK, MUTED, Page, save_print
-from region import SAN_DIEGO, UTM, elevation, north_of_border, overture, utm
+from region import SAN_DIEGO, UTM, elevation, flat, north_of_border, overture, utm
 from terrain_maker.terrain.overture import project_shapes
 
 VIEW = (32.50, -117.80, 33.74, -115.70)      # south, west, north, east
@@ -95,14 +95,6 @@ def waters():
         shapes = [shapely.from_wkb(row["geometry"]) for row in rows
                   if row["subtype"] in subtypes and not row["is_intermittent"]]
         yield [shape for shape in project_shapes(shapely.make_valid(shapes), UTM) if shape.area > LAKE_M2]
-
-
-def flat(heights, lakes):
-    """The heights with every lake at the level of its shore; the survey is older than some of the dams."""
-    numbers, count = ndimage.label(lakes)
-    shore = np.where(ndimage.binary_erosion(lakes), 0, numbers)
-    level = ndimage.median(heights, shore, np.arange(1, count + 1))
-    return np.where(lakes, np.append(np.nan, level)[numbers], heights)
 
 
 # The groups on a finer grid ----------------------------------------------------------------------

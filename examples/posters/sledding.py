@@ -24,7 +24,7 @@ from scipy import ndimage
 
 import seaborn  # noqa: F401  (gives matplotlib mako)
 from poster_style import INK, MUTED, PAPER, Page, poster_parser, save_print
-from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid
+from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid, flat
 from terrain_maker.snow.water_model import snow_days
 from terrain_maker.terrain.elevation_tiles import TILE_CRS, TILE_PX, bbox_tiles, fetch_tile, tile_dem
 from terrain_maker.terrain.map_render import render_map, terrain_from_grid
@@ -35,7 +35,8 @@ FOLDER = DATA / "michigan_sledding"
 CRS = "EPSG:3078"                              # Michigan's own projection
 STATE, BBOX = "US-MI", (41.6, -90.5, 48.35, -82.3)
 INCHES, CELL = (20, 24), 250.0
-EXAGGERATION = 14.0
+EXAGGERATION = 24.0
+LIGHT = (1.30, 1.31, 1.56)              # how much brighter the sun and sky make red, green and blue on level ground
 CREDIT = ("Snow: NOAA National Water Model 3.0, held against 100 weather stations (NOAA GHCN). "
           "Hills: USGS 3DEP. Depths: NOAA lake forecasts. Shores: Overture Maps.")
 
@@ -62,8 +63,7 @@ def main():
     if not args.compose_only:
         rgb = paint(grid, dry, wet, great, seasons)
         heights = level(tile_dem(BBOX, 10, CRS, CELL, TILE_CACHE, path=FOLDER / f"dem_{CELL:g}m.tif"), grid)
-        heights[great] = np.median(heights[great])
-        heights = np.where(michigan | great, heights, np.median(heights[great]))
+        heights = np.where(michigan | great, flat(heights, wet), np.median(heights[great]))
         layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
         terrain = terrain_from_grid(heights - heights.min(), grid.tf, CRS, colors, layers,
                                     target_vertices=int(1.05 * heights.size))
@@ -76,7 +76,9 @@ def main():
 
 
 def colors(z, red, green, blue):
-    return (255 * np.clip(np.stack([red, green, blue], axis=-1), 0, 1)).astype(np.uint8)
+    """The colors, darkened by as much as the light will brighten them, so that they print as they are here."""
+    rgb = np.stack([red, green, blue], axis=-1) / np.power(LIGHT, 1 / 2.2)
+    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
 def scale(days):
