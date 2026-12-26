@@ -30,6 +30,7 @@ dependencies = [
     "tqdm",
     "pyproj",
     "zarr",
+    "h5py",
     "bpy>=4.0", # Blender Python module for rendering
     "NASADEM", # DEM downloads from NASA Earthdata
     "earthaccess", # NASA Earthdata authentication

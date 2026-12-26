@@ -21,6 +21,14 @@ Pipeline for loading and computing snow statistics:
    :undoc-members:
    :show-inheritance:
 
+Forty-Three Winters of Snow Days
+--------------------------------
+
+Days with snow on the ground back to the winter of 1980, from the National Water Model's public archive.
+
+.. automodule:: terrain_maker.snow.water_model
+   :members:
+
 Slope Statistics
 ----------------
 

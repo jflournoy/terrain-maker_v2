@@ -42,9 +42,10 @@ def north_of_border(x, y):
     return y > y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
 
-def overture(bbox, theme, kind, columns, path):
+def overture(bbox, theme, kind, columns, path, **options):
     """Overture's features in a (south, west, north, east) box; path is the download's name, without its release."""
-    return download_overture(bbox, theme, kind, columns, OVERTURE_RELEASE, f"{path}_{OVERTURE_RELEASE}.parquet")
+    return download_overture(bbox, theme, kind, columns, OVERTURE_RELEASE, f"{path}_{OVERTURE_RELEASE}.parquet",
+                             **options)
 
 
 def on_structure(flags, along):

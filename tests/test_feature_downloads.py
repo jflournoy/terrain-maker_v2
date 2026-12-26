@@ -134,3 +134,22 @@ def test_a_file_is_downloaded_once_and_never_left_half_written(tmp_path, monkeyp
     download_file("https://example.com/good", path)
     assert len(calls) == 2
     assert [p.name for p in path.parent.iterdir()] == ["sheet.tif"]
+
+
+def test_overture_leaves_out_small_features(tmp_path, monkeypatch):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from pyarrow import fs
+
+    from terrain_maker.terrain.overture import download_overture
+
+    boxes = [{"xmin": -117.0, "xmax": -117.0 + wide, "ymin": 32.7, "ymax": 32.7 + tall}
+             for wide, tall in ((.001, .001), (.05, .001), (.001, .05))]
+    folder = tmp_path / "overturemaps-us-west-2/release/r/theme=base/type=water"
+    folder.mkdir(parents=True)
+    pq.write_table(pa.table({"name": ["pond", "wide", "tall"], "bbox": boxes}), folder / "part.parquet")
+    monkeypatch.setattr(fs, "S3FileSystem", lambda **_: fs.SubTreeFileSystem(str(tmp_path), fs.LocalFileSystem()))
+    everything = download_overture(BBOX, "base", "water", ["name"], "r", tmp_path / "all.parquet")
+    large = download_overture(BBOX, "base", "water", ["name"], "r", tmp_path / "large.parquet", smallest=.01)
+    assert everything["name"].to_pylist() == ["pond", "wide", "tall"]
+    assert large["name"].to_pylist() == ["wide", "tall"]
