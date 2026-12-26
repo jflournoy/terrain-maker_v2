@@ -27,6 +27,7 @@ from region import UTM, Grid, lonlat, utm
 from scans import scan
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid
+from terrain_maker.terrain.road_styling import grade_roads, resample_line, stylize_network
 from terrain_maker.terrain.scanned_maps import Sheet, load_sheets, split_tint
 
 VIEW = (32.535, -117.315, 32.9975, -116.880)      # the border to Poway, the ocean to El Cajon
@@ -58,33 +59,47 @@ FINER = 4                      # cells of a scan to one of the map
 BUILT, GROVES = np.array([.96, .78, .70]), np.array([.86, .94, .76])      # these multiply the paper
 SPECK_M2 = 4e4                 # patches of color smaller than this are left out
 LINE_M = 80.0                  # and strips narrower than this, which are lines
+# Long curves on open ground, the bends that the land asks for kept, and never far from the printed road
+ROUTE_STYLE = {"open_m": 5000.0, "dictated_m": 700.0, "round_m": 900.0, "exaggerate": 0.3,
+               "max_shift_m": 180.0, "join_m": 100.0}
 
 
 def main():
     parser = poster_parser(__doc__, __file__, width=4400, cell=13.0, samples=48)
     parser.add_argument("--light", nargs=3, type=float, action="append", default=[], metavar=("LAT", "LON", "SIZE"),
                         help="another point of light; one on pale land needs a size near 1.7 to look as bright")
-    parser.add_argument("--routes", type=Path, help="JSON list of routes to draw, each a list of [latitude, longitude]")
+    parser.add_argument("--routes", type=Path,
+                        help="JSON list of routes to draw as roads, each a list of [latitude, longitude]; "
+                             "put one that others branch from before them")
     args = parser.parse_args()
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
     routes = json.loads(args.routes.read_text()) if args.routes else []
-    lights = [(lat, lon, *height_at(lat, lon, args.cell), size) for lat, lon, size in args.light]
+    dem, grid = view_ground(args.cell, VIEW, BBOX, "dem_1953")
+    lights = [(lat, lon, *height_at(lat, lon, dem, grid), size) for lat, lon, size in args.light]
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
                    "1953, pop. 334,400", CREDIT, darkest=24,
                    lights=[(*HERE, 0, 1), *lights],
-                   routes=[np.column_stack([route, height_at(*np.transpose(route), args.cell)]) for route in routes])
+                   routes=as_roads(routes, dem, grid))
     save_print(page, args.output_dir / "city_1953.png")
 
 
-def height_at(lat, lon, cell):
+def height_at(lat, lon, dem, grid):
     """Heights of the ground at places, in metres."""
-    dem, grid = view_ground(cell, VIEW, BBOX, "dem_1953")
     rows, cols, inside = grid.locate(*utm(np.atleast_1d(lat), np.atleast_1d(lon)))
     if not inside.all():
         raise ValueError(f"{(~inside).sum()} of the places are not on the map")
     return dem[rows, cols]
+
+
+def as_roads(routes, dem, grid):
+    """Routes styled as one network of roads on graded ground, as (latitude, longitude, height) points."""
+    lines = [resample_line(np.column_stack(utm(*np.transpose(route))), 30.0) for route in routes]
+    lines = [road["styled"] for road in stylize_network(lines, dem, grid.tf, **ROUTE_STYLE)]
+    ground = grade_roads(dem, grid.tf, lines)
+    places = [lonlat(*line.T)[::-1] for line in lines]
+    return [np.column_stack([lat, lon, height_at(lat, lon, ground, grid)]) for lat, lon in places]
 
 
 def render(path, args):
