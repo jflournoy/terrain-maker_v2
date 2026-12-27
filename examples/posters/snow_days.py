@@ -20,6 +20,7 @@ import rasterio
 import requests
 import shapely
 from matplotlib import colormaps
+from matplotlib.colors import to_rgb
 from PIL import Image
 from rasterio import Affine
 from rasterio.features import rasterize
@@ -54,14 +55,15 @@ WINTERS = range(1980, 2023)
 MODEL_SNOW_M, SNOW_IN = .05, 4.0       # as many days as the stations, of all 43 winters, had 4 inches on the ground
 SLOPE = (1, 6, 12, 20)    # degrees: too flat, best from here, best to here, too steep; as in compute_sledding_score
 BEST_SLOPE, PLAIN_M = 9.0, 3.0         # degrees; and a roughness that earns no bonus, as none is measured
-HEIGHT_ZOOM = 11                       # up to 10, the tiles have blocks by Lakes Erie and Ontario all at the level of Erie
+HEIGHT_ZOOM = 11                       # up to 10, whole blocks by Lakes Erie and Ontario are at the level of Erie
 SLOPE_ZOOM, BLOCK = 12, 8              # tiles with pixels of 27 m, and how many of them make a cell
 HILL_BLUR_M = 400.0
 GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
-RIDGE_LINE = (24, 32, 44)
-CREAM, STRENGTH = (.98, .95, .87), .45         # cividis with less than half its color, turning to cream at its top
+DARK = (22, 26, 44)
+SNOW, STRENGTH = (.94, .98, .98), .75          # mako with some of its color taken out, turning to snow at its top
 SKI_PLACES = Path(__file__).with_name("ski_places.csv")
-DEPTHS_M, LAKE_MAKO = (0, 25, 100, 250), (.56, .48, .39, .20)
+DEPTHS_M = (0, 25, 100, 250)
+ICE = ("#edf4f6", "#c9d9e5", "#94afc9", "#54759f")            # the lakes, frozen, at those depths
 SMALL_LAKE_M2, GREAT_LAKE_M2 = 4e5, 1e9
 SURVEYS = ("michigan", "huron", "erie", "superior", "ontario")
 SURVEY = "https://www.ngdc.noaa.gov/mgg/greatlakes/{0}/data/netcdf/{0}_lld.grd.gz"
@@ -102,15 +104,16 @@ def quiet(color, strength):
 
 
 def shade(share):
-    """The colors of the land, from slate at 0 to the cream of snow at 1."""
+    """The colors of the land, from nearly black at 0 to snow at 1."""
     share = np.clip(np.asarray(share, float), 0, 1)
-    turned = .75 * share[..., None] ** 2
-    return quiet(np.asarray(colormaps["cividis"](share))[..., :3], STRENGTH) * (1 - turned) + np.array(CREAM) * turned
+    turned = .7 * share[..., None] ** 3
+    mako = np.asarray(colormaps["mako"](.07 + .93 * share))[..., :3]
+    return quiet(mako, STRENGTH) * (1 - turned) + np.array(SNOW) * turned
 
 
-def water(place):
-    """Mako, a little quieter."""
-    return quiet(np.asarray(colormaps["mako"](place))[..., :3], .75)
+def ice(depth):
+    """The color of a lake so many metres deep."""
+    return np.stack([np.interp(depth, DEPTHS_M, band) for band in zip(*map(to_rgb, ICE))], axis=-1)
 
 
 def scale(score):
@@ -150,8 +153,8 @@ def paint(grid, wet, great, seasons):
     rgb = scale(sledding(grid, ~wet, seasons))
     far = .55 * np.clip((reach(grid) - HOURS + .2) / .4, 0, 1)[..., None]
     rgb = rgb * (1 - far) + shade(0) * far
-    rgb[wet] = water(LAKE_MAKO[1])
-    rgb[great] = water(np.interp(lake_depths(grid, great)[great], DEPTHS_M, LAKE_MAKO))
+    rgb[wet] = ice(DEPTHS_M[1])
+    rgb[great] = ice(lake_depths(grid, great)[great])
     return rgb
 
 
@@ -258,12 +261,12 @@ def draw_places(page, view):
             continue
         home = trails is None
         r = page.inch(.075 if home else .028 + .007 * np.log(trails))
-        page.draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=RIDGE_LINE,
+        page.draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=DARK,
                           width=max(1, page.inch(.016)))
         away = page.inch(.09) * (1 if side == "right" else -1)
         page.draw.text((x + away, y), name, font=page.type(.24 if home else .17, 500), fill=(255, 255, 255),
                        anchor="lm" if side == "right" else "rm", stroke_width=max(1, page.inch(.016)),
-                       stroke_fill=RIDGE_LINE)
+                       stroke_fill=DARK)
 
 
 def draw_months(page, y, grid, wet, seasons):
@@ -281,7 +284,7 @@ def draw_months(page, y, grid, wet, seasons):
         share = np.where(seasons.valid, seasons.days[:, i].mean(axis=0) / length, np.nan)
         share = everywhere(on_map(share, seasons.transform, seasons.crs, grid), ~wet)
         share = np.asarray(Image.fromarray(share.clip(0, 1).astype(np.float32)).resize((wide, tall), Image.BOX))
-        rgb = np.where(np.asarray(lakes)[..., None], water(.42), shade(share))
+        rgb = np.where(np.asarray(lakes)[..., None], ice(DEPTHS_M[2]), shade(share))
         middle = left + across * length / 2
         page.image.paste(Image.fromarray((255 * rgb).astype(np.uint8)), (round(middle - wide / 2), top))
         page.draw.text((middle, top + tall + inch(.07)), calendar.month_name[month], font=small, fill=INK, anchor="mt")
@@ -329,7 +332,7 @@ def draw_winters(page, top, base, share):
         body = (up >= ridge) & (up < foot)
         canvas[body] = np.append(np.round(255 * shade(winter)), np.full((len(winter), 1), 255), axis=1)[
             np.nonzero(body)[1]]
-        canvas[(up >= ridge) & (up < ridge + line)] = (*RIDGE_LINE, 255)
+        canvas[(up >= ridge) & (up < ridge + line)] = (*DARK, 255)
         if i in (0, len(share) - 1):
             page.draw.text((page.left - page.inch(.08), top + (foot / fine)), str(WINTERS[i]), font=small, fill=MUTED,
                            anchor="rs")
