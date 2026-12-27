@@ -223,6 +223,7 @@ class OverheadImage(ViewImage):
 
 
 SENSOR_MM = 36.0  # of the camera, along the longer side of the image
+STRAIGHT_DOWN = 89.9  # degrees; nearer to 90, rounding decides which way is up
 BLEND_PX = 4      # the farthest that the edge of a render blends into its background
 
 
@@ -446,7 +447,7 @@ def render_overhead(terrain, path, width: int, *, exaggeration: float, distance:
         raise ValueError(f"The camera, {away:.0f} up, is not above the highest ground; use more distance")
     across, down = (padding * np.max(np.abs(at - center) / ahead) for at, center in zip((x, y), middle))
     height = round(width * down / across)
-    view = render_perspective(terrain, path, width, height, look_at=middle, pitch=90, distance=away,
+    view = render_perspective(terrain, path, width, height, look_at=middle, pitch=STRAIGHT_DOWN, distance=away,
                               focal_length=SENSOR_MM / 2 / max(across, down), exaggeration=exaggeration, **options)
     path.with_suffix(".view.json").unlink()
     known = ndimage.distance_transform_edt(np.isnan(dem), return_distances=False, return_indices=True)

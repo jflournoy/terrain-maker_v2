@@ -82,7 +82,7 @@ def route_centerlines(lines, *, merge_m=60.0, cell_m=20.0, min_length_m=2000.0):
 
     from terrain_maker.terrain._memory import check_memory
 
-    if not lines:
+    if len(lines) == 0:
         raise ValueError("No lines given")
     merge = np.broadcast_to(np.asarray(merge_m, dtype=float), len(lines))
     shape = union_all([LineString(l).buffer(m) for l, m in zip(lines, merge)])
@@ -367,7 +367,7 @@ def road_coverage(lines, widths_m, transform, shape, *, supersample=4, cap="roun
 
     if len(lines) != len(widths_m):
         raise ValueError(f"{len(lines)} lines but {len(widths_m)} widths")
-    if not lines:
+    if len(lines) == 0:
         return np.zeros(shape, dtype=np.float32)
     h, w = shape
     check_memory(h * w * supersample ** 2, 1, "road coverage raster")
@@ -405,7 +405,7 @@ def grade_roads(dem, transform, lines, *, width_m=150.0, shoulder_m=120.0, max_c
     from scipy.spatial import cKDTree
     from shapely import LineString, MultiLineString, get_coordinates, line_merge
 
-    if not lines:
+    if len(lines) == 0:
         return dem.copy()
     joined = line_merge(MultiLineString([LineString(xy) for xy in lines]))
     lines = [get_coordinates(part) for part in getattr(joined, "geoms", [joined])]

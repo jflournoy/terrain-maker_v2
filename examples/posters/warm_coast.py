@@ -24,7 +24,8 @@ from scipy import ndimage
 from shapely.geometry import shape as as_shape
 
 from climate import PLIOCENE
-from drowned_coast import PLACES, SEA, SEA_FLOOR_M, SOURCES, compose, crossing, land_rgb, render_coast
+from drowned_coast import (PLACES, SEA, SEA_FLOOR_M, SOURCES, compose, crossing, dots, dotted, land_rgb,
+                           render_coast)
 from poster_style import TODAY, poster_parser, save_print
 from region import DATA, Grid
 from seafloor import BBOX, seafloor
@@ -57,8 +58,8 @@ def main():
     if not args.compose_only:
         dem, tf, crs = seafloor()
         old, low, high = (old_ground(dem, Grid(tf, dem.shape), crs, name) for name in ("best", "low", "high"))
-        layers = {"floor": dem, "old": old, "low": low, "high": high}
-        render_coast(path, args, terrain_from_grid(np.maximum(old, 0), tf, crs, colors, layers,
+        layers = {"floor": dem, "old": old, "low": low, "high": high, **dots(list(places()), Grid(tf, dem.shape))}
+        render_coast(path, args, terrain_from_grid(np.maximum(old, 0), tf, crs, dotted(colors), layers,
                                                    target_vertices=args.target_vertices))
     page = compose(path, "The Warm Coast", TODAY - AGE, "3 million years ago", places())
     save_print(page.finish(CREDIT), args.output_dir / "warm_coast.png")

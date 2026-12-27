@@ -17,7 +17,7 @@ from region import DATA, TILE_CACHE, UTM
 from terrain_maker.terrain.data_loading import load_dem_files
 from terrain_maker.terrain.elevation_tiles import TILE_PX, bbox_grid, bbox_tiles, tile_block
 
-BBOX = (32.40, -117.62, 33.26, -116.86)   # Oceanside to Tijuana, Coronado Bank to the Cuyamaca foothills
+BBOX = (32.40, -117.62, 33.26, -116.80)   # Oceanside to Tijuana, Coronado Bank to the Cuyamaca foothills
 CELL_M = 16.0
 PATH = DATA / "san_diego_topobathy" / "hires" / "topobathy_coned_16m.tif"
 CONED = ("https://noaa-nos-coastal-lidar-pds.s3.amazonaws.com/dem/"

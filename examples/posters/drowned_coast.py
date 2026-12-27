@@ -29,7 +29,7 @@ from scipy import ndimage
 
 from climate import CO2_NOW, ICE_AGE_SEA_M, PLIOCENE, long_co2, long_sea_level, sea_level
 from poster_style import FONT_DIR, HAIRLINE, ICE_AGE, INK, PAPER, TODAY, Page, poster_parser, save_print, since
-from region import SAN_DIEGO
+from region import SAN_DIEGO, Grid, utm
 from seafloor import seafloor
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
@@ -94,13 +94,35 @@ def main():
 def render(path, args):
     floor, tf, crs = seafloor()
     # The mesh is the world of the ice age: its sea lies flat, and hides the deeper floor
-    render_coast(path, args, terrain_from_grid(np.maximum(floor, ICE_AGE_SEA_M), tf, crs, with_coasts, {"floor": floor},
+    layers = {"floor": floor, **dots(PLACES, Grid(tf, floor.shape))}
+    render_coast(path, args, terrain_from_grid(np.maximum(floor, ICE_AGE_SEA_M), tf, crs, dotted(with_coasts), layers,
                                                target_vertices=args.target_vertices))
 
 
 def render_coast(path, args, terrain):
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=22,
                     sun_azimuth=300, sun_intensity=0.2, sky_strength=0.2)
+
+
+def dots(places, grid):
+    """How much of each cell the dots of the places cover, with and without their dark rims."""
+    inch = grid.shape[1] * grid.cell / (PRINT[0] - 2 * Page.MARGIN)
+    spots = [np.repeat([utm(lat, lon)], 2, axis=0) for _, lat, lon, kind, stand in places if has_dot(kind, stand)]
+    return {"rims": grid.lines(spots, .125 * inch), "dots": grid.lines(spots, .080 * inch)}
+
+
+def has_dot(kind, stand):
+    return bool(stand) or "city" in kind
+
+
+def dotted(colors):
+    """A map's colors with the dots over them."""
+    def with_dots(*layers):
+        *layers, rims, dots = layers
+        rgb = paint(colors(*layers) / 255, rims, np.array(HALO) / 255)
+        return (255 * paint(rgb, dots, (1, 1, 1))).astype(np.uint8)
+
+    return with_dots
 
 
 # Color --------------------------------------------------------------------------------------------
@@ -164,7 +186,8 @@ def crossing(z, level):
 
 def compose(path, title, when, words, places=PLACES):
     """The page of a render of the coast, with its charts, still without its credit."""
-    (picture, corner), ground = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
+    picture, corner = cut_out(Image.open(path), threshold=24)      # the sea is dark
+    ground = OverheadImage.load(path.with_suffix(".overhead.npz"))
     page = Page(PRINT, picture, title, SAN_DIEGO, when, words, below=CHARTS, corner=corner, back=BACK)
     label_places(page, ground, places)
     scale_bar(page, ground)
@@ -176,8 +199,7 @@ def compose(path, title, when, words, places=PLACES):
 
 def label_places(page, ground, places):
     pen, px = page.draw, page.px
-    r = px(2.6)
-    leaders, dots, words = [], [], []
+    leaders, words = [], []
     for name, lat, lon, kind, stand in places:
         size, weight, italic, color = LETTERING[kind]
         face = page.font(size, weight, italic)
@@ -188,16 +210,12 @@ def label_places(page, ground, places):
             leaders.append([*edge_toward(pen.textbbox(tuple(at), name, font=face, anchor="mm"), at, place, px(3)), *place])
         elif "city" in kind:
             at, anchor = place + (px(6), 0), "lm"
-        if stand or "city" in kind:
-            dots.append(place)
         words.append((tuple(at), name, face, color, anchor))
     veil = Image.new("RGBA", page.image.size)
     for color, width in (((*HALO, 70), 2.2), ((*CHALK, 140), 1.1)):
         for line in leaders:
             ImageDraw.Draw(veil).line(line, fill=color, width=px(width))
     page.image.paste(veil, mask=veil)
-    for x, y in dots:
-        pen.ellipse([x - r, y - r, x + r, y + r], fill=CHALK, outline=HALO, width=px(1))
     for at, name, face, color, anchor in words:
         pen.text(at, name, font=face, fill=color, anchor=anchor, stroke_width=px(0.8),
                  stroke_fill=(250, 238, 208) if color == NIGHT else HALO)

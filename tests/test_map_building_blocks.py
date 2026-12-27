@@ -275,6 +275,8 @@ def test_render_overhead_fits_the_frame_and_follows_the_ground(tmp_path):
     assert np.allclose([cols.min(), cols.max() + 1], [drawn[:, 0].min(), drawn[:, 0].max()], atol=4)
     assert np.allclose([rows.min(), rows.max() + 1], [drawn[:, 1].min(), drawn[:, 1].max()], atol=4)
     x, y = tf * (53, 13)
+    assert view.xy(x, y + 1000)[1] < view.xy(x, y)[1] < view.xy(x, y - 1000)[1]      # north is up
+    assert view.xy(x - 1000, y)[0] < view.xy(x, y)[0] < view.xy(x + 1000, y)[0]
     assert np.allclose(view.xy(x, y), view.xyz(x, y, top_height), atol=0.1)
     middle, foot, top = view.xyz(*(tf * (40, 30)), 0), view.xyz(x, y, 0), view.xy(x, y)
     assert np.hypot(*(top - middle)) > np.hypot(*(foot - middle))      # high ground leans away from the middle
