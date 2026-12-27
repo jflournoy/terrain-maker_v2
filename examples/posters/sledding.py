@@ -1,8 +1,8 @@
 """Sledding in Michigan: the hills, in the color of how long the snow stays on them.
 
-Hills steep enough to slide on are colored by their months of snow, the brighter the longer; flat land is gray. How steep is best is the library's
-sledding score, taken on slopes 27 metres long. The snow is NOAA's model of 43 winters, held against 100 weather
-stations.
+Hills steep enough to slide on are colored by their months of snow, the brighter the longer; flat land is gray. How
+steep is best is the library's sledding score, taken on slopes 27 metres long. The snow is NOAA's model of 43 winters,
+held against 100 weather stations.
 
     python examples/posters/sledding.py
 """
