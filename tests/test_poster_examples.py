@@ -287,16 +287,21 @@ def test_the_sheets_of_clusters_match_the_groups():
     assert squares.max() < count
 
 
-def test_ski_dots_stand_level_even_at_the_edge_of_the_map():
+def test_ski_dots_stand_level_and_none_is_cut_by_the_edge_of_the_map():
     import snow_days
     from pyproj import Transformer
     from rasterio import Affine
     from region import Grid
 
     x, y = Transformer.from_crs(4326, snow_days.CRS, always_xy=True).transform(*snow_days.DETROIT[::-1])
-    grid = Grid(Affine(250, 0, x - 150_000, 0, -250, y + 100_000), (500, 603))      # Detroit is 3 cells from the edge
-    rough = np.random.default_rng(1).random(grid.shape).astype(np.float32)
-    level = snow_days.level_dots(rough, grid)
-    row, col = (int(v) for v in (~grid.tf * (x, y))[::-1])
-    assert np.ptp(level[row - 2:row + 3, col - 2:]) == 0
-    assert (level >= rough).all() and (level != rough).mean() < 0.1
+    rough = np.random.default_rng(1).random((500, 700)).astype(np.float32)
+    for from_edge in (100, 3):                                                   # cells between Detroit and the edge
+        grid = Grid(Affine(250, 0, x - 250 * (700 - from_edge), 0, -250, y + 100_000), rough.shape)
+        level = snow_days.level_dots(rough, grid)
+        row, col = (int(v) for v in (~grid.tf * (x, y))[::-1])
+        pad = np.s_[row - 2:row + 3, col - 2:col + 3]
+        if from_edge == 3:
+            assert (level[pad] == rough[pad]).all()
+        else:
+            assert np.ptp(level[pad]) == 0
+        assert (level >= rough).all() and 0 < (level != rough).mean() < 0.1

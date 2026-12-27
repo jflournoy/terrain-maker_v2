@@ -283,7 +283,12 @@ def dots(grid):
     spots = [np.repeat([to_map(lon, lat)], 2, axis=0) for _, lat, lon, _, _ in places]
     across = np.array([2 * inch * (.075 if trails is None else .042 + .008 * np.log(trails))
                        for *_, trails, _ in places])
-    return spots, across, .02 * inch
+    # A dot that the edge of the map would cut is left out
+    left, top, reach = grid.tf.c, grid.tf.f, across / 2 + .04 * inch
+    x, y = np.array([spot[0] for spot in spots]).T
+    whole = ((x - left > reach) & (left + grid.shape[1] * grid.cell - x > reach)
+             & (top - y > reach) & (y - top + grid.shape[0] * grid.cell > reach))
+    return [spot for spot, kept in zip(spots, whole) if kept], across[whole], .02 * inch
 
 
 def ski_places():

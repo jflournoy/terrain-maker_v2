@@ -384,6 +384,8 @@ def apply_colormap_material(
             links.new(vertex_color.outputs["Alpha"], strength.inputs["Value"])
             links.new(strength.outputs["Result"], principled.inputs["Emission Strength"])
             links.new(vertex_color.outputs["Color"], principled.inputs["Emission Color"])
+            # Else Cycles lists every triangle of the terrain as a lamp, which takes gigabytes
+            material.cycles.emission_sampling = "NONE"
 
         # Connect to output
         links.new(principled.outputs["BSDF"], output.inputs["Surface"])
