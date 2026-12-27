@@ -62,6 +62,7 @@ HILL_BLUR_M = 400.0
 GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
 DARK = (22, 26, 44)
 GOLD = colormaps["cividis"](.97)[:3]    # of the dots; white ones looked like specks of snow
+GLOW = 2.0                              # of the dots, which would be dark in the shadow of a hill
 SNOW, STRENGTH = (.94, .98, .98), .75          # mako with some of its color taken out, turning to snow at its top
 THIN, FULL = .06, .4                   # winters fade out as the part of the land with snow goes from FULL to THIN
 SKI_PLACES = Path(__file__).with_name("ski_places.csv")
@@ -78,14 +79,15 @@ def main():
     path = args.output_dir / "snow_days_render.png"
     seasons = snow_days(BBOX, WINTERS, MODEL_SNOW_M, FOLDER / "snow_days.npz")
     if not args.compose_only:
-        rgb = lay_dots(map_colors(grid, wet, great, seasons), grid)
+        rgb, dot = lay_dots(map_colors(grid, wet, great, seasons), grid)
         heights = level(tile_dem(BBOX, HEIGHT_ZOOM, CRS, CELL, TILE_CACHE, path=FOLDER / "dem.tif"), grid)
         heights = level_dots(flat(heights, wet), grid)
         layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
+        layers["dot"] = dot.astype(np.float32)
         terrain = terrain_from_grid(heights - heights.min(), grid.tf, CRS, colors, layers,
                                     target_vertices=int(1.05 * heights.size))
         render_overhead(terrain, path, args.width, samples=args.samples, exaggeration=EXAGGERATION,
-                        sun_elevation=30, sun_azimuth=315, sun_intensity=.20, sky_strength=.225)
+                        sun_elevation=30, sun_azimuth=315, sun_intensity=.20, sky_strength=.225, glow=GLOW)
     (picture, corner), view = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
     page = Page(INCHES, picture, "Snow days", DETROIT, (WINTERS[0], WINTERS[-1]),
                 f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW, corner=corner)
@@ -94,10 +96,14 @@ def main():
     save_print(page.finish(CREDIT), args.output_dir / "snow_days.png")
 
 
-def colors(z, red, green, blue):
-    """The colors, darkened by as much as the light will brighten them, so that they print as they are here."""
-    rgb = np.stack([red, green, blue], axis=-1) / np.power(LIGHT, 1 / 2.2)
-    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
+def colors(z, red, green, blue, dot):
+    """The colors, darkened by as much as the light will brighten them, so that they print as they are here.
+
+    Alpha is 0 on the dots, so that they glow.
+    """
+    dot = np.asarray(dot)[..., None]
+    rgb = np.stack([red, green, blue], axis=-1) / (np.array(LIGHT) + GLOW * dot) ** (1 / 2.2)
+    return (255 * np.clip(np.concatenate([rgb, 1 - dot], axis=-1), 0, 1)).astype(np.uint8)
 
 
 def quiet(color, strength):
@@ -254,10 +260,15 @@ def reach(grid):
 
 
 def lay_dots(rgb, grid):
-    """The colors with a dot on Detroit and on each ski place: the more trails, the larger."""
+    """The colors with a white dot on Detroit and a gold one on each ski place, and how much of each cell is dot.
+
+    The more trails, the larger the dot.
+    """
     spots, across, rim = dots(grid)
     rgb = paint(rgb, grid.lines(spots, across + 2 * rim), np.array(DARK) / 255)
-    return paint(rgb, grid.lines(spots, across), GOLD)
+    dot = np.clip(grid.lines(spots, across), 0, 1)
+    rgb = paint(rgb, dot, GOLD)
+    return paint(rgb, grid.lines(spots[:1], across[:1]), (1, 1, 1)), dot
 
 
 def level_dots(heights, grid):

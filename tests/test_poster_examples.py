@@ -287,6 +287,17 @@ def test_the_sheets_of_clusters_match_the_groups():
     assert squares.max() < count
 
 
+def test_ski_dots_glow_and_land_does_not():
+    import snow_days
+
+    gold = np.array([snow_days.GOLD] * 2, dtype=float)
+    land, dot = snow_days.colors(np.zeros(2), *gold.T, np.array([0.0, 1.0])).astype(float) / 255
+    assert land[3] == 1 and dot[3] == 0
+    lit = np.array(snow_days.LIGHT)
+    np.testing.assert_allclose(land[:3] ** 2.2 * lit, gold[0] ** 2.2, atol=0.02)
+    np.testing.assert_allclose(dot[:3] ** 2.2 * (lit + snow_days.GLOW), gold[0] ** 2.2, atol=0.02)
+
+
 def test_ski_dots_stand_level_and_none_is_cut_by_the_edge_of_the_map():
     import snow_days
     from pyproj import Transformer
