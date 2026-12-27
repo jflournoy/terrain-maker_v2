@@ -6,14 +6,14 @@ from rasterio.transform import Affine
 from rasterio.warp import Resampling
 from scipy import ndimage
 
-from ecoregions import (borders, draw_borders, ecoregions, facts, heading, ink, kept_groups, lay, line_sample, note,
-                        number, pale, render, shades, smooth_canvas, soft_majority, to_rgb)
+from ecoregions import (borders, draw_borders, draw_likeness, ecoregions, facts, heading, ink, kept_groups, lay,
+                        likeness, line_sample, note, number, pale, render, shades, smooth_canvas, soft_majority, to_rgb)
 from kinds_of_place import BBOX, CRS, FOLDER, GRID
 from poster_style import INK, PAPER, Page, save_print
 from region import TILE_CACHE, Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
 
-INCHES, KEY = (24, 20), .42          # KEY is the room under the map
+INCHES, FOOT = (20, 24), .2          # FOOT is the room under the map
 SPLIT, SMOOTH, EDGE = 4, 2.2, 8      # cells of the map in a kilometre; blur of the groups; cells around the state
 EXAGGERATION = 10.0
 CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares by climate, soil, rock, terrain and "
@@ -50,9 +50,14 @@ def make(args):
         relief = np.where(land, np.maximum(heights(grid)[rows, cols], 0), 0)
         render(path, relief, tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION,
                sun_elevation=46, sun_intensity=.105, sky_strength=.23)
-    page, left, wide = lay_map(Image.open(path).convert("RGB"), land, tf)
-    draw_table(page, left + wide + page.inch(.2), table, known)
-    draw_key(page, left + round(wide * .46), page.top + page.inch(.1))
+    page = lay_map(Image.open(path).convert("RGB"), land, tf)
+    draw_table(page, page.image.width - page.margin - page.inch(6.95), page.inch(11.6), table, known)
+    draw_key(page, page.left + page.inch(7.95), page.top)
+    corner = page.left, page.line - page.inch(6.1)
+    heading(page, *corner, "Every square kilometer, near those most like it", .25)
+    groups, _ = kept_groups()
+    draw_likeness(page, corner[0], corner[1] + page.inch(.4), 5.4, likeness("california")[0],
+                  table[groups[groups >= 0]], .009)
     save_print(page.finish(CREDIT), args.output_dir / "ecoregions_california.png")
 
 
@@ -82,31 +87,31 @@ def heights(grid):
 
 
 def lay_map(image, land, tf):
-    """The page with the state cut out and at its left; also the left edge and width of the map."""
-    tall = INCHES[1] - Page.LINE - KEY - Page.TITLE_BASE - Page.GAP
-    ppi, scale = image.height / tall, image.width / land.shape[1]
+    """The page with the state cut out."""
+    tall, wide = INCHES[1] - Page.LINE - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN
+    ppi, scale = max(image.height / tall, image.width / wide), image.width / land.shape[1]
     image = draw_borders(image, borders(), lambda xy: np.stack(~tf * xy.T, axis=1) * scale, ppi)
     cover = Image.fromarray((255 * ndimage.gaussian_filter(land.astype(np.float32), 1)).astype(np.uint8))
     cover = cover.resize(image.size, Image.BICUBIC).point(lambda v: max(0, min(255, (v - 90) * 3)))
-    sheet = Image.new("RGB", (round(ppi * (INCHES[0] - 2 * Page.MARGIN)), image.height), PAPER)
+    sheet = Image.new("RGB", (round(ppi * wide), image.height), PAPER)
     sheet.paste(image, (0, 0), cover)
     page = Page(INCHES, sheet, "California", (37.2, -119.3), None)
     corner = GRID.tf
     for order, (right, down) in enumerate(REGIONS.values(), 1):
         col, row = ~tf * (corner * (right, down))
         number(page, page.left + col * scale, page.top + row * scale, str(order))
-    return page, page.left, image.width
+    return page
 
 
-def draw_table(page, x, colors, known):
+def draw_table(page, x, bottom, colors, known):
     """A row for every group and a column for every property, most important first."""
     inch, shares = page.inch, list(known["properties"].values())
     profiles = np.array(known["profiles"])
-    left, right, top = x + inch(1.62), page.image.width - page.margin, page.top + inch(.5)
-    column, gap = (right - left) / len(shares), inch(.09)
+    left, right, top = x + inch(1.6), page.image.width - page.margin, page.top + inch(.5)
+    column, gap = (right - left) / len(shares), inch(.07)
     bar, scale = column * .86, 4
-    row = (page.line - inch(KEY) - top - gap * (len(FAMILIES) - 1)) / len(colors)
-    canvas, pen = smooth_canvas((right - left, page.line - inch(.3) - top), scale)
+    row = (bottom - top - gap * (len(FAMILIES) - 1)) / len(colors)
+    canvas, pen = smooth_canvas((right - left, bottom + inch(.1) - top), scale)
     y = 0.0
     for name, groups in zip(FAMILIES, known["families"].values()):
         foot = y + row * len(groups)
@@ -126,28 +131,28 @@ def draw_table(page, x, colors, known):
         y += gap
     lay(page, canvas, (left, top), scale)
     for i, (name, share) in enumerate(known["properties"].items()):
-        page.draw.multiline_text((left + i * column, top - inch(.08)), PROPERTIES[name], font=page.type(.158, 450),
+        page.draw.multiline_text((left + i * column, top - inch(.08)), PROPERTIES[name], font=page.type(.143, 450),
                                  fill=ink(share, shares), anchor="ld", spacing=-inch(.02))
 
 
 def draw_key(page, x, y):
     """How to read it all, in the corner that Nevada leaves."""
     inch, draw = page.inch, page.draw
-    heading(page, x, y, "Colors: 186 kinds of place, found in the data", .3)
-    note(page, x, y + inch(.5), "Each is a row in the table. Rows run in families, wettest to driest.\n"
-                                "Columns run from the most important to the least.", .185, "la", spacing=inch(.02))
-    long, thick, top, gray = inch(2.1), inch(.22), y + inch(1.2), (120, 124, 140)
+    heading(page, x, y, "Colors: 186 kinds of place,\nfound in the data")
+    note(page, x, y + inch(.78), "Each is a row in the table.\nRows run in families, wettest to driest.\n"
+                                 "Columns run from the most important\nto the least.", .185, "la", spacing=inch(.02))
+    long, thick, top, gray = inch(1.7), inch(.2), y + inch(1.9), (120, 124, 140)
     for part, color in ((1, (240, 239, 233)), (.74, pale(gray)), (.55, gray)):
         draw.rectangle([x, top, x + long * part, top + thick], fill=color)
     note(page, x, top + thick + inch(.07), "least", .185)
     note(page, x + long, top + thick + inch(.07), "most", .185, "rt")
-    note(page, x + long + inch(.25), top + thick / 2,
-         "solid: typical, pale: how far it varies\ndarker name: more important", .185, "lm", spacing=inch(.01))
-    heading(page, x, y + inch(2.25), "Lines: ecoregions, as scientists draw them", .3)
+    note(page, x + long + inch(.2), top + thick / 2,
+         "solid: typical\npale: how far it varies", .185, "lm", spacing=inch(.01))
+    heading(page, x, y + inch(2.75), "Lines: ecoregions,\nas scientists draw them")
     for i, words in enumerate(("13 broad", "180 fine")):
-        line_sample(page, x + inch(2) * i, y + inch(2.87), inch(.65), broad=i == 0)
-        note(page, x + inch(2) * i + inch(.78), y + inch(2.87), words, .2, "lm", INK)
+        line_sample(page, x + inch(1.9) * i, y + inch(3.65), inch(.65), broad=i == 0)
+        note(page, x + inch(1.9) * i + inch(.78), y + inch(3.65), words, .2, "lm", INK)
     for i, name in enumerate(REGIONS):
-        left, line = x + inch((0, 2.3, 4.95)[i // 5]), y + inch(3.3 + .27 * (i % 5))
-        note(page, left + inch(.2), line, str(i + 1), .2, "rm", INK)
-        note(page, left + inch(.3), line, name, .2, "lm", INK)
+        line = y + inch(4.0 + .225 * i)
+        note(page, x + inch(.2), line, str(i + 1), .2, "rm", INK)
+        note(page, x + inch(.3), line, name, .2, "lm", INK)

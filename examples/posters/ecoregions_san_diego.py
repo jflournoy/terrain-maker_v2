@@ -7,21 +7,22 @@ from PIL import Image, ImageDraw
 from pyproj import Transformer
 from scipy import ndimage
 
-from ecoregions import (borders, draw_borders, ecoregions, facts, heading, ink, kept_groups, lay, line_sample, note,
-                        number, pale, rain_and_august, region_names, render, shades, smooth_canvas, soft_majority,
-                        to_rgb)
+from ecoregions import (borders, draw_borders, draw_likeness, ecoregions, facts, heading, ink, kept_groups, lay,
+                        likeness, line_sample, note, number, pale, rain_and_august, region_names, render, shades,
+                        smooth_canvas, soft_majority, to_rgb)
 from kinds_of_place import CRS, FOLDER, SOIL, climate, filled, greenness, soil
-from poster_style import INK, MUTED, Page, save_print
+from poster_style import INK, MUTED, PAPER, Page, save_print
 from region import SAN_DIEGO, UTM, elevation, flat, north_of_border, overture, utm
 from terrain_maker.terrain.overture import project_shapes
 
-VIEW = (32.50, -117.80, 33.74, -115.70)      # south, west, north, east
+VIEW = (32.50, -117.60, 33.74, -115.70)      # south, west, north, east
 BBOX = (32.40, -117.90, 33.84, -115.60)
 INCHES = (20, 24)
 CELL, COARSE = 60.0, 150.0                   # metres: of the map, and of the grid that groups are worked out on
 EXAGGERATION = 9.0
 SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), .62
 LAKE_M2, LEAST_KM2 = 1.5e5, 20               # lakes and groups smaller than this are left out
+CORNER = (2.75, 3.4)                         # inches of ocean given to the dots
 ABROAD = (.80, .79, .77)
 CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares by climate, soil, rock, terrain and "
           "plants. Climate: PRISM 1991-2020. Soil: SoilGrids 2.0. Plants: ESA WorldCover. "
@@ -76,6 +77,7 @@ def make(args):
     mark_regions(page, table)
     draw_regions(page, y, table, colors)
     draw_charts(page, page.left + page.inch(10.95), y, colors)
+    draw_squares(page, groups, dry, coarse, colors)
     save_print(page.finish(CREDIT), args.output_dir / "ecoregions_san_diego.png")
 
 
@@ -102,7 +104,7 @@ def waters():
 
 def coarse_map():
     """Group and Level IV ecoregion of every COARSE cell, and where there is land that no lake covers."""
-    path = FOLDER / f"groups_{COARSE:g}m.npz"
+    path = FOLDER / f"groups_{COARSE:g}m_{'_'.join(map(str, VIEW))}.npz"
     if not path.exists():
         grid, rows, cols = view(COARSE)
         heights = elevation(BBOX, COARSE, FOLDER / f"dem_{COARSE:g}m.tif", zoom=12)[0][rows, cols]
@@ -207,6 +209,23 @@ def lay_map(image, grid):
     return page
 
 
+def draw_squares(page, groups, dry, grid, colors):
+    """The square kilometres of the map as dots, like ones together, on a corner cut out of the ocean."""
+    kept, tf = kept_groups()
+    places, squares = likeness("san_diego")
+    rows, cols = (at[squares] for at in np.nonzero(kept >= 0))
+    at = Transformer.from_crs(CRS, UTM, always_xy=True).transform(*(tf * (cols + .5, rows + .5)))
+    down, across, inside = grid.locate(*at)
+    if not inside.all() or not dry[down, across].all():
+        raise ValueError("The squares that UMAP laid out are not those of the map; see kinds_of_place.py")
+    inks = np.array([colors[group] for group in groups[down, across]])
+    wide, tall, inch = *CORNER, page.inch
+    x, y = page.left, page.bottom - inch(tall)
+    page.draw.rectangle([x, y, x + inch(wide), page.bottom], fill=PAPER)
+    heading(page, x, y + inch(.16), "Every square kilometer,\nnear those most like it", .22)
+    draw_likeness(page, x, page.bottom - inch(wide - .12), wide - .12, places, inks, .017)
+
+
 def mark_regions(page, table):
     wide, tall = page.image.width - 2 * page.margin, page.bottom - page.top
     for order, record in enumerate(table, 1):
@@ -250,7 +269,7 @@ def draw_charts(page, x, y, colors):
     heading(page, x, y, "Colors: kinds of place, found in the data")
     top = y + inch(.55)
     column, row, scale = (right - x) / 6, (page.line - inch(.3) - top) / 4, 4
-    radius = min(column * .44, row * .36)
+    radius = min(column * .44, row * .32)
     canvas, pen = smooth_canvas((right - x + inch(.4), row * 4), scale)
     corner = np.array([x - inch(.1), top])
 
@@ -263,11 +282,11 @@ def draw_charts(page, x, y, colors):
             center = x + column * (j + .5), top + row * i + radius + inch(.05)
             radar(center, radius, known["profiles"][str(group)], to_rgb(colors[group]))
             names.append((center, name))
-    middle, size = (x + column * 5.08, top + row * 2.8), column * .42
+    middle, size = (x + column * 5.08, top + row * 2.68), column * .4
     radar(middle, size, known["whole"], (158, 160, 172))
     lay(page, canvas, corner, scale)
     for center, name in names:
-        page.draw.multiline_text((center[0], center[1] + radius + inch(.06)), name, font=page.type(.2, 430, True),
+        page.draw.multiline_text((center[0], center[1] + radius + inch(.06)), name, font=page.type(.18, 430, True),
                                  fill=INK, anchor="ma", align="center", spacing=-inch(.02))
     shares = list(known["properties"].values())
     for (name, share), angle in zip(known["properties"].items(), spokes(len(shares))):

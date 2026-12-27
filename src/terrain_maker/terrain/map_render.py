@@ -125,6 +125,12 @@ class ViewImage:
         self.size = tuple(int(v) for v in size)
         self._from_lonlat = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
 
+    @classmethod
+    def from_map(cls, image: MapImage):
+        """The same for a map seen from straight above, on which heights move nothing."""
+        (xu, xv), (yu, yv), (u, v) = image.matrix
+        return cls([[xu, yu, 0, u], [xv, yv, 0, v], [0, 0, 0, 1]], image.crs, image.size)
+
     def xyz(self, x, y, height) -> np.ndarray:
         """Pixels of projected coordinates and heights; NaN behind the camera."""
         x, y, height = np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in (x, y, height)))

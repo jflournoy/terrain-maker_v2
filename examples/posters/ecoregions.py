@@ -20,11 +20,12 @@ from PIL import Image, ImageDraw
 from rasterio.features import rasterize
 from scipy import ndimage
 
-from kinds_of_place import CRS, EPA, FACTS, FOLDER, KEPT, climate, fetched
+from kinds_of_place import CRS, EPA, FACTS, FOLDER, KEPT, SHEET, climate, fetched
 from poster_style import INK, MUTED, PAPER, poster_parser
 from terrain_maker.terrain.map_render import render_map, terrain_from_grid
 
 SAMPLE = np.linspace(0, 1, 120)
+STRAYS = .2                                                   # percent of the dots cut on each side
 CASING = (30, 28, 36)
 FINE_INCHES, BROAD_INCHES = (.0195, .0095), (.044, .028)      # widths of the dark edge and of the white line
 FINE_OPACITY, BROAD_OPACITY = (.30, .88), (.42, .96)
@@ -49,6 +50,14 @@ def kept_groups():
     with rasterio.open(KEPT) as source:
         groups = source.read(1).astype(int)
         return np.where(groups == source.nodata, -1, groups), source.transform
+
+
+def likeness(area):
+    """Where UMAP puts the square kilometres of "california" or "san_diego", and which of kept_groups() they are."""
+    with np.load(SHEET) as kept:
+        if area == "san_diego":
+            return kept["san_diego"].astype(float), kept["san_diego_squares"]
+        return kept["places"].astype(float), np.arange(len(kept["places"]))
 
 
 def shades(families, scales):
@@ -188,8 +197,24 @@ def lay(page, canvas, at, scale=4):
                      (round(at[0]), round(at[1])))
 
 
+def draw_likeness(page, x, y, size, places, colors, dot):
+    """The squares as dots, like ones together, in a box of size inches; dot is their width. A few strays are cut."""
+    low, high = np.percentile(places, [STRAYS, 100 - STRAYS], axis=0)
+    inside = ((places >= low) & (places <= high)).all(axis=1)
+    order = np.random.default_rng(0).permutation(np.nonzero(inside)[0])          # so that no color lies on top
+    scale, side = 2, page.inch(size)
+    fit = (side - 2 * page.inch(dot)) * scale / (high - low).max()
+    at = (places - (low + high) / 2) * fit * (1, -1) + side * scale / 2
+    at, radius = np.round(at * 16).astype(int).tolist(), round(page.inch(dot * 10) / 10 * scale * 8)
+    canvas, inks = np.full((side * scale, side * scale, 3), PAPER, np.uint8), (255 * colors).astype(int).tolist()
+    for i in order:
+        cv2.circle(canvas, at[i], radius, inks[i], -1, cv2.LINE_AA, 4)
+    lay(page, Image.fromarray(canvas), (x, y), scale)
+
+
 def heading(page, x, y, words, size=.28):
-    page.draw.text((x, y), words, font=page.type(size, 450, True), fill=INK, anchor="lt")
+    page.draw.multiline_text((x, y), words, font=page.type(size, 450, True), fill=INK, anchor="la",
+                             spacing=-page.inch(.03))
 
 
 def note(page, x, y, words, size=.18, anchor="lt", color=MUTED, **options):

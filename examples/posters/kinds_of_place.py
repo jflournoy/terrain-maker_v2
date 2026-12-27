@@ -7,8 +7,10 @@ network. Then a few of the numbers are picked, the ones that together tell the g
     python examples/posters/kinds_of_place.py data/ecoregions/clusters.tif
 
 This needs umap-learn, igraph and scikit-learn. The groups that the posters show are kept beside this file, in
-kinds_of_place.tif and .json. A new run finds much the same groups but numbers them anew, and the names in the
-posters go with the numbers kept here.
+kinds_of_place.tif and .json. Where UMAP puts each square on a flat sheet is in kinds_of_place_umap.npz. A new run
+finds much the same groups but numbers them anew, and the names in the posters go with the numbers kept here. The
+sheet for San Diego was laid out from its own squares alone, which lie far apart on the state's, with 60 neighbors
+and a min_dist of .5.
 """
 
 import argparse
@@ -37,6 +39,7 @@ from terrain_maker.terrain.water_bodies import query_arcgis_layer
 FOLDER = DATA / "ecoregions"
 KEPT = Path(__file__).with_suffix(".tif")
 FACTS = Path(__file__).with_suffix(".json")
+SHEET = Path(__file__).with_name("kinds_of_place_umap.npz")
 CRS = "EPSG:3310"                          # California Albers, where a square kilometre is one
 GRID = Grid(from_origin(-376000, 452000, 1000, 1000), (1060, 918))
 BBOX = (32.3, -124.7, 42.2, -113.9)        # south, west, north, east
@@ -62,12 +65,12 @@ ROCKS = [("water", None), ("ice", None), ("unconsolidated", 0), ("serpentinite",
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("path", type=Path, help="GeoTIFF for the groups; what tells them apart goes beside it, as .json")
+    parser.add_argument("path", type=Path, help="GeoTIFF for the groups; what tells them apart goes beside it")
     path = parser.parse_args().path
     land = rasterize(gpd.read_file(next(fetched(EPA).glob("*.shp"))).to_crs(CRS).geometry, GRID.shape,
                      transform=GRID.tf).astype(bool)
     names, themes, table = features(land)
-    groups = communities(table)
+    groups, places = communities(table)
     picked, share = tell_apart(table, groups, PROPERTIES)
     order = np.argsort(share)[::-1]
     picked, share = [picked[i] for i in order], share[order]
@@ -78,6 +81,8 @@ def main():
     with rasterio.open(path, "w", driver="GTiff", height=land.shape[0], width=land.shape[1], count=1, dtype="uint8",
                        nodata=255, crs=CRS, transform=GRID.tf, compress="deflate") as target:
         target.write(kept, 1)
+    places = (places - places.min(axis=0)) / np.ptp(places, axis=0).max()
+    np.savez_compressed(path.with_name(f"{path.stem}_umap.npz"), places=np.round(8000 * places).astype(np.uint16))
     path.with_suffix(".json").write_text(json.dumps({
         "properties": {names[i]: round(s, 3) for i, s in zip(picked, share)},
         "profiles": np.stack([middle, high], axis=1).round(3).tolist()}))
@@ -205,16 +210,17 @@ def kind_of_rock(name):
 
 
 def communities(table):
-    """A group for every row, 0 for the largest."""
+    """A group for every row, 0 for the largest, and its place on a flat sheet where like rows lie together."""
     import igraph
     from scipy.sparse import triu
     from umap import UMAP
 
-    network = triu(UMAP(n_neighbors=NEIGHBORS, transform_mode="graph").fit(table).graph_).tocoo()
+    model = UMAP(n_neighbors=NEIGHBORS, min_dist=.05, init="pca").fit(table)
+    network = triu(model.graph_).tocoo()
     graph = igraph.Graph(n=len(table), edges=np.stack([network.row, network.col], axis=1))
     found = np.array(graph.community_leiden("modularity", weights=network.data.tolist(), resolution=RESOLUTION,
                                             n_iterations=3).membership)
-    return np.argsort(np.argsort(-np.bincount(found)))[found]
+    return np.argsort(np.argsort(-np.bincount(found)))[found], model.embedding_
 
 
 def tell_apart(table, groups, count):

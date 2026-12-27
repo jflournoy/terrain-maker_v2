@@ -10,6 +10,7 @@ where today's shore runs through the water of that time.
     python examples/posters/city_1953.py
     python examples/posters/city_1953.py --width 1000 --cell 26 --samples 8
     python examples/posters/city_1953.py --compose-only
+    python examples/posters/city_1953.py --overhead
 """
 
 import json
@@ -26,11 +27,12 @@ from poster_style import poster_parser, save_print
 from region import UTM, Grid, lonlat, utm
 from scans import scan
 from terrain_maker.terrain.color_mapping import paint
-from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import ViewImage, render_map, render_perspective, terrain_from_grid
 from terrain_maker.terrain.road_styling import grade_roads, resample_line, stylize_network
 from terrain_maker.terrain.scanned_maps import Sheet, load_sheets, split_tint
 
 VIEW = (32.535, -117.315, 32.9975, -116.880)      # the border to Poway, the ocean to El Cajon
+OVERHEAD = (VIEW[0], -117.352, *VIEW[2:])      # from straight above, with more of the ocean to fill the page
 BBOX = (32.50, -117.38, 33.02, -116.84)
 EXAGGERATION = 5.0             # more than 1904's, as this view is from higher up, which flattens the hills
 CREDIT = ("USGS survey, 1952\N{EN DASH}55. Rose: built up. The dark outline is today's shore. Population: 1950 census. "
@@ -71,12 +73,13 @@ def main():
     parser.add_argument("--routes", type=Path,
                         help="JSON list of routes to draw as roads, each a list of [latitude, longitude]; "
                              "put one that others branch from before them")
+    parser.add_argument("--overhead", action="store_true", help="look straight down, without perspective")
     args = parser.parse_args()
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
     routes = json.loads(args.routes.read_text()) if args.routes else []
-    dem, grid = view_ground(args.cell, VIEW, BBOX, "dem_1953")
+    dem, grid = view_ground(args.cell, OVERHEAD if args.overhead else VIEW, BBOX, "dem_1953")
     lights = [(lat, lon, *height_at(lat, lon, dem, grid), size) for lat, lon, size in args.light]
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
                    "1953, pop. 334,400", CREDIT, darkest=24,
@@ -103,7 +106,7 @@ def as_roads(routes, dem, grid):
 
 
 def render(path, args):
-    dem, grid = view_ground(args.cell, VIEW, BBOX, "dem_1953")
+    dem, grid = view_ground(args.cell, OVERHEAD if args.overhead else VIEW, BBOX, "dem_1953")
     lines, tints = survey_on(grid)
     empty = np.isnan(lines).any(axis=2)
     if (empty & (dem > 5)).any():
@@ -127,11 +130,16 @@ def render(path, args):
               "shore": shore_line(made, water, args.cell), "road": np.zeros(dem.shape, np.float32)}
     layers = {name: layer.astype(np.float32) for name, layer in layers.items()}
     terrain = terrain_from_grid(dem, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * dem.size))
+    light = dict(samples=args.samples, sun_elevation=36, sun_azimuth=305, exaggeration=EXAGGERATION)
+    if args.overhead:
+        image = render_map(terrain, path, args.width, round(args.width * dem.shape[0] / dem.shape[1]),
+                           sun_intensity=.10, sky_strength=.17, **light)
+        ViewImage.from_map(image).save(path.with_suffix(".view.json"))
+        return
     (x0, y0), (x1, y1) = utm(*VIEW[:2]), utm(*VIEW[2:])
     render_perspective(terrain, path, args.width, round(args.width * 1.25), look_at=((x0 + x1) / 2, (y0 + y1) / 2),
-                       pitch=69, distance=2.5 * grid.shape[0] * grid.cell, focal_length=74, exaggeration=EXAGGERATION,
-                       samples=args.samples, sun_elevation=36, sun_azimuth=305, sun_intensity=.10, sky_strength=.17,
-                       boundary_extension=True)
+                       pitch=69, distance=2.5 * grid.shape[0] * grid.cell, focal_length=74, sun_intensity=.10,
+                       sky_strength=.17, boundary_extension=True, **light)
 
 
 def survey_on(grid):
