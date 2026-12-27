@@ -79,7 +79,7 @@ def main():
     if not args.compose_only:
         rgb = lay_dots(map_colors(grid, wet, great, seasons), grid)
         heights = level(tile_dem(BBOX, HEIGHT_ZOOM, CRS, CELL, TILE_CACHE, path=FOLDER / "dem.tif"), grid)
-        heights = flat(heights, wet)
+        heights = level_dots(flat(heights, wet), grid)
         layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
         terrain = terrain_from_grid(heights - heights.min(), grid.tf, CRS, colors, layers,
                                     target_vertices=int(1.05 * heights.size))
@@ -254,14 +254,35 @@ def reach(grid):
 
 def lay_dots(rgb, grid):
     """The colors with a dot on Detroit and on each ski place: the more trails, the larger."""
+    spots, across, rim = dots(grid)
+    rgb = paint(rgb, grid.lines(spots, across + 2 * rim), np.array(DARK) / 255)
+    return paint(rgb, grid.lines(spots, across), (1, 1, 1))
+
+
+def level_dots(heights, grid):
+    """The ground with a level pad under each dot, as high as the ground there gets, so that dots stay round and lit."""
+    spots, across, rim = dots(grid)
+    out = heights.copy()
+    for (x, y), wide in zip((spot[0] for spot in spots), across + 2 * rim):
+        row, col, inside = grid.locate(x, y)
+        r = int(np.ceil(wide / 2 / grid.cell))
+        if inside:
+            near = tuple(slice(max(0, at - r), min(n, at + r + 1)) for at, n in zip((row, col), grid.shape))
+            down, right = np.mgrid[near]
+            pad = np.hypot(down - row, right - col) <= wide / 2 / grid.cell + .5
+            out[near][pad] = heights[near][pad].max()
+    return out
+
+
+def dots(grid):
+    """Where the dots of ski_places() lie on a grid, how wide they are, and how wide their rims, in metres."""
     inch = grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN)
     to_map = Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform
     places = ski_places()
     spots = [np.repeat([to_map(lon, lat)], 2, axis=0) for _, lat, lon, _, _ in places]
     across = np.array([2 * inch * (.075 if trails is None else .028 + .007 * np.log(trails))
                        for *_, trails, _ in places])
-    rgb = paint(rgb, grid.lines(spots, across + .032 * inch), np.array(DARK) / 255)
-    return paint(rgb, grid.lines(spots, across), (1, 1, 1))
+    return spots, across, .016 * inch
 
 
 def ski_places():

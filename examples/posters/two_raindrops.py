@@ -21,10 +21,12 @@ from region import UTM, Grid, lonlat
 from runoff import Runoff
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
+from terrain_maker.terrain.road_styling import grade_roads
 from terrain_maker.terrain.visualization.flow_lines import flow_lines
 
 CREST = (32.87, -116.42)     # near Mount Laguna
 EXAGGERATION = 6.6
+TRIM = 0.07                  # share of the view left off in the north, so that the map fills the page
 FINER = 1.5                  # cells of the mesh to one of the runoff, so that thin streams stay sharp
 MIN_KM2 = 0.7                # the smallest streams drawn
 FAR_KM = 160.0               # where the color ramps end
@@ -46,7 +48,8 @@ def main():
     routes = [ndimage.gaussian_filter1d(route, 1.6, axis=0, mode="nearest") for route in routes]
     if not args.compose_only:
         render(path, runoff, routes, args)
-    (picture, corner), ground = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
+    picture, corner = cut_out(Image.open(path), threshold=30)      # the sea is dark
+    ground = OverheadImage.load(path.with_suffix(".overhead.npz"))
     routes = [ground.xy(*route.T) for route in routes]
     save_print(compose(picture, corner, routes, lengths, landing), args.output_dir / "two_raindrops.png")
 
@@ -54,27 +57,35 @@ def main():
 def render(path, runoff, routes, args):
     """Plain gray relief with the streams and the two routes painted on it."""
     rows, cols = runoff.view()
+    rows = slice(rows.start + round(TRIM * (rows.stop - rows.start)), rows.stop)
     part = runoff.grid.window(rows, cols)
     grid = Grid(part.tf * Affine.scale(1 / FINER), tuple(int(n * FINER) for n in part.shape))
     row, col = ((np.arange(n) + 0.5) / FINER - 0.5 for n in grid.shape)
     at = np.meshgrid(row, col, indexing="ij")
-    surface = ndimage.map_coordinates(np.where(runoff.pacific, 0, runoff.dem)[rows, cols], at, order=1, mode="nearest")
+    wide = grid.shape[1] * grid.cell
+    # The routes get beds as wide as their edges, so that no gorge hides them
+    bedded = grade_roads(np.where(runoff.pacific, 0, runoff.dem), runoff.grid.tf, routes, width_m=wide / 246,
+                         shoulder_m=wide / 246, max_cut_m=200)
+    surface = ndimage.map_coordinates(bedded[rows, cols], at, order=1, mode="nearest")
     water = ndimage.map_coordinates(runoff.water[rows, cols].astype(np.float32), at, order=1, mode="nearest")
     streams, colors = stream_paint(runoff, grid)
-    wide = grid.shape[1] * grid.cell
+    start = [routes[0][[0, 0]]]
     layers = {"water": water, "streams": streams, **dict(zip(("red", "green", "blue"), np.moveaxis(colors, 2, 0))),
-              "edge": grid.lines(routes, wide / 246), "route": grid.lines(routes, wide / 533)}
+              "edge": grid.lines(routes, wide / 246),
+              "route": np.maximum(grid.lines(routes, wide / 460), grid.lines(start, wide / 135)),
+              "rim": grid.lines(start, wide / 95)}
     terrain = terrain_from_grid(surface, grid.tf, UTM, relief_colors, layers, target_vertices=int(1.05 * surface.size))
-    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=32,
-                    sun_azimuth=315, sun_intensity=0.2, sky_strength=0.2)
+    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=50,
+                    sun_azimuth=315, sun_intensity=0.115, sky_strength=0.24)
 
 
-def relief_colors(z, water, streams, red, green, blue, edge, route):
+def relief_colors(z, water, streams, red, green, blue, edge, route, rim):
     """Gray land, a little lighter with height, and what runs over it."""
     rgb = np.array([0.30, 0.31, 0.32]) + 0.14 * np.clip(z / 2600, 0, 1)[..., None]
     rgb = paint(rgb, water, (0.07, 0.10, 0.14))
     rgb = paint(rgb, streams, np.stack([red, green, blue], axis=-1))
-    rgb = paint(paint(rgb, edge, np.array(NIGHT) / 255, 0.47), route, np.array(WHITE) / 255, 0.92)
+    rgb = paint(paint(rgb, edge, np.array(NIGHT) / 255, 0.47), rim, np.array(NIGHT) / 255)
+    rgb = paint(rgb, route, np.array(WHITE) / 255, 0.92)
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
@@ -122,9 +133,6 @@ def stream_paint(runoff, grid):
 def compose(picture, corner, routes, lengths, where):
     page = Page((24, 20), picture, "Two Raindrops", where, TODAY, below=Page.KEY_ROOM, corner=corner)
     px, pen = page.px, page.draw
-    x, y = routes[0][0] + page.origin
-    r = px(3.8)
-    pen.ellipse([x - r, y - r, x + r, y + r], fill="white", outline=NIGHT, width=px(1.2))
     # How far along each route its label stands, and the offset that keeps it clear of the line
     spots = ((0.40, (px(10), 0), "the Pacific"), (0.26, (0, -px(18)), "the Salton Sea"))
     for route, km, (along, offset, sea) in zip(routes, lengths, spots):

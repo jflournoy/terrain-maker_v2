@@ -49,7 +49,7 @@ LAND = LinearSegmentedColormap.from_list("land", [
     (0.36, (0.90, 0.62, 0.27)),    # amber: today's sea level
     (0.46, (0.82, 0.72, 0.48)),    # coastal mesas
     (0.72, (0.87, 0.81, 0.65)),    # foothills
-    (1.00, (0.95, 0.93, 0.88))])   # granite peaks
+    (1.00, (0.89, 0.86, 0.80))])   # granite peaks
 SHORE, LAND_TOP_M = 0.36, 1600.0
 SEA = LinearSegmentedColormap.from_list("sea", [(0.05, 0.12, 0.24), (0.16, 0.34, 0.52)])
 SEA_FLOOR_M = -1000.0              # where the sea is darkest
@@ -186,7 +186,7 @@ def crossing(z, level):
 
 def compose(path, title, when, words, places=PLACES):
     """The page of a render of the coast, with its charts, still without its credit."""
-    picture, corner = cut_out(Image.open(path), threshold=24)      # the sea is dark
+    picture, corner = cut_out(Image.open(path), threshold=45)      # the sea is dark
     ground = OverheadImage.load(path.with_suffix(".overhead.npz"))
     page = Page(PRINT, picture, title, SAN_DIEGO, when, words, below=CHARTS, corner=corner, back=BACK)
     label_places(page, ground, places)
