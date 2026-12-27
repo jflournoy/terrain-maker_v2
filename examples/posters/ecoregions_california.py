@@ -18,7 +18,7 @@ from terrain_maker.terrain.map_render import OverheadImage, cut_out
 INCHES, FOOT = (20, 24), .2          # FOOT is the room under the map
 TALL, WIDE = INCHES[1] - Page.FLOOR - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN     # of the map
 SPLIT, SMOOTH, EDGE = 4, 2.2, 8      # cells of the map in a kilometre; blur of the groups; cells around the state
-EXAGGERATION = 10.0
+EXAGGERATION, DISTANCE = 10.0, .25      # DISTANCE in lengths of the state: near, so that the ranges lean out
 CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares by climate, soil, rock, terrain and "
           "plants. Climate: PRISM 1991-2020. Soil: SoilGrids 2.0. Rock: USGS. Plants: ESA WorldCover. "
           "Heights: USGS 3DEP and others.")
@@ -52,7 +52,7 @@ def make(args):
         inch = max(land.shape[0] / TALL, land.shape[1] / WIDE) * part.cell
         rgb = lay_borders(table[groups_on_map(grid.shape)[rows, cols]], part, borders(), inch)
         relief = np.where(land, np.maximum(heights(grid)[rows, cols], 0), np.nan)
-        render(path, relief, part.tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION,
+        render(path, relief, part.tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION, distance=DISTANCE,
                sun_elevation=46, sun_intensity=.092, sky_strength=.20)
     page = lay_map(path)
     draw_table(page, page.image.width - page.margin - page.inch(6.95), page.inch(11.6), table, known)
