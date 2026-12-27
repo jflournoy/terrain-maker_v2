@@ -251,3 +251,15 @@ def test_lakes_lie_flat_at_their_shore():
     level = flat(heights, lakes)
     assert set(level[lakes]) == {50.0}
     assert set(level[~lakes]) == {100.0}
+
+
+def test_little_snow_sinks_the_sledding_score_and_the_worst_land_is_darkest():
+    for needed in ("bpy", "h5py", "geopandas"):
+        pytest.importorskip(needed)
+    from sledding import GREAT, scale, snow_score
+
+    scores = snow_score(np.array([0, 10, 30, 60, 120]))
+    assert scores[0] == scores[1] == 0
+    assert (np.diff(scores[1:]) > 0).all()
+    brightness = scale(GREAT * np.linspace(0, 1, 20)).sum(axis=1)
+    assert (np.diff(brightness) > 0).all()

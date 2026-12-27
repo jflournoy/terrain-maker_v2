@@ -1,8 +1,7 @@
-"""Sledding in Michigan: the hills, in the color of how long the snow stays on them.
+"""Sledding in Michigan: how good each place is for a sled, by the library's sledding score.
 
-Hills steep enough to slide on are colored by their months of snow, the brighter the longer; flat land is gray. How
-steep is best is the library's sledding score, taken on slopes 27 metres long. The snow is NOAA's model of 43 winters,
-held against 100 weather stations.
+The score is snow times slope times how long the snow stays, so that failing at any one of them sinks it. It is taken
+winter by winter, for 43 winters of NOAA's snow model, held against 100 weather stations; slopes are 27 metres long.
 
     python examples/posters/sledding.py
 """
@@ -29,7 +28,7 @@ from terrain_maker.snow.water_model import snow_days
 from terrain_maker.terrain.elevation_tiles import TILE_CRS, TILE_PX, bbox_tiles, fetch_tile, tile_dem
 from terrain_maker.terrain.map_render import render_map, terrain_from_grid
 from terrain_maker.terrain.overture import download_overture, project_shapes
-from terrain_maker.terrain.scoring import trapezoid_score
+from terrain_maker.terrain.scoring import compute_sledding_score, trapezoid_score
 
 FOLDER = DATA / "michigan_sledding"
 CRS = "EPSG:3078"                              # Michigan's own projection
@@ -41,12 +40,13 @@ CREDIT = ("Snow: NOAA National Water Model 3.0, held against 100 weather station
           "Hills: USGS 3DEP. Depths: NOAA lake forecasts. Shores: Overture Maps.")
 
 WINTERS = range(1980, 2023)
-MODEL_SNOW_M = .05        # as many days as the stations, of all 43 winters, had 4 inches on the ground
+MODEL_SNOW_M, SNOW_IN = .05, 4.0       # as many days as the stations, of all 43 winters, had 4 inches on the ground
 SLOPE = (1, 6, 12, 20)    # degrees: too flat, best from here, best to here, too steep; as in compute_sledding_score
+BEST_SLOPE, PLAIN_M = 9.0, 3.0         # degrees; and a roughness that earns no bonus, as none is measured
 SLOPE_ZOOM, BLOCK = 12, 8              # tiles with pixels of 27 m, and how many of them make a cell
-HILL_BLUR_M, HILLY = 450.0, .10        # how far a hill reaches, and the sledding score from which land is a hill
-MONTH, STEPS = 30, 5                   # days in a step of color, and how many steps; the last is open
-LAND_SCALE, FLAT = ("magma", .20, .93), (.83, .825, .84)
+HILL_BLUR_M = 400.0
+GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
+LAND_SCALE = ("magma", .16, .97)
 DEPTHS_M, LAKE_MAKO = (0, 25, 100, 250), (.80, .58, .36, .16)
 SMALL_LAKE_M2, GREAT_LAKE_M2 = 4e5, 1e9
 ROOM = 4                               # cells around the state
@@ -81,11 +81,18 @@ def colors(z, red, green, blue):
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
-def scale(days):
-    """The color of so many days of snow, one for each month."""
+def scale(score):
+    """The color of a sledding score."""
     name, start, end = LAND_SCALE
-    place = np.clip(np.asarray(days) // MONTH, 0, STEPS - 1) / (STEPS - 1)
+    place = np.clip(np.asarray(score, float) / GREAT, 0, 1) ** LIFT
     return np.asarray(colormaps[name](start + (end - start) * place))[..., :3]
+
+
+def snow_score(days):
+    """The sledding score that so many days of snow give a hill of the best slope."""
+    months = np.asarray(days, float) / 30
+    same = np.ones_like(months)
+    return compute_sledding_score(SNOW_IN * same, BEST_SLOPE * same, months, PLAIN_M * same)
 
 
 # The map -----------------------------------------------------------------------------------------
@@ -115,19 +122,24 @@ def ground():
 
 def paint(grid, dry, wet, great, seasons):
     """The colors of the map, as RGB from 0 to 1."""
-    days = on_map(np.where(seasons.valid, seasons.days.mean(axis=0), np.nan), seasons.transform, seasons.crs, grid)
-    missing = ~np.isfinite(days) | ~dry
-    days = days[tuple(ndimage.distance_transform_edt(missing, return_distances=False, return_indices=True))]
-    score, tf = hills()
-    score = np.where(dry, np.nan_to_num(on_map(score, tf, TILE_CRS, grid, Resampling.average)), 0)
-    blur = HILL_BLUR_M / grid.cell
-    hilly = ndimage.gaussian_filter(score, blur) / np.maximum(ndimage.gaussian_filter(dry.astype(float), blur), .05)
-    hilly = np.clip((hilly / HILLY - 1) * 4 + .5, 0, 1)[..., None]      # a crisp edge, but not a jagged one
     rgb = np.full((*grid.shape, 3), np.array(PAPER) / 255)
-    rgb[dry] = (scale(ndimage.gaussian_filter(days, 750 / grid.cell)) * hilly + np.array(FLAT) * (1 - hilly))[dry]
+    rgb[dry] = scale(sledding(grid, dry, seasons))[dry]
     rgb[wet] = colormaps["mako"](LAKE_MAKO[1])[:3]
     rgb[great] = colormaps["mako"](np.interp(lake_depths(grid, great)[great], DEPTHS_M, LAKE_MAKO))[:, :3]
     return rgb
+
+
+def sledding(grid, dry, seasons):
+    """The sledding score of the land: of its snow, averaged over the winters, times that of its slopes."""
+    snow = np.where(seasons.valid, snow_score(seasons.days).mean(axis=0), np.nan)
+    snow = on_map(snow, seasons.transform, seasons.crs, grid)
+    missing = ~np.isfinite(snow) | ~dry
+    snow = snow[tuple(ndimage.distance_transform_edt(missing, return_distances=False, return_indices=True))]
+    slope, tf = hills()
+    slope = np.where(dry, np.nan_to_num(on_map(slope, tf, TILE_CRS, grid, Resampling.average)), 0)
+    blur = HILL_BLUR_M / grid.cell
+    slope = ndimage.gaussian_filter(slope, blur) / np.maximum(ndimage.gaussian_filter(dry.astype(float), blur), .05)
+    return ndimage.gaussian_filter(snow, 750 / grid.cell) * slope
 
 
 def on_map(layer, tf, crs, grid, how=Resampling.cubic):
@@ -212,32 +224,29 @@ def lay_map(image, shown):
 
 
 def draw_key(page, x, y):
-    """A swatch for flat land, and one for each month of snow."""
-    inch, wide, tall, gap = page.inch, .72, .34, .3
-    small = page.type(.2)
-    page.draw.text((x, y), "Months with 4 inches of snow on the hills", font=page.type(.25, 430, True), fill=INK,
+    """The scale, from nothing to the best."""
+    inch, wide, tall = page.inch, 3.6, .34
+    strip = np.broadcast_to(scale(GREAT * np.linspace(0, 1, 400) ** (1 / LIFT)), (2, 400, 3))
+    page.draw.text((x, y), "Sledding score: snow and a good slope", font=page.type(.25, 430, True), fill=INK,
                    anchor="lt")
-    top, first = y + inch(.42), x + inch(wide + gap)
-    page.draw.rectangle([x, top, x + inch(wide), top + inch(tall)], fill=tuple(int(255 * v) for v in FLAT))
-    page.draw.text((x + inch(wide / 2), top + inch(tall + .07)), "flat", font=small, fill=INK, anchor="mt")
-    for month in range(STEPS):
-        left = first + inch(wide * month)
-        page.draw.rectangle([left, top, left + inch(wide), top + inch(tall)],
-                            fill=tuple(int(255 * v) for v in scale(month * MONTH)))
-        if month:
-            page.draw.text((left, top + inch(tall + .07)), str(month), font=small, fill=INK, anchor="mt")
+    top = y + inch(.42)
+    swatch = Image.fromarray((255 * strip).astype(np.uint8)).resize((inch(wide), inch(tall)), Image.BICUBIC)
+    page.image.paste(swatch, (round(x), round(top)))
+    small = page.type(.2)
+    page.draw.text((x, top + inch(tall + .07)), "too flat, steep or bare", font=small, fill=INK, anchor="lt")
+    page.draw.text((x + inch(wide), top + inch(tall + .07)), "best", font=small, fill=INK, anchor="rt")
 
 
 def draw_winters(page, x, base, counts):
-    """A bar for each winter, in the color its days have on the map."""
+    """A bar for each winter, as tall as its days with snow."""
     inch, step, tall = page.inch, 4.5 / len(counts), 2.3 / max(counts)
     small, best, worst = page.type(.2), int(np.argmax(counts)), int(np.argmin(counts))
-    page.draw.text((x, base - inch(3.1)), "Every winter is different", font=page.type(.25, 430, True), fill=INK,
-                   anchor="lt")
+    page.draw.text((x, base - inch(3.1)), "Days with 4 inches of snow, each winter", font=page.type(.25, 430, True),
+                   fill=INK, anchor="lt")
     for i, count in enumerate(counts):
         left = x + inch(step * i)
         page.draw.rectangle([left, base - inch(tall * count), left + inch(step * .74), base],
-                            fill=tuple(int(255 * v) for v in scale(count)))
+                            fill=INK if i in (best, worst) else MUTED)
     for i, year in enumerate(WINTERS):
         if i in (0, best, worst, len(counts) - 1):
             words = f"{year}\n{counts[i]:.0f} days" if i in (best, worst) else str(year)

@@ -42,8 +42,8 @@ map of the whole state.
 |:---:|:---:|
 | ![](../../docs/images/posters/ecoregions.jpg)<br>San Diego to the Salton Sea | ![](../../docs/images/posters/ecoregions_california.jpg)<br>California |
 
-[`sledding.py`](sledding.py) shows where to sled in Michigan: the hills, in the color of how many days a winter snow
-lies on them, from NOAA's model of 43 winters.
+[`sledding.py`](sledding.py) shows where to sled in Michigan, by the library's sledding score: snow times
+slope times how long the snow stays, so that failing at any one of them sinks it. The snow is NOAA's model of 43 winters.
 
 ![Sledding in Michigan](../../docs/images/posters/sledding.jpg)
 
