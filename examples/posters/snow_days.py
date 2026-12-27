@@ -61,6 +61,7 @@ HILL_BLUR_M = 400.0
 GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
 DARK = (22, 26, 44)
 SNOW, STRENGTH = (.94, .98, .98), .75          # mako with some of its color taken out, turning to snow at its top
+THIN, FULL = .06, .4                   # winters fade out as the part of the land with snow goes from FULL to THIN
 SKI_PLACES = Path(__file__).with_name("ski_places.csv")
 DEPTHS_M = (0, 25, 100, 250)
 ICE = ("#edf4f6", "#c9d9e5", "#94afc9", "#54759f")            # the lakes, frozen, at those depths
@@ -317,7 +318,8 @@ def draw_winters(page, top, base, share):
     """
     Every winter as a ridge, the first at the back.
 
-    Each day stands as high as the part of the land that has snow, and has its color from the same scale.
+    Each day stands as high as the part of the land that has snow, and has its color from the same scale. It fades into
+    the paper where there is little snow.
     """
     fine, wide = 3, page.image.width - 2 * page.margin
     height, crest, line = (base - top) * fine, page.inch(.2) * fine, page.inch(.008) * fine
@@ -325,14 +327,15 @@ def draw_winters(page, top, base, share):
     up = np.arange(height)[:, None]
     small = page.type(.16)
     for i, winter in enumerate(share):
-        winter = ndimage.gaussian_filter1d(np.where(np.isfinite(winter), winter, winter[-2]), .7)
+        winter = ndimage.gaussian_filter1d(np.where(np.isfinite(winter), winter, winter[-2]), 1.2)
         winter = np.interp(np.linspace(0, len(winter) - 1, wide * fine), np.arange(len(winter)), winter)
         foot = crest + (height - crest) * (i + 1) / len(share)
         ridge = foot - crest * winter
         body = (up >= ridge) & (up < foot)
-        canvas[body] = np.append(np.round(255 * shade(winter)), np.full((len(winter), 1), 255), axis=1)[
-            np.nonzero(body)[1]]
-        canvas[(up >= ridge) & (up < ridge + line)] = (*DARK, 255)
+        clear = np.round(255 * np.clip((winter - THIN) / (FULL - THIN), 0, 1) ** 1.5)
+        canvas[body] = np.column_stack([np.round(255 * shade(winter)), clear])[np.nonzero(body)[1]]
+        crest_line = (up >= ridge) & (up < ridge + line)
+        canvas[crest_line] = np.column_stack([np.tile(DARK, (len(winter), 1)), clear])[np.nonzero(crest_line)[1]]
         if i in (0, len(share) - 1):
             page.draw.text((page.left - page.inch(.08), top + (foot / fine)), str(WINTERS[i]), font=small, fill=MUTED,
                            anchor="rs")
