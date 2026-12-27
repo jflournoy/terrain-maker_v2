@@ -16,6 +16,7 @@ from region import SAN_DIEGO, UTM, elevation, flat, north_of_border, overture, u
 from seafloor import seafloor
 from terrain_maker.terrain.map_render import OverheadImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
+from terrain_maker.terrain.water import toward_middle
 
 VIEW = (32.50, -117.60, 33.74, -115.70)      # south, west, north, east
 BBOX = (32.40, -117.90, 33.84, -115.60)
@@ -23,7 +24,8 @@ INCHES = (20, 24)
 BOLDER = 1.35                                # than California's lines, for steeper slopes with more shade
 CELL, COARSE = 45.0, 150.0                   # metres: of the map, and of the grid that groups are worked out on
 EXAGGERATION = 9.0
-SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), .72
+SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), (.76, .62)
+WIDE_LAKE_M = 8000.0                         # lakes as wide as this get the darker LAKE_MAKO in the middle
 LAKE_M2, LEAST_KM2 = 1.5e5, 20               # lakes and groups smaller than this are left out
 CORNER = (2.75, 3.4)                         # inches of ocean given to the dots
 SEA_RELIEF, SEA_EDGE_M = .3, 9000.0          # how tall the seafloor is beside the land; it is flat at the map's edge
@@ -74,7 +76,8 @@ def make(args):
         if not floor_tf.translation(cols.start, rows.start).almost_equals(~floor_tf * grid.tf):
             raise RuntimeError("The seafloor lies on another grid than the map")
         floor = np.minimum(floor[rows, cols], 0)
-        rgb[lakes] = colormaps["mako"](LAKE_MAKO)[:3]
+        middle = toward_middle(lakes, WIDE_LAKE_M / CELL)[lakes]
+        rgb[lakes] = colormaps["mako"](np.interp(middle, (0, 1), LAKE_MAKO))[:, :3]
         rgb[sea] = colormaps["mako"](np.interp(-floor[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
         to_map = Transformer.from_crs(CRS, UTM, always_xy=True).transform
         box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS

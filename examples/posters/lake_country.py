@@ -13,6 +13,7 @@ from region import overture
 from terrain_maker.terrain.color_mapping import michigan_cmap, paint
 from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
+from terrain_maker.terrain.water import toward_middle
 from trips import BLUE, GOLD, NAVY
 
 MAKO = sns.color_palette("mako", as_cmap=True)
@@ -55,6 +56,7 @@ LOOKS = {"autumn": Look(ROCKET, (.25, .85), 1.0, mako(.88, .40), MAKO(.62)[:3], 
                          1.25, GOLD),
          "dusk": Look(MAGMA, (.22, .98), 0.75, mako(.88, .30), MAKO(.60)[:3], 1.2, NAVY)}
 DEEP_M = 15.0
+GENTLE, WIDE_M = .35, 1200.0            # the shade of the middle of a lake this wide whose depth is not known
 WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4      # widths they are drawn at
 
@@ -94,14 +96,18 @@ def wetlands(grid, crs, box, path):
     return WETLAND_OPACITY * ndimage.gaussian_filter(covered.astype(np.float32), WETLAND_BLUR_M / grid.cell)
 
 
-def colors(look, z, lakes, rivers, streams, wetlands=0.0, depth=0.0, way_edge=0.0, way=0.0):
-    """Colors of the ground z, which has the beds of lakes in it where depth is not 0, and of a trip over it."""
+def colors(look, z, lakes, rivers, streams, wetlands=0.0, depth=0.0, middle=0.0, way_edge=0.0, way=0.0):
+    """Colors of the ground z, which has the beds of lakes in it where depth is not 0, and of a trip over it.
+
+    Where no depth is known, lakes get a little darker toward the middle.
+    """
     z = z + depth
     low, high = np.nanpercentile(z, [0.5, 99.8])
     start, end = look.part
     rgb = look.land(start + (end - start) * np.clip((z - low) / (high - low), 0, 1) ** look.curve)[..., :3]
     rgb = paint(rgb, wetlands * np.ones(z.shape), look.wetland)
-    bed = look.lakes(np.clip(depth * np.ones(z.shape) / DEEP_M, 0, 1) ** 0.6)[..., :3]
+    depth = depth * np.ones(z.shape)
+    bed = look.lakes(np.where(depth > 0, np.clip(depth / DEEP_M, 0, 1) ** 0.6, GENTLE * middle))[..., :3]
     shore = look.lakes(0.0)[:3]
     for cover, color in ((streams, shore), (rivers, shore), (lakes, bed)):
         rgb = paint(rgb, cover, color)
@@ -116,6 +122,8 @@ def render_block(path, ground, grid, crs, cover, *, width, exaggeration, look="a
     cover is what water found, and maybe the wetlands, the depth of lakes to carve out of the ground, and
     the line of a trip.
     """
+    cover = cover | {"middle": toward_middle(cover["lakes"] > 0.5, WIDE_M / grid.cell)}
+
     def in_look(z, *layers):
         return colors(LOOKS[look], z, **dict(zip(cover, layers)))
 

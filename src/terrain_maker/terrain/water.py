@@ -132,6 +132,33 @@ def _smooth_water_mask(water_mask, structure_size=3):
     return smoothed
 
 
+def toward_middle(water_mask, full_width):
+    """How far each cell is from the shore of its own lake: 0 at the shore, rising smoothly to its middle.
+
+    It shades lakes of unknown depth. The middle of a lake full_width cells across, or wider, is 1; that of
+    a narrower one is less, in proportion, so that ponds and inlets stay pale.
+
+    Args:
+        water_mask: Boolean (H, W) grid, True = water.
+        full_width: Width in cells of the narrowest lake whose middle is 1.
+
+    Returns:
+        (H, W) float32 array, 0 on land.
+    """
+    if full_width <= 0:
+        raise ValueError(f"full_width must be positive, not {full_width}")
+    water_mask = np.asarray(water_mask, bool)
+    check_memory(water_mask.size, EDT_DISTANCES, "Lake shading")
+    numbers, count = ndimage.label(water_mask, np.ones((3, 3)))
+    if count == 0:
+        return np.zeros(water_mask.shape, np.float32)
+    # Beyond the grid's edge the lake may go on, so that edge is no shore
+    away = ndimage.distance_transform_edt(water_mask).astype(np.float32)
+    widest = np.append(1, ndimage.maximum(away, numbers, np.arange(1, count + 1))).astype(np.float32)[numbers]
+    part = away / widest
+    return np.where(water_mask, part * (2 - part) * np.minimum(1, 2 * widest / full_width), 0).astype(np.float32)
+
+
 def shoreline_water_colors(water_mask, y_valid, x_valid, shoreline_width=12):
     """Vertex colors for water in a cartographic shoreline-vignette style.
 

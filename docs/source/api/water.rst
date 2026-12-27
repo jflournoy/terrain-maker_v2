@@ -45,6 +45,13 @@ Water Detection
    - High-res DEM (1-10m): Use lower threshold (0.05-0.1)
    - Low-res DEM (30m+): Use higher threshold (0.1-0.3)
 
+Lake Shading
+------------
+
+.. autofunction:: terrain_maker.terrain.water.toward_middle
+
+   Used in ``examples/posters`` to shade lakes whose depth is not known.
+
 Internal Functions
 ------------------
 

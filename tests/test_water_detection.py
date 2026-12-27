@@ -6,6 +6,7 @@ Tests slope-based water detection and integration with Terrain class.
 
 import unittest
 import numpy as np
+import pytest
 from pathlib import Path
 
 # Add project root to path
@@ -273,3 +274,18 @@ class TestWaterIntegrationWithTerrain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_lakes_shade_toward_their_own_middle():
+    from terrain_maker.terrain.water import toward_middle
+
+    water = np.zeros((60, 100), bool)
+    water[5:46, 5:46] = water[20:31, 60:71] = True      # 41 cells wide, and 11
+    middle = toward_middle(water, full_width=40)
+    assert (middle[~water] == 0).all() and (middle[water] > 0).all()
+    assert middle[25, 25] == middle.max() == pytest.approx(1)
+    assert (np.diff(middle[25, 5:26]) > 0).all()
+    assert middle[25, 65] == pytest.approx(0.3, abs=0.03) and middle[25, 65] == middle[:, 55:].max()
+    assert not toward_middle(np.zeros((5, 5), bool), 40).any()
+    with pytest.raises(ValueError):
+        toward_middle(water, 0)
