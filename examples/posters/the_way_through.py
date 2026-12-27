@@ -26,7 +26,7 @@ from region import UTM, elevation, lonlat
 from road_lines import BBOX, FOLDER, RoadSystem
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
-from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
+from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 from terrain_maker.terrain.road_styling import grade_roads
 
 STRETCHES = {
@@ -138,8 +138,8 @@ def render_overview(system, routes, path, width, samples):
         return (paint(rgb, roads, ROAD_RGB, 0.7) * 255).astype(np.uint8)
 
     terrain = terrain_from_grid(ground, grid.tf, UTM, colors, {"roads": roads, "sea": sea}, target_vertices=6_000_000)
-    render_map(terrain, path, width, round(width * dem.shape[0] / dem.shape[1]), exaggeration=OVERVIEW_EXAGGERATION,
-               samples=samples, sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
+    render_overhead(terrain, path, width, exaggeration=OVERVIEW_EXAGGERATION, samples=samples, sun_elevation=42,
+                    sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
 
 # Page ---------------------------------------------------------------------------------------------
@@ -177,9 +177,10 @@ def fit(image, width, height=None):
 
 def lay_overview(page, folder, width, top):
     """Put the main map, numbered, against the right margin. Returns its bottom."""
-    picture, ground = Image.open(folder / "overview.png").convert("RGB"), MapImage.load(folder / "overview.map.json")
+    bare = Image.open(folder / "overview.png").convert("RGB")
+    ground = OverheadImage.load(folder / "overview.overhead.npz")
     roads = json.loads((folder / "roads.json").read_text())
-    land, scale = picture.copy(), ground.px_per_unit
+    picture, land, scale = bare.copy(), bare, ground.px_per_unit
     featured, stretches = ([ground.xy(*np.array(line).T) for line in lines]
                            for lines in (roads["featured"], roads["stretches"].values()))
     lay_bands(picture, featured, FEATURED_M * scale, 0.85, color=FEATURED_RGB)
@@ -187,10 +188,12 @@ def lay_overview(page, folder, width, top):
     lay_bands(picture, stretches, HIGHLIGHT_M * scale, 0.0, shadow=0.7)
     lay_bands(picture, stretches, HIGHLIGHT_M * scale, 1.0, color=land)
     lay_bands(picture, stretches, HIGHLIGHT_M * scale, HIGHLIGHT_OPACITY, color=NEW_RGB)
+    picture, corner = cut_out(bare, drawn=picture)
     left, height = page.image.width - page.margin - width, round(picture.height * width / picture.width)
-    page.image.paste(fit(picture, width, height), (left, top))
+    laid = fit(picture, width, height)
+    page.image.paste(laid, (left, top), laid)
     middles = np.array([ground.lonlat(*lonlat(*middle)) for middle in roads["middles"].values()])
-    number(page, middles * width / picture.width + (left + page.px(9), top - page.px(7)))
+    number(page, (middles - corner) * width / picture.width + (left + page.px(9), top - page.px(7)))
     return top + height
 
 

@@ -22,7 +22,7 @@ from scipy import ndimage
 
 from kinds_of_place import CRS, EPA, FACTS, FOLDER, KEPT, SHEET, climate, fetched
 from poster_style import INK, MUTED, PAPER, poster_parser
-from terrain_maker.terrain.map_render import render_map, terrain_from_grid
+from terrain_maker.terrain.map_render import render_overhead, terrain_from_grid
 
 SAMPLE = np.linspace(0, 1, 120)
 STRAYS = .2                                                   # percent of the dots cut on each side
@@ -139,8 +139,7 @@ def render(path, heights, tf, crs, rgb, width, samples, **light):
     layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
     terrain = terrain_from_grid(heights.astype(np.float32), tf, crs, _colors, layers,
                                 target_vertices=int(1.05 * heights.size))
-    render_map(terrain, path, width, round(width * heights.shape[0] / heights.shape[1]), samples=samples,
-               sun_azimuth=315, **light)
+    render_overhead(terrain, path, width, samples=samples, sun_azimuth=315, **light)
 
 
 def _colors(z, red, green, blue):

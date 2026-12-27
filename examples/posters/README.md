@@ -4,6 +4,9 @@ Each script makes one print, at a standard size, in a shared look. They need `bp
 download their data the first time. A full render takes many minutes; every script's `--help` shows a
 quick draft.
 
+The maps are seen from straight above, but from a camera, as in an aerial photograph: high ground leans
+outward and spills over the edges. That is the library's `render_overhead`.
+
 Every map is one more look at the same ground at another time. So every sheet has one line of time at
 its foot, from the ice age to today, with a mark where that map belongs. The line is at the same height
 on every size: hang the prints with their bottoms level, and it goes on from one to the next.

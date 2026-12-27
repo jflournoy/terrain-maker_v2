@@ -12,6 +12,7 @@ from kinds_of_place import BBOX, CRS, FOLDER, GRID
 from poster_style import INK, PAPER, Page, save_print
 from region import TILE_CACHE, Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
+from terrain_maker.terrain.map_render import OverheadImage, cut_out
 
 INCHES, FOOT = (20, 24), .2          # FOOT is the room under the map
 SPLIT, SMOOTH, EDGE = 4, 2.2, 8      # cells of the map in a kilometre; blur of the groups; cells around the state
@@ -46,11 +47,10 @@ def make(args):
     path = args.output_dir / "ecoregions_california_render.png"
     if not args.compose_only:
         rgb = table[groups_on_map(grid.shape)[rows, cols]]
-        rgb[~land] = .95
-        relief = np.where(land, np.maximum(heights(grid)[rows, cols], 0), 0)
+        relief = np.where(land, np.maximum(heights(grid)[rows, cols], 0), np.nan)
         render(path, relief, tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION,
                sun_elevation=46, sun_intensity=.105, sky_strength=.23)
-    page = lay_map(Image.open(path).convert("RGB"), land, tf)
+    page = lay_map(path)
     draw_table(page, page.image.width - page.margin - page.inch(6.95), page.inch(11.6), table, known)
     draw_key(page, page.left + page.inch(7.95), page.top)
     corner = page.left, page.line - page.inch(6.1)
@@ -86,20 +86,17 @@ def heights(grid):
     return np.where(inside, dem[rows.clip(0, dem.shape[0] - 1), cols.clip(0, dem.shape[1] - 1)], 0)
 
 
-def lay_map(image, land, tf):
+def lay_map(path):
     """The page with the state cut out."""
     tall, wide = INCHES[1] - Page.LINE - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN
-    ppi, scale = max(image.height / tall, image.width / wide), image.width / land.shape[1]
-    image = draw_borders(image, borders(), lambda xy: np.stack(~tf * xy.T, axis=1) * scale, ppi)
-    cover = Image.fromarray((255 * ndimage.gaussian_filter(land.astype(np.float32), 1)).astype(np.uint8))
-    cover = cover.resize(image.size, Image.BICUBIC).point(lambda v: max(0, min(255, (v - 90) * 3)))
-    sheet = Image.new("RGB", (round(ppi * wide), image.height), PAPER)
-    sheet.paste(image, (0, 0), cover)
-    page = Page(INCHES, sheet, "California", (37.2, -119.3), None)
-    corner = GRID.tf
+    image, view = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
+    ppi = max(image.height / tall, image.width / wide)
+    state, corner = cut_out(image, islands=True, drawn=draw_borders(image, borders(), lambda xy: view.xy(*xy.T), ppi))
+    sheet = Image.new("RGB", (round(ppi * wide), state.height), PAPER)
+    sheet.paste(state, (0, 0), state)
+    page = Page(INCHES, sheet, "California", (37.2, -119.3), None, corner=corner)
     for order, (right, down) in enumerate(REGIONS.values(), 1):
-        col, row = ~tf * (corner * (right, down))
-        number(page, page.left + col * scale, page.top + row * scale, str(order))
+        number(page, *view.xy(*(GRID.tf * (right, down))) + page.origin, str(order))
     return page
 
 

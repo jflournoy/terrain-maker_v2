@@ -22,7 +22,7 @@ from region import DATA, UTM, elevation, overture
 from seafloor import seafloor_on
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
-from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
+from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.road_styling import (
     find_passes, grade_roads, resample_line, route_centerlines, stylize_network)
@@ -58,8 +58,10 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, dem, grid, sea, roads, args)
-    picture = Image.open(path).convert("RGB")
-    label_passes(picture, roads, MapImage.load(path.with_suffix(".map.json")))
+    bare = Image.open(path).convert("RGB")
+    picture = bare.copy()
+    label_passes(picture, roads, OverheadImage.load(path.with_suffix(".overhead.npz")))
+    picture, _ = cut_out(bare, drawn=picture)
     picture.save(args.output_dir / "mountain_roads.png")
     print(f"Map: {args.output_dir / 'mountain_roads.png'}")
 
@@ -123,8 +125,8 @@ def render(path, dem, grid, sea, roads, args):
     others = [road for road in roads if road["key"][0] != "US:I"]
     layers = {"minor": cover(others, ROAD_M), "major": cover(interstates, INTERSTATE_M), "sea": sea.astype(np.float32)}
     terrain = terrain_from_grid(ground, grid.tf, UTM, colors, layers, target_vertices=args.target_vertices)
-    render_map(terrain, path, args.width, round(args.width * 0.62), exaggeration=EXAGGERATION, samples=args.samples,
-               sun_elevation=42, sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
+    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=42,
+                    sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
 
 def colors(z, minor, major, sea):

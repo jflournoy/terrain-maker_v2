@@ -35,7 +35,7 @@ from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid, flat
 from terrain_maker.snow.water_model import MONTHS, SEASON, snow_days
 from terrain_maker.terrain.driving import KMH, drive_times
 from terrain_maker.terrain.elevation_tiles import TILE_CRS, TILE_PX, bbox_tiles, fetch_tile, tile_dem
-from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
+from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 from terrain_maker.terrain.overture import download_overture, project_shapes
 from terrain_maker.terrain.scoring import compute_sledding_score, trapezoid_score
 
@@ -46,7 +46,7 @@ BBOX = (40.2, -89.4, 47.3, -77.4)              # south, west, north, east
 INCHES, CELL = (20, 24), 250.0
 BELOW = 5.0                                    # inches for the months
 DETROIT, HOURS = (42.3314, -83.0458), 4
-EXAGGERATION = 24.0
+EXAGGERATION = 60.0
 LIGHT = (1.30, 1.31, 1.56)              # how much brighter the sun and sky make red, green and blue on level ground
 CREDIT = ("Snow: NOAA National Water Model 3.0, held against 100 weather stations in Michigan. Heights: USGS 3DEP "
           "and others. Depths: NOAA NCEI. Trails: OpenStreetMap. Roads, shores: Overture Maps.")
@@ -82,11 +82,11 @@ def main():
         layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
         terrain = terrain_from_grid(heights - heights.min(), grid.tf, CRS, colors, layers,
                                     target_vertices=int(1.05 * heights.size))
-        render_map(terrain, path, args.width, round(args.width * grid.shape[0] / grid.shape[1]), samples=args.samples,
-                   exaggeration=EXAGGERATION, sun_elevation=44, sun_azimuth=315, sun_intensity=.105, sky_strength=.22)
-    picture, view = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
+        render_overhead(terrain, path, args.width, samples=args.samples, exaggeration=EXAGGERATION,
+                        sun_elevation=30, sun_azimuth=315, sun_intensity=.20, sky_strength=.225)
+    (picture, corner), view = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
     page = Page(INCHES, picture, "Snow days", DETROIT, (WINTERS[0], WINTERS[-1]),
-                f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW)
+                f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW, corner=corner)
     draw_places(page, view)
     draw_months(page, page.bottom + page.inch(.28), grid, wet, seasons)
     save_print(page.finish(CREDIT), args.output_dir / "snow_days.png")
@@ -152,7 +152,7 @@ def ground():
 def paint(grid, wet, great, seasons):
     """The colors of the map, as RGB from 0 to 1. Land more than HOURS from Detroit is dimmed."""
     rgb = scale(sledding(grid, ~wet, seasons))
-    far = .55 * np.clip((reach(grid) - HOURS + .2) / .4, 0, 1)[..., None]
+    far = .4 * np.clip((reach(grid) - HOURS + .2) / .4, 0, 1)[..., None]
     rgb = rgb * (1 - far) + shade(0) * far
     rgb[wet] = ice(DEPTHS_M[1])
     rgb[great] = ice(lake_depths(grid, great)[great])

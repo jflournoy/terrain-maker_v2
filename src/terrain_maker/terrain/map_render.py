@@ -1,9 +1,11 @@
 """
 Map renders, and where any point on the ground lands in the image.
 
-render_map looks straight down (one terrain, orthographic camera, sky and sun, flat background)
-and returns a MapImage. render_perspective looks across the terrain in perspective and returns a
-ViewImage. Both place labels and lines drawn on top of the render.
+render_overhead looks straight down from a camera, as an aerial photograph does: high ground leans
+out from the middle, and past the edges of the map. It returns an OverheadImage. render_map looks
+straight down without perspective, so that heights move nothing and the edges are straight, and returns
+a MapImage. render_perspective looks across the terrain and returns a ViewImage. All of these place
+labels and lines drawn on top of the render.
 """
 
 import json
@@ -16,6 +18,7 @@ import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
 from PIL import Image
 from pyproj import Transformer
+from rasterio import Affine
 from scipy import ndimage
 
 from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation
@@ -125,12 +128,6 @@ class ViewImage:
         self.size = tuple(int(v) for v in size)
         self._from_lonlat = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
 
-    @classmethod
-    def from_map(cls, image: MapImage):
-        """The same for a map seen from straight above, on which heights move nothing."""
-        (xu, xv), (yu, yv), (u, v) = image.matrix
-        return cls([[xu, yu, 0, u], [xv, yv, 0, v], [0, 0, 0, 1]], image.crs, image.size)
-
     def xyz(self, x, y, height) -> np.ndarray:
         """Pixels of projected coordinates and heights; NaN behind the camera."""
         x, y, height = np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in (x, y, height)))
@@ -176,10 +173,60 @@ class ViewImage:
         return cls(**json.loads(Path(path).read_text()))
 
 
+class OverheadImage(ViewImage):
+    """A render_overhead image: maps points to pixels as a MapImage does, but on the ground at its height.
+
+    Attributes:
+        heights: 2D heights of the ground, in the terrain's own units.
+        transform: Affine transform of that grid.
+        The others are a ViewImage's.
+    """
+
+    def __init__(self, matrix, crs: str, size, heights, transform):
+        super().__init__(matrix, crs, size)
+        self.heights, self.transform = np.asarray(heights, np.float32), Affine(*transform[:6])
+
+    @property
+    def px_per_unit(self) -> float:
+        """Pixels per CRS unit (usually a metre), at height 0 in the middle of the image."""
+        rows, cols = self.heights.shape
+        x, y = self.transform * (cols / 2, rows / 2)
+        step = abs(self.transform.a)
+        return float(np.hypot(*(self.xyz(x + step, y, 0) - self.xyz(x, y, 0))) / step)
+
+    def height(self, x, y) -> np.ndarray:
+        """Heights of the ground at projected coordinates; beyond the grid, those of its edge."""
+        col, row = ~self.transform * (np.asarray(x, dtype=float), np.asarray(y, dtype=float))
+        at = np.atleast_1d(row - 0.5), np.atleast_1d(col - 0.5)
+        return ndimage.map_coordinates(self.heights, at, order=1, mode="nearest").reshape(np.shape(col))
+
+    def xy(self, x, y) -> np.ndarray:
+        """Pixels of projected coordinates on the ground."""
+        return self.xyz(x, y, self.height(x, y))
+
+    def lonlat(self, lon, lat) -> np.ndarray:
+        """Pixels of WGS84 coordinates on the ground."""
+        return self.xy(*self._from_lonlat.transform(lon, lat))
+
+    def cells(self, col, row, transform) -> np.ndarray:
+        """Pixels of (fractional) column and row positions on a grid; cell centers are at +0.5."""
+        return self.xy(*(transform * (np.asarray(col, dtype=float), np.asarray(row, dtype=float))))
+
+    def save(self, path):
+        np.savez_compressed(path, matrix=self.matrix, crs=self.crs, size=self.size, heights=self.heights,
+                            transform=self.transform[:6])
+
+    @classmethod
+    def load(cls, path):
+        with np.load(path) as kept:
+            return cls(kept["matrix"], str(kept["crs"]), kept["size"], kept["heights"], kept["transform"])
+
+
+SENSOR_MM = 36.0  # of the camera, along the longer side of the image
 BLEND_PX = 4      # the farthest that the edge of a render blends into its background
 
 
-def cut_out(image, threshold: int = 64, trim: float = 1.5):
+def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False, drawn=None):
     """Lift a render_perspective image off its black background, to lay on paper of any color.
 
     Only pure black that reaches the frame counts as background, with the dim pixels where the
@@ -189,6 +236,8 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5):
         image: RGB image of terrain on black.
         threshold: Brightest a pixel of that blend may be in any channel, 0-255.
         trim: Pixels taken off the edge, where the render blends into black.
+        islands: Keep every piece of terrain, not only the largest.
+        drawn: The same image with lines or words added, to cut out in its place.
 
     Returns:
         (RGBA image cropped to the terrain with a smooth edge, (left, top) of the crop).
@@ -201,7 +250,8 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5):
     labels, count = ndimage.label(ground)
     if count == 0:
         raise ValueError("The image is all background")
-    ground = labels == 1 + np.argmax(np.bincount(labels.ravel())[1:])
+    if not islands:
+        ground = labels == 1 + np.argmax(np.bincount(labels.ravel())[1:])
     # Distance to the background gives an edge one pixel wide, without steps
     inside = ndimage.distance_transform_edt(np.pad(ground, 1))[1:-1, 1:-1]
     smooth = ndimage.gaussian_filter(np.minimum(inside, 6).astype(np.float32), 0.8)
@@ -210,7 +260,8 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5):
     if len(rows) == 0:
         raise ValueError(f"Nothing is left after trimming {trim} pixels")
     box = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-    rgba = np.dstack([rgb, np.round(255 * alpha).astype(np.uint8)])[box]
+    picture = image if drawn is None else drawn
+    rgba = np.dstack([np.asarray(picture.convert("RGB")), np.round(255 * alpha).astype(np.uint8)])[box]
     return Image.fromarray(rgba), (int(cols[0]), int(rows[0]))
 
 
@@ -366,4 +417,41 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     to_px = np.array([[width / 2, 0, 0, width / 2], [0, -height / 2, 0, height / 2], [0, 0, 0, 1]])
     image = ViewImage(to_px @ clip, str(terrain.data_layers["dem"]["transformed_crs"]), (width, height))
     image.save(path.with_suffix(".view.json"))
+    return image
+
+
+def render_overhead(terrain, path, width: int, *, exaggeration: float, distance: float = 1.5,
+                    padding: float = 1.01, **options) -> OverheadImage:
+    """Render a terrain from a camera straight above its middle, so that high ground leans outward.
+
+    The image is as tall as the terrain needs, with what leans past its edges. Nothing is drawn behind the
+    terrain; cut_out lifts it off its black background.
+
+    Args:
+        terrain: Terrain made by terrain_from_grid. Where its heights are NaN there is no ground.
+        path: PNG to write. The OverheadImage is saved beside it as <name>.overhead.npz.
+        width: Image width in pixels.
+        exaggeration: How much taller than true to draw the heights.
+        distance: From the camera to height 0, in lengths of the terrain's longer side. The nearer, the more
+            the heights lean.
+        padding: Frame size relative to the terrain.
+        options: Others of render_perspective, such as samples and the light.
+    """
+    path = Path(path)
+    dem, transform = (terrain.data_layers["dem"][f"transformed_{part}"] for part in ("data", "transform"))
+    rows, cols = np.nonzero(np.isfinite(dem))
+    x, y = transform * (cols + 0.5, rows + 0.5)
+    middle = (x.min() + x.max()) / 2, (y.min() + y.max()) / 2
+    away = distance * max(np.ptp(x), np.ptp(y))
+    ahead = away - dem[rows, cols] * exaggeration / terrain.elevation_scale
+    if ahead.min() <= 0:
+        raise ValueError(f"The camera, {away:.0f} up, is not above the highest ground; use more distance")
+    across, down = (padding * np.max(np.abs(at - center) / ahead) for at, center in zip((x, y), middle))
+    height = round(width * down / across)
+    view = render_perspective(terrain, path, width, height, look_at=middle, pitch=90, distance=away,
+                              focal_length=SENSOR_MM / 2 / max(across, down), exaggeration=exaggeration, **options)
+    path.with_suffix(".view.json").unlink()
+    known = ndimage.distance_transform_edt(np.isnan(dem), return_distances=False, return_indices=True)
+    image = OverheadImage(view.matrix, view.crs, view.size, dem[tuple(known)], transform)
+    image.save(path.with_suffix(".overhead.npz"))
     return image

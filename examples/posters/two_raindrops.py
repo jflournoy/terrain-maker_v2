@@ -19,7 +19,7 @@ from poster_style import TODAY, Page, lay_bands, poster_parser, save_print
 from region import UTM, lonlat
 from runoff import Runoff
 from terrain_maker.terrain.color_mapping import paint
-from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
+from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines
 
 CREST = (32.87, -116.42)     # near Mount Laguna
@@ -39,16 +39,17 @@ def main():
     runoff = Runoff()
     if not args.compose_only:
         render(path, runoff, args)
-    picture, ground = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
+    bare, ground = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
     routes = two_routes(runoff)
     lengths = [np.hypot(*np.diff(route, axis=0).T).sum() / 1000 for route in routes]
     landing = lonlat(*routes[0][0])[::-1]
     # The steps from cell to cell are smoothed away
     routes = [ground.xy(*ndimage.gaussian_filter1d(route, 1.6, axis=0, mode="nearest").T) for route in routes]
-    picture = draw_streams(picture, ground, runoff)
+    picture = draw_streams(bare, ground, runoff)
     lay_bands(picture, routes, picture.width / 246, 0.47, color=NIGHT, round_ends=True)
     lay_bands(picture, routes, picture.width / 533, 0.92, color=WHITE, round_ends=True)
-    save_print(compose(picture, routes, lengths, landing), args.output_dir / "two_raindrops.png")
+    picture, corner = cut_out(bare, drawn=picture)
+    save_print(compose(picture, corner, routes, lengths, landing), args.output_dir / "two_raindrops.png")
 
 
 def render(path, runoff, args):
@@ -59,8 +60,8 @@ def render(path, runoff, args):
     water = runoff.water[rows, cols].astype(np.float32)
     terrain = terrain_from_grid(surface, grid.tf, UTM, relief_colors, {"water": water},
                                 target_vertices=args.target_vertices)
-    render_map(terrain, path, args.width, round(args.width * grid.shape[0] / grid.shape[1]), exaggeration=EXAGGERATION,
-               samples=args.samples, sun_elevation=32, sun_azimuth=315, sun_intensity=0.2, sky_strength=0.2)
+    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=32,
+                    sun_azimuth=315, sun_intensity=0.2, sky_strength=0.2)
 
 
 def relief_colors(z, water):
@@ -104,8 +105,8 @@ def draw_streams(picture, ground, runoff):
     return draw_segments(picture, segments, width, colors, shade=0.38)
 
 
-def compose(picture, routes, lengths, where):
-    page = Page((24, 20), picture, "Two Raindrops", where, TODAY, below=Page.KEY_ROOM, fill=True)
+def compose(picture, corner, routes, lengths, where):
+    page = Page((24, 20), picture, "Two Raindrops", where, TODAY, below=Page.KEY_ROOM, corner=corner)
     px, pen = page.px, page.draw
     x, y = routes[0][0] + page.origin
     r = px(3.8)

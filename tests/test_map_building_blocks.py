@@ -259,13 +259,37 @@ def test_render_perspective_places_a_landmark_where_it_is_drawn(tmp_path):
     assert np.allclose(again.matrix, view.matrix)
 
 
-def test_a_map_as_a_view_puts_places_where_the_map_does_at_any_height():
-    from terrain_maker.terrain.map_render import MapImage, ViewImage
+def test_render_overhead_fits_the_frame_and_follows_the_ground(tmp_path):
+    from terrain_maker.terrain.map_render import OverheadImage, render_overhead, terrain_from_grid
 
-    image = MapImage.from_grid(Affine(100, 0, 480000, 0, -100, 3650000), (80, 120), "EPSG:32611", 600)
-    view = ViewImage.from_map(image)
-    for height in (0.0, 2.0):
-        assert np.allclose(view.xyz(483000, 3647000, height), image.xy(483000, 3647000))
+    tf, dem = Affine(100, 0, 480000, 0, -100, 3650000), np.zeros((60, 80), np.float32)
+    dem[10:16, 50:56] = 1000.0
+    terrain = terrain_from_grid(dem, tf, UTM, lambda z: np.stack([255 * (z > 500), 0 * z, 0 * z], -1).astype(np.uint8),
+                                target_vertices=dem.size)
+    path = tmp_path / "above.png"
+    view = render_overhead(terrain, path, 320, exaggeration=1.0, samples=4)
+    corners = [tf * (c, r) for c in (50.5, 55.5) for r in (10.5, 15.5)]
+    top_height = 1000 * terrain.elevation_scale
+    drawn = np.array([view.xyz(x, y, h) for x, y in corners for h in (0, top_height)])     # its walls show too
+    rows, cols = np.nonzero(_redness(path))
+    assert np.allclose([cols.min(), cols.max() + 1], [drawn[:, 0].min(), drawn[:, 0].max()], atol=4)
+    assert np.allclose([rows.min(), rows.max() + 1], [drawn[:, 1].min(), drawn[:, 1].max()], atol=4)
+    x, y = tf * (53, 13)
+    assert np.allclose(view.xy(x, y), view.xyz(x, y, top_height), atol=0.1)
+    middle, foot, top = view.xyz(*(tf * (40, 30)), 0), view.xyz(x, y, 0), view.xy(x, y)
+    assert np.hypot(*(top - middle)) > np.hypot(*(foot - middle))      # high ground leans away from the middle
+    again = OverheadImage.load(tmp_path / "above.overhead.npz")
+    assert np.allclose(again.xy(x, y), view.xy(x, y))
+
+
+def test_cut_out_can_keep_islands():
+    from terrain_maker.terrain.map_render import cut_out
+
+    pixels = np.zeros((60, 80, 3), np.uint8)
+    pixels[10:50, 5:45] = pixels[20:35, 60:75] = 200
+    alone, _ = cut_out(Image.fromarray(pixels))
+    both, _ = cut_out(Image.fromarray(pixels), islands=True)
+    assert alone.width < 45 < both.width
 
 
 class TestViewVisibility:

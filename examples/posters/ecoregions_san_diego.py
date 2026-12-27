@@ -13,6 +13,7 @@ from ecoregions import (borders, draw_borders, draw_likeness, ecoregions, facts,
 from kinds_of_place import CRS, FOLDER, SOIL, climate, filled, greenness, soil
 from poster_style import INK, MUTED, PAPER, Page, save_print
 from region import SAN_DIEGO, UTM, elevation, flat, north_of_border, overture, utm
+from terrain_maker.terrain.map_render import OverheadImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
 
 VIEW = (32.50, -117.60, 33.74, -115.70)      # south, west, north, east
@@ -49,8 +50,8 @@ CENTER = .2                                  # where "least" is on a spoke, so t
 
 def make(args):
     path = args.output_dir / "ecoregions_san_diego_render.png"
-    grid, rows, cols = view(CELL)
-    coarse, *_ = view(COARSE)
+    grid, rows, cols = window(CELL)
+    coarse, *_ = window(COARSE)
     groups, regions, dry = coarse_map()
     colors = shades(FAMILIES, SCALES)
     if not args.compose_only:
@@ -71,17 +72,17 @@ def make(args):
         heights = elevation(BBOX, CELL, FOLDER / f"dem_{CELL:g}m.tif", zoom=12)[0][rows, cols]
         render(path, np.where(sea, 0, np.maximum(flat(heights, lakes), 0)), grid.tf, UTM, rgb, args.width, args.samples,
                exaggeration=EXAGGERATION, sun_elevation=42, sun_intensity=.10, sky_strength=.19)
-    page = lay_map(Image.open(path).convert("RGB"), grid)
+    page, view = lay_map(path)
     table = describe(groups, regions, dry, coarse)
     y = page.bottom + page.inch(.42)
-    mark_regions(page, table)
+    mark_regions(page, view, coarse, table)
     draw_regions(page, y, table, colors)
     draw_charts(page, page.left + page.inch(10.95), y, colors)
     draw_squares(page, groups, dry, coarse, colors)
     save_print(page.finish(CREDIT), args.output_dir / "ecoregions_san_diego.png")
 
 
-def view(cell):
+def window(cell):
     """The grid of the map, and its rows and columns in what elevation() returns for BBOX."""
     _, grid = elevation(BBOX, cell, FOLDER / f"dem_{cell:g}m.tif", zoom=12)
     left, top = ~grid.tf * utm(VIEW[2], VIEW[1])
@@ -106,7 +107,7 @@ def coarse_map():
     """Group and Level IV ecoregion of every COARSE cell, and where there is land that no lake covers."""
     path = FOLDER / f"groups_{COARSE:g}m_{'_'.join(map(str, VIEW))}.npz"
     if not path.exists():
-        grid, rows, cols = view(COARSE)
+        grid, rows, cols = window(COARSE)
         heights = elevation(BBOX, COARSE, FOLDER / f"dem_{COARSE:g}m.tif", zoom=12)[0][rows, cols]
         sea, lakes = (grid.burn(shapes) for shapes in waters())
         regions, _ = ecoregions(grid, UTM)
@@ -196,17 +197,17 @@ def describe(groups, regions, dry, grid):
 # The page ----------------------------------------------------------------------------------------
 
 
-def lay_map(image, grid):
-    """The page with the map across its top."""
+def lay_map(path):
+    """The page with the map across its top, and the view that says where places lie on it."""
+    image, view = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
     to_map = Transformer.from_crs(CRS, UTM, always_xy=True)
-    scale, wide = image.width / grid.shape[1], INCHES[0] - 2 * Page.MARGIN
     box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
     lines = [shapely.intersection(shape, box) for shape in borders()]
-    image = draw_borders(image, lines, lambda xy: np.stack(~grid.tf * to_map.transform(*xy.T), axis=1) * scale,
-                         image.width / wide)
-    below = INCHES[1] - Page.LINE - 2 * Page.GAP - Page.TITLE_BASE - wide * image.height / image.width
-    page = Page(INCHES, image, "Ecoregions", SAN_DIEGO, None, below=below)
-    return page
+    wide = INCHES[0] - 2 * Page.MARGIN
+    drawn = draw_borders(image, lines, lambda xy: view.xy(*to_map.transform(*xy.T)), image.width / wide)
+    picture, corner = cut_out(image, drawn=drawn)
+    below = INCHES[1] - Page.LINE - 2 * Page.GAP - Page.TITLE_BASE - wide * picture.height / picture.width
+    return Page(INCHES, picture, "Ecoregions", SAN_DIEGO, None, below=below, corner=corner), view
 
 
 def draw_squares(page, groups, dry, grid, colors):
@@ -226,11 +227,10 @@ def draw_squares(page, groups, dry, grid, colors):
     draw_likeness(page, x, page.bottom - inch(wide - .12), wide - .12, places, inks, .017)
 
 
-def mark_regions(page, table):
-    wide, tall = page.image.width - 2 * page.margin, page.bottom - page.top
+def mark_regions(page, view, grid, table):
     for order, record in enumerate(table, 1):
         for right, down in record["spots"]:
-            number(page, page.left + right * wide, page.top + down * tall, str(order))
+            number(page, *view.cells(right * grid.shape[1], down * grid.shape[0], grid.tf) + page.origin, str(order))
 
 
 def draw_regions(page, y, table, colors):

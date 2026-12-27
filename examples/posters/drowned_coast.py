@@ -33,7 +33,7 @@ from region import SAN_DIEGO
 from seafloor import seafloor
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
-from terrain_maker.terrain.map_render import MapImage, render_map, terrain_from_grid
+from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 
 PRINT, CHARTS = (20, 30), 3.55      # inches: the print, and the height kept for the charts
 BACK = 3_300_000                    # years that the line of time goes back
@@ -99,9 +99,8 @@ def render(path, args):
 
 
 def render_coast(path, args, terrain):
-    render_map(terrain, path, args.width, round(args.width * 4 / 3), exaggeration=EXAGGERATION, padding=1.03,
-               samples=args.samples, sun_elevation=22, sun_azimuth=300, sun_intensity=0.2, sky_strength=0.2,
-               boundary_extension=True, base_depth=0.3, edge_base_material=(0.08, 0.09, 0.11))
+    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=22,
+                    sun_azimuth=300, sun_intensity=0.2, sky_strength=0.2)
 
 
 # Color --------------------------------------------------------------------------------------------
@@ -165,24 +164,14 @@ def crossing(z, level):
 
 def compose(path, title, when, words, places=PLACES):
     """The page of a render of the coast, with its charts, still without its credit."""
-    picture, ground = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
-    left, top, right, bottom = terrain_box(picture)
-    page = Page(PRINT, picture.crop((left, top, right, bottom)), title, SAN_DIEGO, when, words,
-                below=CHARTS, corner=(left, top), fill=True, back=BACK)
+    (picture, corner), ground = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
+    page = Page(PRINT, picture, title, SAN_DIEGO, when, words, below=CHARTS, corner=corner, back=BACK)
     label_places(page, ground, places)
     scale_bar(page, ground)
     px = page.px
     drawn = charts(px(1000) - 2 * page.margin, page.inch(CHARTS - 0.45), px(1000) / 1000)
     page.image.paste(drawn, (page.margin, page.bottom + page.inch(0.3)))
     return page
-
-
-def terrain_box(picture):
-    """The part of the render inside the plain border it leaves around the terrain."""
-    pixels = np.asarray(picture).astype(np.int16)
-    terrain = np.abs(pixels - pixels[4, 4]).max(axis=2) > 10
-    rows, cols = (np.flatnonzero(terrain.mean(axis=axis) > 0.5) for axis in (1, 0))
-    return cols[0] + 2, rows[0] + 2, cols[-1] - 1, rows[-1] - 1
 
 
 def label_places(page, ground, places):
