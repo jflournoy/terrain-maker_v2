@@ -5,25 +5,25 @@ from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 import shapely
-from PIL import Image
 from rasterio import Affine
 from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
 from mountain_roads import COLORS
-from poster_style import lay_shape
-from region import HEIGHT_UNIT, TILE_CACHE, UTM, Grid, lonlat, utm
+from region import TILE_CACHE, UTM, Grid, lonlat, utm
 from road_lines import (SAME_WIDTHS, as_one, branches, carry_on, close_gaps, merged, one_line, settle, smoothstep,
                         stop_at, union)
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
 from terrain_maker.terrain.elevation_tiles import bbox_tiles, tile_block
-from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid
 from terrain_maker.terrain.road_styling import grade_roads, resample_line
 
 EXAGGERATION = 3.6
 WATER_RGB, OTHER_RGB = (.15, .55, .70), (.3, .3, .32)
 NEW_RGB, OLD_RGB = (255, 253, 248), (14, 12, 16)
-NEW_OPACITY, OLD_OPACITY = 0.82, 0.76
+SHADE_RGB = (30, 12, 24)     # of the soft dark beside today's road
+NEW_OPACITY, OLD_OPACITY, SHADE = 0.82, 0.76, 0.5
+GLOW = 0.25      # of the white, which would be gray in the canyons
 NEW_WIDTH, OLD_WIDTH, OLD_EDGE_WIDTH = 0.76, 0.88, 1.12      # in road_m
 EASE = 4      # how far, in road_m, an old road takes to come out from under today's
 
@@ -112,30 +112,26 @@ class Block:
 
 
 def render_close_up(stretch, system, path, width, samples, cells):
-    """Render a stretch, and save where its roads run in the picture beside it, as .roads.json."""
+    """Render a stretch, and save beside it, as .roads.json, how near its roads count as the same."""
     route = system.route(stretch.road, stretch.start, stretch.end)
     block = Block(route, stretch, cells)
     today, others = roads_today(block, route, stretch, system)
     drawn = as_one(today, block.road_m)
     old = road_before(block, drawn, stretch, system)
-    layers = {**water_cover(block, stretch, system), "others": block.grid.lines(others, 0.28 * block.road_m)}
+    layers = {**water_cover(block, stretch, system), "others": block.grid.lines(others, 0.28 * block.road_m),
+              **road_cover(block, drawn, branches(old, drawn, block.road_m))}
     ground = grade_roads(block.dem, block.grid.tf, today, width_m=0.5 * block.road_m, shoulder_m=0.6 * block.road_m,
                          max_cut_m=8)
     terrain = terrain_from_grid(ground, block.grid.tf, UTM, colors, layers, target_vertices=int(1.1 * ground.size))
     # Aim at the middle of the block's surface rather than of its sea level
     middle = float(np.median(block.dem))
     lift, tilt = middle * EXAGGERATION, np.radians(stretch.pitch)
-    view = render_perspective(terrain, path, width, round(width * stretch.aspect), pitch=stretch.pitch,
-                              look_at=(block.width / 2, block.depth / 2 + lift / np.tan(tilt)),
-                              distance=2.6 * block.width + lift / np.sin(tilt), focal_length=74,
-                              exaggeration=EXAGGERATION, samples=samples, sun_elevation=34, sun_azimuth=300,
-                              sun_intensity=.10, sky_strength=.17, boundary_extension=True)
-    x = np.array([block.width / 2, block.width / 2 + block.road_m])
-    ends = view.xyz(x, [block.depth / 2] * 2, [middle * HEIGHT_UNIT] * 2)
-    path.with_suffix(".roads.json").write_text(json.dumps({
-        "width": float(np.hypot(*(ends[1] - ends[0]))), "same_within_m": SAME_WIDTHS * block.road_m,
-        "old": in_picture(branches(old, drawn, block.road_m), view, ground, block),
-        "today": in_picture(drawn, view, ground, block)}))
+    render_perspective(terrain, path, width, round(width * stretch.aspect), pitch=stretch.pitch,
+                       look_at=(block.width / 2, block.depth / 2 + lift / np.tan(tilt)),
+                       distance=2.6 * block.width + lift / np.sin(tilt), focal_length=74,
+                       exaggeration=EXAGGERATION, samples=samples, sun_elevation=34, sun_azimuth=300,
+                       sun_intensity=.10, sky_strength=.17, glow=GLOW, boundary_extension=True)
+    path.with_suffix(".roads.json").write_text(json.dumps({"same_within_m": SAME_WIDTHS * block.road_m}))
 
 
 def roads_today(block, route, stretch, system):
@@ -210,63 +206,31 @@ def water_cover(block, stretch, system):
     return {"water": wet.astype(np.float32), "river": block.grid.lines(river, 1.1 * block.road_m)}
 
 
-def colors(z, water, river, others):
+def road_cover(block, today, old):
+    """Layers of today's roads, of a soft dark beside them, and of the old roads and the white around those."""
+    road_m, middle = block.road_m, shapely.MultiLineString(today)
+    old = [resample_line(xy, road_m / 4) for xy in old]
+    new = block.grid.lines(today, NEW_WIDTH * road_m)
+    dark, edge = (block.grid.lines(old, [branch_width(xy, width * road_m, middle, road_m) for xy in old])
+                  if old else np.zeros(block.shape, np.float32) for width in (OLD_WIDTH, OLD_EDGE_WIDTH))
+    return {"new": new, "shade": ndimage.gaussian_filter(new, 0.56 * road_m / block.cell), "old": dark, "edge": edge}
+
+
+def branch_width(xy, width, today, road_m):
+    """The width of an old road at each point: narrow enough to hide under today's where it starts or ends on it."""
+    along = np.append(0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T)))
+    grown = np.ones(len(xy))
+    for end, distance in ((xy[0], along), (xy[-1], along[-1] - along)):
+        if shapely.Point(end).distance(today) < 0.25 * road_m:
+            grown = np.minimum(grown, smoothstep(distance / min(EASE * road_m, along[-1] / 2)))
+    return 0.4 * road_m + (width - 0.4 * road_m) * grown
+
+
+def colors(z, water, river, others, new, shade, old, edge):
+    """The colors of ground, water and roads. Alpha is 0 where a road is white, so that it glows."""
     rgb = shoreline_colormap(z, np.zeros(z.shape), **COLORS) / 255.0
     rgb = paint(paint(rgb, water, WATER_RGB), others, OTHER_RGB, 0.35)
-    return (paint(rgb, river, WATER_RGB) * 255).astype(np.uint8)
-
-
-def in_picture(lines, view, ground, block):
-    """Lines on the ground as pixels of the render."""
-    out = []
-    for xy in lines:
-        xy = resample_line(xy, block.road_m / 2)
-        col, row = ~block.grid.tf * xy.T
-        height = ndimage.map_coordinates(ground, [row - 0.5, col - 0.5], order=1, mode="nearest") * HEIGHT_UNIT
-        out.append(np.round(view.xyz(*xy.T, height), 1).tolist())
-    return out
-
-
-def road_shapes(roads):
-    """Today's roads, the dark of the old ones and the white around it, as three shapes that do not overlap."""
-    px = roads["width"]
-    today = shapely.union_all(shapely.buffer([shapely.LineString(line).simplify(0.8) for line in roads["today"]],
-                                             NEW_WIDTH * px / 2))
-    middle = shapely.MultiLineString(roads["today"])
-    old, edge = (shapely.union_all([branch_band(shapely.LineString(line), width * px, middle, px) for line in roads["old"]])
-                 for width in (OLD_WIDTH, OLD_EDGE_WIDTH))
-    return today, shapely.difference(old, today), shapely.difference(edge, shapely.union(old, today))
-
-
-def branch_band(path, width, today, px):
-    """A band along an old road in pixels, narrow enough to hide under today's where it starts or ends on it."""
-    path = path.simplify(0.3)
-    along = np.linspace(0, path.length, max(int(path.length / px * 4), 2))
-    points = shapely.line_interpolate_point(path, along)
-    grown = np.ones(len(along))
-    for end, distance in ((points[0], along), (points[-1], path.length - along)):
-        if end.distance(today) < 0.25 * px:
-            grown = np.minimum(grown, smoothstep(distance / min(EASE * px, path.length / 2)))
-    narrow = 0.4 * px
-    circles = shapely.buffer(points, (narrow + (width - narrow) * grown) / 2)
-    return shapely.union_all([shapely.union(*pair).convex_hull for pair in zip(circles, circles[1:])])
-
-
-def finished_close_up(path):
-    """A close-up with its roads laid over it, see-through, and lit and shaded like the ground they lie on."""
-    image = Image.open(path).convert("RGB")
-    ground, (left, top) = cut_out(image)
-    roads = json.loads(path.with_suffix(".roads.json").read_text())
-    light = ndimage.gaussian_filter(np.asarray(image.convert("L"), np.float32), 1.0) + 12
-    relief = np.clip(light / ndimage.gaussian_filter(light, 7 * roads["width"]), 0.7, 1.15)[..., None]
-
-    def lit(color):
-        return Image.fromarray(np.clip(np.array(color) * relief, 0, 255).astype(np.uint8))
-
-    today, old, edge = road_shapes(roads)
-    lay_shape(image, today, 0.0, shadow=0.5, blur=0.56 * roads["width"])
-    lay_shape(image, shapely.union(today, edge), NEW_OPACITY, color=lit(NEW_RGB))
-    lay_shape(image, old, OLD_OPACITY, color=OLD_RGB)
-    image = image.crop((left, top, left + ground.width, top + ground.height))
-    image.putalpha(ground.getchannel("A"))
-    return image
+    rgb = paint(paint(rgb, river, WATER_RGB), shade, np.array(SHADE_RGB) / 255, SHADE)
+    white, dark = np.maximum(new, edge - old), old * (1 - new)
+    rgb = paint(paint(rgb, white, np.array(NEW_RGB) / 255, NEW_OPACITY), dark, np.array(OLD_RGB) / 255, OLD_OPACITY)
+    return (255 * np.clip(np.concatenate([rgb, 1 - white[..., None]], axis=-1), 0, 1)).astype(np.uint8)

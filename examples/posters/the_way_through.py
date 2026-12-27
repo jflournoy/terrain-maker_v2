@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw
 from rasterio.warp import Resampling
 from scipy import ndimage
 
-from close_ups import (EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch, finished_close_up,
+from close_ups import (EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch,
                        render_close_up)
 from mountain_roads import COLORS, ROAD_RGB
 from poster_style import INK, MUTED, TODAY, Sheet, poster_parser, save_print
@@ -157,7 +157,7 @@ def compose(folder):
     page = Sheet((24, 36), 250, "The Way Through", ((south + north) / 2, (west + east) / 2), (OLDEST, TODAY), str(OLDEST))
     px, gap = page.px, page.px(13)
     wide = (page.image.width - 2 * page.margin - (COLUMNS - 1) * gap) // COLUMNS
-    blocks = [fit(finished_close_up(folder / f"{name}.png"), wide) for name in STRETCHES]
+    blocks = [fit(cut_out(Image.open(folder / f"{name}.png"))[0], wide) for name in STRETCHES]
     # A very tall block would leave a hole beside it
     tallest = 1.2 * np.median([block.height for block in blocks])
     blocks = [block if block.height <= tallest else fit(block, round(block.width * tallest / block.height), round(tallest))

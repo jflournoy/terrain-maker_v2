@@ -316,3 +316,25 @@ def test_ski_dots_stand_level_and_none_is_cut_by_the_edge_of_the_map():
         else:
             assert np.ptp(level[pad]) == 0
         assert (level >= rough).all() and 0 < (level != rough).mean() < 0.1
+
+
+def test_close_up_roads_are_part_of_the_ground_and_an_old_one_grows_out_from_under_todays():
+    from types import SimpleNamespace
+
+    import close_ups
+    from rasterio import Affine
+    from region import Grid
+
+    grid = Grid(Affine(10, 0, 0, 0, -10, 2000), (200, 400))
+    block = SimpleNamespace(grid=grid, shape=grid.shape, cell=10, road_m=100)
+    today, old = np.array([[100.0, 1000], [3900, 1000]]), np.array([[1000.0, 1000], [2500, 300]])
+    cover = close_ups.road_cover(block, [today], [old])
+    wide = (cover["old"] > 0.5).sum(axis=0)
+    assert 0 < wide[110] < wide[200]
+    flat = np.zeros(grid.shape, np.float32)
+    rgba = close_ups.colors(flat + 100, flat, flat, flat, **cover).astype(int)
+    on_new, on_old, ground = rgba[100, 50], rgba[135, 175], rgba[20, 20]
+    assert on_new[:3].min() > 200 and on_new[3] == 0
+    assert on_old[:3].max() < ground[:3].max() and on_old[3] == ground[3] == 255
+    without = close_ups.road_cover(block, [today], [])
+    assert not without["old"].any() and not without["edge"].any()
