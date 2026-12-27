@@ -55,7 +55,7 @@ DISTANCE_M, EXAGGERATION = 88_000.0, 4.0
 FAR_M = 21_500.0                          # the land ends this far beyond LOOK_AT, just inside the frame
 OPEN_SEA = (1300, 500)                    # cells of sea added west and south, to fill the frame
 NAVAL_BASE = (32.722, -117.225, 32.685, -117.165)   # its ships stand up as spikes: north, west, south, east
-HALOS_M, HALO, GLOW = (95.0, 360.0), 0.45, 1.0      # how far bright water shines on what is around it, and how much
+HALOS_M, HALO, GLOW = (95.0, 360.0), 0.3, 0.45      # how far bright water shines on what is around it, and how much
 
 LAND = LinearSegmentedColormap.from_list("land", ["#2a2422", "#3d332d", "#6b5747", "#a88f74"])
 # Painted in this order: layer, color, opacity
