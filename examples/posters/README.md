@@ -7,10 +7,12 @@ quick draft.
 The maps are seen from straight above, but from a camera, as in an aerial photograph: high ground leans
 outward and spills over the edges. That is the library's `render_overhead`.
 Roads, rivers, borders and routes are painted into the mesh with `road_coverage`, so they take the light
-and the shape of the ground. Only words, signs and points of light are added to the finished image.
+and the shape of the ground. Points of light glow in the mesh as well. Only words and
+signs are added to the finished image.
 
 Every map is one more look at the same ground at another time. So every sheet has one line of time at
-its foot, from the ice age to today, with a mark where that map belongs. The line is at the same height
+its foot, from 500 million years ago to today, with a mark where that map belongs. The gray shape on it is
+the land by the age of its rock. The line is at the same height
 on every size: hang the prints with their bottoms level, and it goes on from one to the next.
 
 **New here? Start with [`place_to_print.py`](place_to_print.py)**, which takes any place on Earth from
@@ -27,17 +29,12 @@ python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -1
 | ![](../../docs/images/posters/drowned_coast.jpg)<br>[`drowned_coast.py`](drowned_coast.py)<br>The coast of 20,000 years ago, from sonar | ![](../../docs/images/posters/the_way_through.jpg)<br>[`the_way_through.py`](the_way_through.py)<br>How the land shapes 24 stretches of road |
 | ![](../../docs/images/posters/two_raindrops.jpg)<br>[`two_raindrops.py`](two_raindrops.py)<br>Two drops land side by side and end far apart | ![](../../docs/images/posters/river_whiplash.jpg)<br>[`river_whiplash.py`](river_whiplash.py)<br>Where a big storm's water goes |
 | ![](../../docs/images/posters/coast_1769.jpg)<br>[`coast_1769.py`](coast_1769.py)<br>The land before dams, fill and streets | ![](../../docs/images/posters/wetlands_1769.jpg)<br>[`wetlands_1769.py`](wetlands_1769.py)<br>Its bays, tidal flats and marshes |
-| ![](../../docs/images/posters/city_1904.jpg)<br>[`city_1904.py`](city_1904.py)<br>An old survey draped on today's ground | ![](../../docs/images/posters/ridgelines.jpg)<br>[`ridgelines.py`](ridgelines.py)<br>The ridges between river basins |
+| ![](../../docs/images/posters/city_1904.jpg)<br>[`city_1904.py`](city_1904.py)<br>An old survey draped on today's ground | ![](../../docs/images/posters/city_1953.jpg)<br>[`city_1953.py`](city_1953.py)<br>The survey of 1952–55, with the city in rose |
 
 [`warm_coast.py`](warm_coast.py) is a companion to The Drowned Coast: the coast of 3 million years ago,
 reconstructed from the seabed rocks of that time and the rise of the land since.
 
 ![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
-
-[`city_1953.py`](city_1953.py) hangs beside 1904: the survey of 1952–55, from the border to Poway, with the city in rose.
-`--overhead` looks straight down, from a camera near enough that the mountains lean out over the edges.
-
-![San Diego, 1953](../../docs/images/posters/city_1953.jpg)
 
 [`ecoregions.py`](ecoregions.py) lays the ecoregions that scientists drew, in white, over kinds of place that
 clustering found on its own: 186 of them in California, from 27 measures of climate, soil, terrain, plants and rock.

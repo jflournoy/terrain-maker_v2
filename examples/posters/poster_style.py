@@ -175,24 +175,19 @@ class Page(Sheet):
         origin: Add it to a pixel of the render the picture was cut from to get the pixel of the page.
     """
 
-    def __init__(self, inches, picture, title, where, when, words="", below=0.0, corner=(0, 0), fill=False,
+    def __init__(self, inches, picture, title, where, when, words="", below=0.0, corner=(0, 0),
                  rocks=None):
         """
         Args:
             picture: Image, laid down at its own resolution.
             below: Inches to keep free under the picture, above the rock.
             corner: The pixel of the render at the picture's top left, as cut_out returns.
-            fill: Take rows off the top of the picture so that it reaches from margin to margin.
             The others are a Sheet's.
         """
         ceiling = self.TITLE_BASE + self.GAP
         wide, tall = inches[0] - 2 * self.MARGIN, inches[1] - self.FLOOR - self.GAP - below - ceiling
         if tall <= 0:
             raise ValueError("No room for the picture on this page")
-        if fill:
-            spare = max(0, int(np.ceil(picture.height - tall * picture.width / wide)))
-            picture = picture.crop((0, spare, *picture.size))
-            corner = (corner[0], corner[1] + spare)
         super().__init__(inches, max(picture.width / wide, picture.height / tall), title, where, when, words, rocks)
         self.left = (self.image.width - picture.width) // 2
         self.top = self.inch(ceiling) + max(0, self.inch(tall) - picture.height) // 2
