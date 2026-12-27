@@ -61,12 +61,13 @@ SLOPE_ZOOM, BLOCK = 12, 8              # tiles with pixels of 27 m, and how many
 HILL_BLUR_M = 400.0
 GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
 DARK = (22, 26, 44)
+GOLD = colormaps["cividis"](.97)[:3]    # of the dots; white ones looked like specks of snow
 SNOW, STRENGTH = (.94, .98, .98), .75          # mako with some of its color taken out, turning to snow at its top
 THIN, FULL = .06, .4                   # winters fade out as the part of the land with snow goes from FULL to THIN
 SKI_PLACES = Path(__file__).with_name("ski_places.csv")
 DEPTHS_M = (0, 25, 100, 250)
 ICE = ("#edf4f6", "#c9d9e5", "#94afc9", "#54759f")            # the lakes, frozen, at those depths
-SMALL_LAKE_M2, GREAT_LAKE_M2 = 4e5, 1e9
+SMALL_LAKE_M2, GREAT_LAKE_M2 = 1.5e7, 1e9
 SURVEYS = ("michigan", "huron", "erie", "superior", "ontario")
 SURVEY = "https://www.ngdc.noaa.gov/mgg/greatlakes/{0}/data/netcdf/{0}_lld.grd.gz"
 
@@ -256,7 +257,7 @@ def lay_dots(rgb, grid):
     """The colors with a dot on Detroit and on each ski place: the more trails, the larger."""
     spots, across, rim = dots(grid)
     rgb = paint(rgb, grid.lines(spots, across + 2 * rim), np.array(DARK) / 255)
-    return paint(rgb, grid.lines(spots, across), (1, 1, 1))
+    return paint(rgb, grid.lines(spots, across), GOLD)
 
 
 def level_dots(heights, grid):
@@ -280,9 +281,9 @@ def dots(grid):
     to_map = Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform
     places = ski_places()
     spots = [np.repeat([to_map(lon, lat)], 2, axis=0) for _, lat, lon, _, _ in places]
-    across = np.array([2 * inch * (.075 if trails is None else .028 + .007 * np.log(trails))
+    across = np.array([2 * inch * (.075 if trails is None else .042 + .008 * np.log(trails))
                        for *_, trails, _ in places])
-    return spots, across, .016 * inch
+    return spots, across, .02 * inch
 
 
 def ski_places():
@@ -335,6 +336,10 @@ def draw_key(page, y):
                f"most snow, on good hills. Dimmer past {HOURS} hours from Detroit")
     draw_scale(page, page.left + page.inch(11.4), y, "When", shade(np.linspace(0, 1, 400)),
                "never 4 inches of snow", "every day")
+    x, middle, size = page.left + page.inch(10.15), y + page.inch(.12), page.inch(.06)
+    page.draw.ellipse([x - size, middle - size, x + size, middle + size], outline=DARK, width=page.inch(.02),
+                      fill=tuple(int(255 * band) for band in GOLD))
+    page.draw.text((x + page.inch(.12), middle), "ski trails", font=page.type(.19), fill=MUTED, anchor="lm")
 
 
 def draw_scale(page, x, y, title, colors, low, high):
