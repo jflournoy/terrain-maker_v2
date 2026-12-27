@@ -19,6 +19,7 @@ from terrain_maker.terrain.overture import project_shapes
 VIEW = (32.50, -117.60, 33.74, -115.70)      # south, west, north, east
 BBOX = (32.40, -117.90, 33.84, -115.60)
 INCHES = (20, 24)
+BOLDER = 1.35                                # than California's lines, for steeper slopes with more shade
 CELL, COARSE = 45.0, 150.0                   # metres: of the map, and of the grid that groups are worked out on
 EXAGGERATION = 9.0
 SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), .62
@@ -73,7 +74,7 @@ def make(args):
         box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
         lines = [shapely.transform(shapely.intersection(shape, box), lambda xy: np.column_stack(to_map(*xy.T)))
                  for shape in borders()]
-        rgb = lay_borders(rgb, grid, lines, grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN))
+        rgb = lay_borders(rgb, grid, lines, BOLDER * grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN))
         heights = elevation(BBOX, CELL, FOLDER / f"dem_{CELL:g}m.tif", zoom=12)[0][rows, cols]
         render(path, np.where(sea, 0, np.maximum(flat(heights, lakes), 0)), grid.tf, UTM, rgb, args.width, args.samples,
                exaggeration=EXAGGERATION, sun_elevation=42, sun_intensity=.10, sky_strength=.19)
