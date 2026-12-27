@@ -19,10 +19,10 @@ on every size: hang the prints with their bottoms level, and it goes on from one
 its edges to a finished print, lakes and rivers included, in one short page of code:
 
 ```bash
-python examples/posters/place_to_print.py "Mount Rainier" 46.72 -121.95 46.99 -121.50
+python examples/posters/place_to_print.py "Grand Canyon" 35.96 -112.36 36.34 -111.82
 ```
 
-![Mount Rainier](../../docs/images/posters/mount_rainier.jpg)
+![Grand Canyon](../../docs/images/posters/grand_canyon.jpg)
 
 | | |
 |:---:|:---:|
