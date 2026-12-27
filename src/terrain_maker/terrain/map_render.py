@@ -226,7 +226,7 @@ SENSOR_MM = 36.0  # of the camera, along the longer side of the image
 BLEND_PX = 4      # the farthest that the edge of a render blends into its background
 
 
-def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False, drawn=None):
+def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False):
     """Lift a render_perspective image off its black background, to lay on paper of any color.
 
     Only pure black that reaches the frame counts as background, with the dim pixels where the
@@ -237,7 +237,6 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False
         threshold: Brightest a pixel of that blend may be in any channel, 0-255.
         trim: Pixels taken off the edge, where the render blends into black.
         islands: Keep every piece of terrain, not only the largest.
-        drawn: The same image with lines or words added, to cut out in its place.
 
     Returns:
         (RGBA image cropped to the terrain with a smooth edge, (left, top) of the crop).
@@ -260,8 +259,7 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False
     if len(rows) == 0:
         raise ValueError(f"Nothing is left after trimming {trim} pixels")
     box = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-    picture = image if drawn is None else drawn
-    rgba = np.dstack([np.asarray(picture.convert("RGB")), np.round(255 * alpha).astype(np.uint8)])[box]
+    rgba = np.dstack([rgb, np.round(255 * alpha).astype(np.uint8)])[box]
     return Image.fromarray(rgba), (int(cols[0]), int(rows[0]))
 
 

@@ -33,6 +33,7 @@ import seaborn  # noqa: F401  (gives matplotlib mako)
 from poster_style import INK, MUTED, Page, poster_parser, save_print
 from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid, flat
 from terrain_maker.snow.water_model import MONTHS, SEASON, snow_days
+from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.driving import KMH, drive_times
 from terrain_maker.terrain.elevation_tiles import TILE_CRS, TILE_PX, bbox_tiles, fetch_tile, tile_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
@@ -76,7 +77,7 @@ def main():
     path = args.output_dir / "snow_days_render.png"
     seasons = snow_days(BBOX, WINTERS, MODEL_SNOW_M, FOLDER / "snow_days.npz")
     if not args.compose_only:
-        rgb = paint(grid, wet, great, seasons)
+        rgb = lay_dots(map_colors(grid, wet, great, seasons), grid)
         heights = level(tile_dem(BBOX, HEIGHT_ZOOM, CRS, CELL, TILE_CACHE, path=FOLDER / "dem.tif"), grid)
         heights = flat(heights, wet)
         layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
@@ -87,7 +88,7 @@ def main():
     (picture, corner), view = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
     page = Page(INCHES, picture, "Snow days", DETROIT, (WINTERS[0], WINTERS[-1]),
                 f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW, corner=corner)
-    draw_places(page, view)
+    draw_names(page, view)
     draw_months(page, page.bottom + page.inch(.28), grid, wet, seasons)
     save_print(page.finish(CREDIT), args.output_dir / "snow_days.png")
 
@@ -149,7 +150,7 @@ def ground():
                    for shapes in (lakes, great))
 
 
-def paint(grid, wet, great, seasons):
+def map_colors(grid, wet, great, seasons):
     """The colors of the map, as RGB from 0 to 1. Land more than HOURS from Detroit is dimmed."""
     rgb = scale(sledding(grid, ~wet, seasons))
     far = .4 * np.clip((reach(grid) - HOURS + .2) / .4, 0, 1)[..., None]
@@ -251,19 +252,33 @@ def reach(grid):
 # The page ----------------------------------------------------------------------------------------
 
 
-def draw_places(page, view):
-    """Detroit, and everywhere with trails for cross-country skiing: the more trails, the larger the dot."""
+def lay_dots(rgb, grid):
+    """The colors with a dot on Detroit and on each ski place: the more trails, the larger."""
+    inch = grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN)
+    to_map = Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform
+    places = ski_places()
+    spots = [np.repeat([to_map(lon, lat)], 2, axis=0) for _, lat, lon, _, _ in places]
+    across = np.array([2 * inch * (.075 if trails is None else .028 + .007 * np.log(trails))
+                       for *_, trails, _ in places])
+    rgb = paint(rgb, grid.lines(spots, across + .032 * inch), np.array(DARK) / 255)
+    return paint(rgb, grid.lines(spots, across), (1, 1, 1))
+
+
+def ski_places():
+    """Detroit, whose trails are None, and everywhere with trails for cross-country skiing."""
     with open(SKI_PLACES, newline="") as file:
-        places = [(row["name"], float(row["lat"]), float(row["lon"]), int(row["trails"]), row["side"])
-                  for row in csv.DictReader(file)]
-    for name, lat, lon, trails, side in reversed([("Detroit", *DETROIT, None, "right"), *places]):
+        return [("Detroit", *DETROIT, None, "right"),
+                *((row["name"], float(row["lat"]), float(row["lon"]), int(row["trails"]), row["side"])
+                  for row in csv.DictReader(file))]
+
+
+def draw_names(page, view):
+    """The names of the larger ski places, each beside its dot."""
+    for name, lat, lon, trails, side in reversed(ski_places()):
         x, y = view.lonlat(lon, lat) + page.origin
         if not (page.left < x < page.image.width - page.left and page.top < y < page.bottom):
             continue
         home = trails is None
-        r = page.inch(.075 if home else .028 + .007 * np.log(trails))
-        page.draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=DARK,
-                          width=max(1, page.inch(.016)))
         away = page.inch(.09) * (1 if side == "right" else -1)
         page.draw.text((x + away, y), name, font=page.type(.24 if home else .17, 500), fill=(255, 255, 255),
                        anchor="lm" if side == "right" else "rm", stroke_width=max(1, page.inch(.016)),

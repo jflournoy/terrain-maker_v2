@@ -22,7 +22,8 @@ from PIL import Image
 from rasterio.transform import Affine
 from scipy import ndimage
 
-from city_1904 import HERE, PAPER, close_seams, colors, compose, shore_line, todays_sea, view_ground, window_of
+from city_1904 import HERE, PAPER, close_seams, compose, shore_line, todays_sea, view_ground, window_of
+from city_1904 import colors as printed_map
 from poster_style import poster_parser, save_print
 from region import UTM, Grid, lonlat, utm
 from scans import scan
@@ -64,6 +65,7 @@ LINE_M = 80.0                  # and strips narrower than this, which are lines
 # Long curves on open ground, the bends that the land asks for kept, and never far from the printed road
 ROUTE_STYLE = {"open_m": 5000.0, "dictated_m": 700.0, "round_m": 900.0, "exaggerate": 0.3,
                "max_shift_m": 180.0, "join_m": 100.0}
+ROUTE_M, ROUTE_RGB, ROUTE_OPACITY = 170.0, (1.0, .99, .97), 0.66      # wide, with the map showing through
 
 
 def main():
@@ -78,13 +80,11 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    routes = json.loads(args.routes.read_text()) if args.routes else []
     dem, grid = view_ground(args.cell, OVERHEAD if args.overhead else VIEW, BBOX, "dem_1953")
     lights = [(lat, lon, *height_at(lat, lon, dem, grid), size) for lat, lon, size in args.light]
     page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
                    "1953, pop. 334,400", CREDIT, darkest=24,
-                   lights=[(*HERE, 0, 1), *lights],
-                   routes=as_roads(routes, dem, grid))
+                   lights=[(*HERE, 0, 1), *lights])
     save_print(page, args.output_dir / "city_1953.png")
 
 
@@ -97,12 +97,17 @@ def height_at(lat, lon, dem, grid):
 
 
 def as_roads(routes, dem, grid):
-    """Routes styled as one network of roads on graded ground, as (latitude, longitude, height) points."""
+    """Routes styled as one network of roads, and the ground graded for them."""
     lines = [resample_line(np.column_stack(utm(*np.transpose(route))), 30.0) for route in routes]
     lines = [road["styled"] for road in stylize_network(lines, dem, grid.tf, **ROUTE_STYLE)]
-    ground = grade_roads(dem, grid.tf, lines)
-    places = [lonlat(*line.T)[::-1] for line in lines]
-    return [np.column_stack([lat, lon, height_at(lat, lon, ground, grid)]) for lat, lon in places]
+    return lines, grade_roads(dem, grid.tf, lines)
+
+
+def colors(z, *layers):
+    """The printed map with the routes on it. Their soft dark edge parts them from pale ground."""
+    *layers, edge, route = layers
+    rgb = printed_map(z, *layers) / 255
+    return (255 * paint(paint(rgb, edge, (.05, .05, .08), .4), route, ROUTE_RGB, ROUTE_OPACITY)).astype(np.uint8)
 
 
 def render(path, args):
@@ -129,6 +134,13 @@ def render(path, args):
     made, water = soft(made), soft(water)
     layers = {"red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water,
               "shore": shore_line(made, water, args.cell), "road": np.zeros(dem.shape, np.float32)}
+    if args.routes:
+        lines, dem = as_roads(json.loads(args.routes.read_text()), dem, grid)
+        route = grid.lines(lines, ROUTE_M)
+        edge = ndimage.gaussian_filter(grid.lines(lines, 1.5 * ROUTE_M), 0.2 * ROUTE_M / grid.cell) * (1 - route)
+    else:
+        edge = route = np.zeros(dem.shape, np.float32)
+    layers |= {"edge": edge, "route": route}
     layers = {name: layer.astype(np.float32) for name, layer in layers.items()}
     terrain = terrain_from_grid(dem, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * dem.size))
     (x0, y0), (x1, y1) = utm(*view[:2]), utm(*view[2:])

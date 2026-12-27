@@ -6,6 +6,8 @@ quick draft.
 
 The maps are seen from straight above, but from a camera, as in an aerial photograph: high ground leans
 outward and spills over the edges. That is the library's `render_overhead`.
+Roads, rivers, borders and routes are painted into the mesh with `road_coverage`, so they take the light
+and the shape of the ground. Only words, signs and points of light are added to the finished image.
 
 Every map is one more look at the same ground at another time. So every sheet has one line of time at
 its foot, from the ice age to today, with a mark where that map belongs. The line is at the same height

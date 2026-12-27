@@ -6,8 +6,9 @@ from rasterio.transform import Affine
 from rasterio.warp import Resampling
 from scipy import ndimage
 
-from ecoregions import (borders, draw_borders, draw_likeness, ecoregions, facts, heading, ink, kept_groups, lay,
-                        likeness, line_sample, note, number, pale, render, shades, smooth_canvas, soft_majority, to_rgb)
+from ecoregions import (borders, draw_likeness, ecoregions, facts, heading, ink, kept_groups, lay,
+                        lay_borders, likeness, line_sample, note, number, pale, render, shades, smooth_canvas,
+                        soft_majority, to_rgb)
 from kinds_of_place import BBOX, CRS, FOLDER, GRID
 from poster_style import INK, PAPER, Page, save_print
 from region import TILE_CACHE, Grid
@@ -15,6 +16,7 @@ from terrain_maker.terrain.elevation_tiles import tile_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out
 
 INCHES, FOOT = (20, 24), .2          # FOOT is the room under the map
+TALL, WIDE = INCHES[1] - Page.LINE - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN     # of the map
 SPLIT, SMOOTH, EDGE = 4, 2.2, 8      # cells of the map in a kilometre; blur of the groups; cells around the state
 EXAGGERATION = 10.0
 CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares by climate, soil, rock, terrain and "
@@ -40,15 +42,16 @@ def make(args):
     grid = Grid(GRID.tf * Affine.scale(1 / SPLIT), (GRID.shape[0] * SPLIT, GRID.shape[1] * SPLIT))
     land = ecoregions(grid, CRS)[0] > 0
     rows, cols = (slice(at.min() - EDGE, at.max() + EDGE + 1) for at in np.nonzero(land))
-    land, tf = land[rows, cols], grid.window(rows, cols).tf
+    land, part = land[rows, cols], grid.window(rows, cols)
     known = facts("california")
     colors = shades(known["shades"], SCALES)
     table = np.array([colors[group] for group in range(len(colors))])
     path = args.output_dir / "ecoregions_california_render.png"
     if not args.compose_only:
-        rgb = table[groups_on_map(grid.shape)[rows, cols]]
+        inch = max(land.shape[0] / TALL, land.shape[1] / WIDE) * part.cell
+        rgb = lay_borders(table[groups_on_map(grid.shape)[rows, cols]], part, borders(), inch)
         relief = np.where(land, np.maximum(heights(grid)[rows, cols], 0), np.nan)
-        render(path, relief, tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION,
+        render(path, relief, part.tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION,
                sun_elevation=46, sun_intensity=.105, sky_strength=.23)
     page = lay_map(path)
     draw_table(page, page.image.width - page.margin - page.inch(6.95), page.inch(11.6), table, known)
@@ -88,11 +91,10 @@ def heights(grid):
 
 def lay_map(path):
     """The page with the state cut out."""
-    tall, wide = INCHES[1] - Page.LINE - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN
     image, view = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
-    ppi = max(image.height / tall, image.width / wide)
-    state, corner = cut_out(image, islands=True, drawn=draw_borders(image, borders(), lambda xy: view.xy(*xy.T), ppi))
-    sheet = Image.new("RGB", (round(ppi * wide), state.height), PAPER)
+    state, corner = cut_out(image, islands=True)
+    ppi = max(image.height / TALL, image.width / WIDE)
+    sheet = Image.new("RGB", (round(ppi * WIDE), state.height), PAPER)
     sheet.paste(state, (0, 0), state)
     page = Page(INCHES, sheet, "California", (37.2, -119.3), None, corner=corner)
     for order, (right, down) in enumerate(REGIONS.values(), 1):

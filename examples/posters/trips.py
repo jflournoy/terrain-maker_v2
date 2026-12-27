@@ -7,7 +7,7 @@ import shapely
 from pyproj import Transformer
 from scipy import ndimage
 
-from poster_style import lay_bands, lay_shape
+from poster_style import lay_shape
 from region import HEIGHT_UNIT
 
 LINE_WIDTH, SIGN_WIDTH = 1 / 560, 1 / 85      # in widths of the picture
@@ -34,15 +34,16 @@ def on_picture(xy, ground, grid, view):
     return view.xyz(*np.transpose(xy), height)
 
 
-def draw_way(image, lines, ground, grid, view, color, wide=LINE_WIDTH):
-    """Lines on the ground, with a white edge."""
+def way_cover(lines, grid, width=LINE_WIDTH):
+    """How much of each cell the line of a trip covers, and its white edge, as layers for the mesh.
+
+    width is in widths of the map.
+    """
     # Smoothed over about 60 m, for the GPS wanders
     even = [shapely.get_coordinates(shapely.segmentize(shapely.LineString(xy), 30)) for xy in lines]
-    drawn = [on_picture(np.vstack([xy[0], ndimage.gaussian_filter1d(xy, 2, axis=0, mode="nearest")[1:-1], xy[-1]]),
-                        ground, grid, view) for xy in even]
-    thick = image.width * wide
-    lay_bands(image, drawn, 1.6 * thick, 0.9, color=WHITE, shadow=0.5, round_ends=True)
-    lay_bands(image, drawn, thick, 1.0, color=color, round_ends=True)
+    smooth = [np.vstack([xy[0], ndimage.gaussian_filter1d(xy, 2, axis=0, mode="nearest")[1:-1], xy[-1]]) for xy in even]
+    thick = width * grid.shape[1] * grid.cell
+    return {"way_edge": grid.lines(smooth, 1.6 * thick), "way": grid.lines(smooth, thick)}
 
 
 def lay_sign(image, foot, face_rgb, drawing, drawing_rgb, wide=SIGN_WIDTH):

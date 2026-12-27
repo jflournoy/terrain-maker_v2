@@ -1,6 +1,5 @@
 """Hills, lakes, rivers and wetlands, for any place on Earth: the prints of lake country."""
 
-from functools import partial
 from typing import Callable, NamedTuple, Tuple
 
 import matplotlib
@@ -95,8 +94,8 @@ def wetlands(grid, crs, box, path):
     return WETLAND_OPACITY * ndimage.gaussian_filter(covered.astype(np.float32), WETLAND_BLUR_M / grid.cell)
 
 
-def colors(look, z, lakes, rivers, streams, wetlands=0.0, depth=0.0):
-    """Colors of the ground z, which has the beds of lakes in it where depth is not 0."""
+def colors(look, z, lakes, rivers, streams, wetlands=0.0, depth=0.0, way_edge=0.0, way=0.0):
+    """Colors of the ground z, which has the beds of lakes in it where depth is not 0, and of a trip over it."""
     z = z + depth
     low, high = np.nanpercentile(z, [0.5, 99.8])
     start, end = look.part
@@ -106,15 +105,21 @@ def colors(look, z, lakes, rivers, streams, wetlands=0.0, depth=0.0):
     shore = look.lakes(0.0)[:3]
     for cover, color in ((streams, shore), (rivers, shore), (lakes, bed)):
         rgb = paint(rgb, cover, color)
+    for cover, color in ((way_edge, (1, 1, 1)), (way, np.array(look.way) / 255)):
+        rgb = paint(rgb, cover * np.ones(z.shape), color)
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
 def render_block(path, ground, grid, crs, cover, *, width, exaggeration, look="autumn", samples=48):
     """The country as a block seen from the south, on black.
 
-    cover is what water found, and maybe the wetlands, and the depth of lakes to carve out of the ground.
+    cover is what water found, and maybe the wetlands, the depth of lakes to carve out of the ground, and
+    the line of a trip.
     """
-    terrain = terrain_from_grid(ground - cover.get("depth", 0), grid.tf, crs, partial(colors, LOOKS[look]), cover,
+    def in_look(z, *layers):
+        return colors(LOOKS[look], z, **dict(zip(cover, layers)))
+
+    terrain = terrain_from_grid(ground - cover.get("depth", 0), grid.tf, crs, in_look, cover,
                                 target_vertices=int(1.05 * ground.size))
     rows, cols = grid.shape
     return render_perspective(terrain, path, width, round(width * .95), look_at=grid.tf * (cols / 2, rows / 2),

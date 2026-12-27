@@ -346,7 +346,7 @@ def stylize_network(roads, dem, transform, *, join_m=1000.0, beside_m=125.0, sha
     return done
 
 
-def road_coverage(lines, widths_m, transform, shape, *, supersample=4):
+def road_coverage(lines, widths_m, transform, shape, *, supersample=4, cap="round"):
     """Fraction of each grid cell covered by roads, for coloring roads on the mesh.
 
     Args:
@@ -354,6 +354,7 @@ def road_coverage(lines, widths_m, transform, shape, *, supersample=4):
         widths_m: Drawn width of each: one value, or one per point to taper along the road.
         transform, shape: The grid, usually the DEM's.
         supersample: Sub-cells per side; edges are smooth to 1 / supersample**2.
+        cap: "round" or "flat" ends, for lines of one width; tapered ones are always round.
 
     Returns:
         float32 array in [0, 1].
@@ -374,7 +375,7 @@ def road_coverage(lines, widths_m, transform, shape, *, supersample=4):
     for xy, width in zip(lines, widths_m):
         width = np.broadcast_to(np.asarray(width, dtype=float), len(xy))
         if np.ptp(width) == 0:
-            shapes.append(LineString(xy).buffer(width[0] / 2))
+            shapes.append(LineString(xy).buffer(width[0] / 2, cap_style=cap))
         else:
             shapes += [LineString(xy[k:k + 2]).buffer((width[k] + width[k + 1]) / 4)
                        for k in range(len(xy) - 1)]

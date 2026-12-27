@@ -17,11 +17,12 @@ import numpy as np
 import shapely
 from PIL import Image, ImageDraw
 from rasterio.warp import Resampling
+from scipy import ndimage
 
 from close_ups import (EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch, finished_close_up,
                        render_close_up)
 from mountain_roads import COLORS, ROAD_RGB
-from poster_style import INK, MUTED, TODAY, Sheet, lay_bands, poster_parser, save_print
+from poster_style import INK, MUTED, TODAY, Sheet, poster_parser, save_print
 from region import UTM, elevation, lonlat
 from road_lines import BBOX, FOLDER, RoadSystem
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
@@ -85,7 +86,7 @@ STRETCHES = {
 }
 
 ROAD_WIDTHS_M = {"motorway": 300.0, "trunk": 240.0, "primary": 170.0, "secondary": 110.0, "tertiary": 70.0}
-FEATURED_M, FEATURED_RGB = 330.0, (12, 8, 16)     # the featured roads on the main map, along their whole length
+FEATURED_M, FEATURED_RGB = 330.0, (.05, .03, .06)     # the featured roads on the main map, along their whole length
 HIGHLIGHT_M, HIGHLIGHT_OPACITY = 520.0, 0.65      # and the stretches of the close-ups
 OVERVIEW_EXAGGERATION = 3.7
 OLDEST = 1871                                     # the toll road from Banner up to Julian
@@ -113,10 +114,7 @@ def render(args):
     routes = {name: system.route(s.road, s.start, s.end) for name, s in STRETCHES.items()}
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "roads.json").write_text(json.dumps({
-        "stretches": {name: np.round(route).tolist() for name, route in routes.items()},
-        "middles": {name: route[len(route) // 2].tolist() for name, route in routes.items()},
-        "featured": [np.round(line).tolist() for road in sorted({s.road for s in STRETCHES.values()})
-                     for line in system.whole(road)]}))
+        "middles": {name: route[len(route) // 2].tolist() for name, route in routes.items()}}))
     for name in args.only:
         path = args.output_dir / f"{name}.png"
         if name == "overview":
@@ -132,12 +130,20 @@ def render_overview(system, routes, path, width, samples):
     ground = grade_roads(np.where(sea > 0, 0, dem), grid.tf, routes, width_m=300, shoulder_m=150, max_cut_m=30)
     roads = grid.lines([shapely.get_coordinates(line) for line in system.lines],
                        [ROAD_WIDTHS_M[kind] for kind in system.classes])
+    whole = [line for road in sorted({s.road for s in STRETCHES.values()}) for line in system.whole(road)]
+    featured = grid.lines(whole, FEATURED_M)
+    stretches = grid.lines(routes, HIGHLIGHT_M, cap="flat")
+    edge = ndimage.gaussian_filter(grid.lines(routes, 1.4 * HIGHLIGHT_M, cap="flat"), 0.2 * HIGHLIGHT_M / grid.cell)
 
-    def colors(z, roads, sea):
-        rgb = shoreline_colormap(z, sea, **COLORS) / 255.0
-        return (paint(rgb, roads, ROAD_RGB, 0.7) * 255).astype(np.uint8)
+    def colors(z, roads, sea, featured, edge, stretches):
+        land = paint(shoreline_colormap(z, sea, **COLORS) / 255.0, roads, ROAD_RGB, 0.7)
+        rgb = paint(paint(land, featured, FEATURED_RGB, 0.85), edge, (0, 0, 0), 0.5)
+        # The stretches are see-through white, on the land itself rather than on the dark line
+        veil = paint(land, np.ones(z.shape), np.array(NEW_RGB) / 255, HIGHLIGHT_OPACITY)
+        return (255 * paint(rgb, stretches, veil)).astype(np.uint8)
 
-    terrain = terrain_from_grid(ground, grid.tf, UTM, colors, {"roads": roads, "sea": sea}, target_vertices=6_000_000)
+    layers = {"roads": roads, "sea": sea, "featured": featured, "edge": edge, "stretches": stretches}
+    terrain = terrain_from_grid(ground, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * ground.size))
     render_overhead(terrain, path, width, exaggeration=OVERVIEW_EXAGGERATION, samples=samples, sun_elevation=42,
                     sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
@@ -177,18 +183,9 @@ def fit(image, width, height=None):
 
 def lay_overview(page, folder, width, top):
     """Put the main map, numbered, against the right margin. Returns its bottom."""
-    bare = Image.open(folder / "overview.png").convert("RGB")
+    picture, corner = cut_out(Image.open(folder / "overview.png"))
     ground = OverheadImage.load(folder / "overview.overhead.npz")
     roads = json.loads((folder / "roads.json").read_text())
-    picture, land, scale = bare.copy(), bare, ground.px_per_unit
-    featured, stretches = ([ground.xy(*np.array(line).T) for line in lines]
-                           for lines in (roads["featured"], roads["stretches"].values()))
-    lay_bands(picture, featured, FEATURED_M * scale, 0.85, color=FEATURED_RGB)
-    # The stretches are see-through white, on the land itself rather than on the dark line
-    lay_bands(picture, stretches, HIGHLIGHT_M * scale, 0.0, shadow=0.7)
-    lay_bands(picture, stretches, HIGHLIGHT_M * scale, 1.0, color=land)
-    lay_bands(picture, stretches, HIGHLIGHT_M * scale, HIGHLIGHT_OPACITY, color=NEW_RGB)
-    picture, corner = cut_out(bare, drawn=picture)
     left, height = page.image.width - page.margin - width, round(picture.height * width / picture.width)
     laid = fit(picture, width, height)
     page.image.paste(laid, (left, top), laid)

@@ -47,7 +47,7 @@ ROUTES = ([("US:I", number) for number in ("8", "5", "15", "805")]
 COLORS = dict(land_cmap="magma", land_part=(0.47, 1.0), land_max_m=1800.0, land_gamma=0.62,
               water_cmap="mako", water_part=(0.10, 0.95), water_max_depth_m=600.0, water_gamma=0.45)
 INTERSTATE_RGB, ROAD_RGB, ROAD_OPACITY = (0.21, 0.21, 0.23), (0.28, 0.28, 0.30), 0.85
-INTERSTATE_M, ROAD_M = 220.0, 145.0      # drawn widths
+INTERSTATE_M, ROAD_M, PASS_M = 220.0, 145.0, 260.0      # drawn widths, the last of the dots on passes
 CHALK, HALO = (255, 250, 240), (22, 18, 16)
 
 
@@ -58,10 +58,8 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, dem, grid, sea, roads, args)
-    bare = Image.open(path).convert("RGB")
-    picture = bare.copy()
-    label_passes(picture, roads, OverheadImage.load(path.with_suffix(".overhead.npz")))
-    picture, _ = cut_out(bare, drawn=picture)
+    picture, corner = cut_out(Image.open(path))
+    label_passes(picture, roads, OverheadImage.load(path.with_suffix(".overhead.npz")), corner)
     picture.save(args.output_dir / "mountain_roads.png")
     print(f"Map: {args.output_dir / 'mountain_roads.png'}")
 
@@ -123,38 +121,44 @@ def render(path, dem, grid, sea, roads, args):
 
     interstates = [road for road in roads if road["key"][0] == "US:I"]
     others = [road for road in roads if road["key"][0] != "US:I"]
-    layers = {"minor": cover(others, ROAD_M), "major": cover(interstates, INTERSTATE_M), "sea": sea.astype(np.float32)}
+    layers = {"minor": cover(others, ROAD_M), "major": cover(interstates, INTERSTATE_M), "sea": sea.astype(np.float32),
+              "dots": grid.lines([road["styled"][[i, i]] for road, i, _ in marked_passes(roads)], PASS_M)}
     terrain = terrain_from_grid(ground, grid.tf, UTM, colors, layers, target_vertices=args.target_vertices)
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=42,
                     sun_azimuth=315, sun_intensity=.09, sky_strength=.15)
 
 
-def colors(z, minor, major, sea):
+def colors(z, minor, major, sea, dots):
     rgb = shoreline_colormap(z, sea, **COLORS) / 255.0
     rgb = paint(paint(rgb, minor, ROAD_RGB, ROAD_OPACITY), major, INTERSTATE_RGB, ROAD_OPACITY)
+    rgb = paint(rgb, dots, np.array(CHALK) / 255)
     return (rgb * 255).astype(np.uint8)
 
 
-def label_passes(picture, roads, ground):
-    """A small dot and the elevation where a road tops a pass, leaving out passes close to one already marked."""
+def marked_passes(roads):
+    """(road, index of its point, height in metres) of each pass, without those close to one already marked."""
+    marked = []
+    for road in roads:
+        for top in road["passes"]:
+            at = road["styled"][top["index"]]
+            if all(np.hypot(*(at - other["styled"][i])) >= 3000 for other, i, _ in marked):
+                marked.append((road, top["index"], top["elevation_m"]))
+    return marked
+
+
+def label_passes(picture, roads, ground, corner):
+    """The height of each marked pass, beside its road."""
     veil = Image.new("RGBA", picture.size)
     pen, scale = ImageDraw.Draw(veil), ground.px_per_unit
-    face, r, marked = font(max(13, 640 * scale), 500), 130 * scale, []
-    for road in roads:
-        line = ground.xy(*road["styled"].T)
-        for top in road["passes"]:
-            i = top["index"]
-            at = line[i]
-            if any(np.hypot(*(at - other)) < 3000 * scale for other in marked):
-                continue
-            marked.append(at)
-            along = line[min(i + 16, len(line) - 1)] - line[max(i - 16, 0)]
-            across = np.array([-along[1], along[0]]) / np.hypot(*along)
-            across = across if across[0] > 0 else -across
-            pen.ellipse([*(at - r), *(at + r)], fill=(*CHALK, 235), outline=(*HALO, 160))
-            pen.text(tuple(at + across * 420 * scale), f"{top['elevation_m']:,.0f} m", font=face, fill=(*CHALK, 215),
-                     anchor="lm", stroke_width=2, stroke_fill=(*HALO, 120))
-    picture.paste(veil, mask=veil)
+    face = font(max(13, 640 * scale), 500)
+    for road, i, height in marked_passes(roads):
+        line = ground.xy(*road["styled"].T) - corner
+        along = line[min(i + 16, len(line) - 1)] - line[max(i - 16, 0)]
+        across = np.array([-along[1], along[0]]) / np.hypot(*along)
+        across = across if across[0] > 0 else -across
+        pen.text(tuple(line[i] + across * 420 * scale), f"{height:,.0f} m", font=face, fill=(*CHALK, 215),
+                 anchor="lm", stroke_width=2, stroke_fill=(*HALO, 120))
+    picture.alpha_composite(veil)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ from poster_style import TODAY, Page, poster_parser, save_print
 from region import DATA, Grid, overture
 from terrain_maker.terrain.map_render import ViewImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
-from trips import BLACK, BLUE, SIGN_RED, draw_way, lay_sign, leg_lines, on_picture, read_trip, tent
+from trips import BLACK, SIGN_RED, lay_sign, leg_lines, on_picture, read_trip, tent, way_cover
 
 LIDAR = "https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-2m/8_2-mosaic-2m-dtm.tif"
 UTM = "EPSG:32617"
@@ -58,11 +58,12 @@ def main():
     grid = frame(trip, args.cell)
     path = args.output_dir / "render.png"
     if not args.compose_only:
-        render_block(path, lidar_ground(grid), grid, UTM, water(grid, *WATER),
+        cover = water(grid, *WATER) | (way_cover(whole_way(trip, grid), grid) if trip else {})
+        render_block(path, lidar_ground(grid), grid, UTM, cover,
                      width=args.width, exaggeration=EXAGGERATION, samples=args.samples)
     image = Image.open(path)
     if trip:
-        draw_trip(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
+        lay_camps(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
     picture, _ = cut_out(image)
     page = Page((24, 20), picture, "Canoe Lake", CANOE_LAKE, TODAY, args.words)
     save_print(page.finish(CREDIT), args.output_dir / "canoe_lake.png")
@@ -82,14 +83,18 @@ def frame(trip, cell):
     return Grid(Affine(cell, 0, x - wide / 2, 0, -cell, y + tall / 2), (round(tall / cell), round(wide / cell)))
 
 
-def draw_trip(image, trip, grid, view):
-    """The way paddled and carried, and a campsite sign at each night's camp."""
-    ground, legs = lidar_ground(grid), leg_lines(trip, UTM)
-    joined = [between(a[-1], b[0], grid) for a, b in zip(legs, legs[1:]) if np.hypot(*(b[0] - a[-1])) > grid.cell]
-    draw_way(image, legs + joined, ground, grid, view, BLUE)
+def whole_way(trip, grid):
+    """The way paddled and carried, with likely lines where the recordings leave gaps."""
+    legs = leg_lines(trip, UTM)
+    return legs + [between(a[-1], b[0], grid) for a, b in zip(legs, legs[1:]) if np.hypot(*(b[0] - a[-1])) > grid.cell]
+
+
+def lay_camps(image, trip, grid, view):
+    """A campsite sign at each night's camp."""
+    legs = leg_lines(trip, UTM)
     days = [leg["start"][:10] for leg in trip]
     camps = [leg[-1] for leg, day, after in zip(legs, days, days[1:]) if day != after]
-    for foot in on_picture(camps, ground, grid, view):
+    for foot in on_picture(camps, lidar_ground(grid), grid, view):
         lay_sign(image, foot, SIGN_RED, tent, BLACK)
 
 

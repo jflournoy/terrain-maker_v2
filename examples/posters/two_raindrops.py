@@ -13,17 +13,19 @@ still has to go. Runoff is modeled from bare terrain (AWS Terrain Tiles): see ru
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 from PIL import Image
+from rasterio.transform import Affine
 from scipy import ndimage
 
-from poster_style import TODAY, Page, lay_bands, poster_parser, save_print
-from region import UTM, lonlat
+from poster_style import TODAY, Page, poster_parser, save_print
+from region import UTM, Grid, lonlat
 from runoff import Runoff
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
-from terrain_maker.terrain.visualization.flow_lines import draw_segments, flow_lines
+from terrain_maker.terrain.visualization.flow_lines import flow_lines
 
 CREST = (32.87, -116.42)     # near Mount Laguna
 EXAGGERATION = 6.6
+FINER = 1.5                  # cells of the mesh to one of the runoff, so that thin streams stay sharp
 MIN_KM2 = 0.7                # the smallest streams drawn
 FAR_KM = 160.0               # where the color ramps end
 # Both ramps stay light enough to read on the dark relief, all the way to the crest
@@ -34,40 +36,46 @@ CREDIT = "Paths over bare terrain. Terrain Tiles."
 
 
 def main():
-    args = poster_parser(__doc__, __file__, width=5600, samples=40, target_vertices=5_500_000).parse_args()
+    args = poster_parser(__doc__, __file__, width=5600, samples=40).parse_args()
     path = args.output_dir / "render.png"
     runoff = Runoff()
-    if not args.compose_only:
-        render(path, runoff, args)
-    bare, ground = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
     routes = two_routes(runoff)
     lengths = [np.hypot(*np.diff(route, axis=0).T).sum() / 1000 for route in routes]
     landing = lonlat(*routes[0][0])[::-1]
     # The steps from cell to cell are smoothed away
-    routes = [ground.xy(*ndimage.gaussian_filter1d(route, 1.6, axis=0, mode="nearest").T) for route in routes]
-    picture = draw_streams(bare, ground, runoff)
-    lay_bands(picture, routes, picture.width / 246, 0.47, color=NIGHT, round_ends=True)
-    lay_bands(picture, routes, picture.width / 533, 0.92, color=WHITE, round_ends=True)
-    picture, corner = cut_out(bare, drawn=picture)
+    routes = [ndimage.gaussian_filter1d(route, 1.6, axis=0, mode="nearest") for route in routes]
+    if not args.compose_only:
+        render(path, runoff, routes, args)
+    (picture, corner), ground = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
+    routes = [ground.xy(*route.T) for route in routes]
     save_print(compose(picture, corner, routes, lengths, landing), args.output_dir / "two_raindrops.png")
 
 
-def render(path, runoff, args):
-    """Plain gray relief, so that the streams carry all the color."""
+def render(path, runoff, routes, args):
+    """Plain gray relief with the streams and the two routes painted on it."""
     rows, cols = runoff.view()
-    grid = runoff.grid.window(rows, cols)
-    surface = np.where(runoff.pacific, 0, runoff.dem)[rows, cols]
-    water = runoff.water[rows, cols].astype(np.float32)
-    terrain = terrain_from_grid(surface, grid.tf, UTM, relief_colors, {"water": water},
-                                target_vertices=args.target_vertices)
+    part = runoff.grid.window(rows, cols)
+    grid = Grid(part.tf * Affine.scale(1 / FINER), tuple(int(n * FINER) for n in part.shape))
+    row, col = ((np.arange(n) + 0.5) / FINER - 0.5 for n in grid.shape)
+    at = np.meshgrid(row, col, indexing="ij")
+    surface = ndimage.map_coordinates(np.where(runoff.pacific, 0, runoff.dem)[rows, cols], at, order=1, mode="nearest")
+    water = ndimage.map_coordinates(runoff.water[rows, cols].astype(np.float32), at, order=1, mode="nearest")
+    streams, colors = stream_paint(runoff, grid)
+    wide = grid.shape[1] * grid.cell
+    layers = {"water": water, "streams": streams, **dict(zip(("red", "green", "blue"), np.moveaxis(colors, 2, 0))),
+              "edge": grid.lines(routes, wide / 246), "route": grid.lines(routes, wide / 533)}
+    terrain = terrain_from_grid(surface, grid.tf, UTM, relief_colors, layers, target_vertices=int(1.05 * surface.size))
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=32,
                     sun_azimuth=315, sun_intensity=0.2, sky_strength=0.2)
 
 
-def relief_colors(z, water):
-    """Gray land, a little lighter with height."""
-    land = np.array([0.30, 0.31, 0.32]) + 0.14 * np.clip(z / 2600, 0, 1)[..., None]
-    return (255 * paint(land, water, (0.07, 0.10, 0.14))).astype(np.uint8)
+def relief_colors(z, water, streams, red, green, blue, edge, route):
+    """Gray land, a little lighter with height, and what runs over it."""
+    rgb = np.array([0.30, 0.31, 0.32]) + 0.14 * np.clip(z / 2600, 0, 1)[..., None]
+    rgb = paint(rgb, water, (0.07, 0.10, 0.14))
+    rgb = paint(rgb, streams, np.stack([red, green, blue], axis=-1))
+    rgb = paint(paint(rgb, edge, np.array(NIGHT) / 255, 0.47), route, np.array(WHITE) / 255, 0.92)
+    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
 def two_routes(runoff):
@@ -92,17 +100,23 @@ def route_from(runoff, row, col):
     return np.column_stack(runoff.grid.tf * (col + 0.5, row + 0.5))
 
 
-def draw_streams(picture, ground, runoff):
-    """The relief with every stream on it, lit like the ground it runs over."""
+def stream_paint(runoff, grid):
+    """How much of each cell of a grid the streams cover, and the color of the stream nearest to it."""
     streams = flow_lines(runoff.tree, runoff.km2, MIN_KM2, runoff.dem)
+    x, y = runoff.grid.tf * (streams.segments[..., 0], streams.segments[..., 1])
+    row, col, inside = grid.locate(x.mean(axis=1), y.mean(axis=1))
+    row, col, cell = row[inside], col[inside], streams.cell[inside]
+    share = np.clip(runoff.km2.ravel()[cell] / 6000, 0, 1)
+    widths = 2.08 * (0.44 + 8.4 * share ** 0.36) * grid.shape[1] * grid.cell / 3200
+    cover = grid.lines(np.stack([x, y], axis=-1)[inside], widths)
+
     _, metres = runoff.ends()
-    far = np.clip(metres.ravel()[streams.cell] / 1000 / FAR_KM, 0, 1)
-    desert = runoff.to_desert().ravel()[streams.cell]
-    colors = np.where(desert[:, None], TO_DESERT(far)[:, :3], TO_PACIFIC(far)[:, :3])
-    share = np.clip(runoff.km2.ravel()[streams.cell] / 6000, 0, 1)
-    width = 2.08 * (0.44 + 8.4 * share ** 0.36) * picture.width / 3200
-    segments = ground.cells(streams.segments[..., 0], streams.segments[..., 1], runoff.grid.tf)
-    return draw_segments(picture, segments, width, colors, shade=0.38)
+    far = np.clip(metres.ravel()[cell] / 1000 / FAR_KM, 0, 1)
+    colors = np.where(runoff.to_desert().ravel()[cell][:, None], TO_DESERT(far)[:, :3], TO_PACIFIC(far)[:, :3])
+    owner = np.full(grid.shape, -1)
+    owner[row, col] = np.arange(len(cell))
+    nearest = ndimage.distance_transform_edt(owner < 0, return_distances=False, return_indices=True)
+    return cover, colors[owner[tuple(nearest)]].astype(np.float32)
 
 
 def compose(picture, corner, routes, lengths, where):

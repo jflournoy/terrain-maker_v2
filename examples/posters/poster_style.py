@@ -188,25 +188,6 @@ def degrees(lat, lon):
     return f"{one(lat, 'N', 'S')}   {one(lon, 'E', 'W')}"
 
 
-def lay_bands(image, lines, width, opacity, *, color=(255, 255, 255), shadow=0.0, hollow=0.0, round_ends=False):
-    """Lay see-through bands with smooth edges along lines given in pixels.
-
-    Args:
-        color: A color, or an image as large as this one to take the color from.
-        shadow: Opacity of a soft dark edge under the bands.
-        hollow: Width of a part left out along the middle.
-    """
-    cap, join = ("round", "round") if round_ends else ("flat", "mitre")
-    paths = [shapely.LineString(line).simplify(0.8) for line in lines]
-
-    def band(wide):
-        # As one shape, so that lines that meet have no seams between them
-        return shapely.union_all(shapely.buffer(paths, wide / 2, cap_style=cap, join_style=join, mitre_limit=2))
-
-    shape = shapely.difference(band(width), band(hollow)) if hollow else band(width)
-    lay_shape(image, shape, opacity, color=color, shadow=shadow, blur=0.7 * width)
-
-
 def lay_shape(image, shape, opacity, *, color=(255, 255, 255), shadow=0.0, blur=0.0):
     """Lay a see-through shape with smooth edges, given in pixels, over a soft dark edge of its own."""
     fine = 4      # drawn this much larger, then reduced

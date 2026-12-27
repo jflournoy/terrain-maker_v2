@@ -22,7 +22,7 @@ from poster_style import OUTPUT, TODAY, Page, save_print
 from region import Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
 from terrain_maker.terrain.map_render import ViewImage, cut_out
-from trips import BLACK, LINE_WIDTH, WHITE, cabin, draw_way, lay_sign, leg_lines, on_picture, read_trip
+from trips import BLACK, LINE_WIDTH, WHITE, cabin, lay_sign, leg_lines, on_picture, read_trip, way_cover
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("title")
@@ -54,12 +54,12 @@ if not args.compose_only:
     cover = water(grid, crs, edges, folder / "water") | {"wetlands": wetlands(grid, crs, edges, folder / "land")}
     if args.michigan_depths:
         cover["depth"] = lake_depths(grid, crs, edges, folder, lake_shapes(crs, edges, folder / "water"))
+    if args.trip:
+        cover |= way_cover(leg_lines(read_trip(args.trip), crs), grid, 0.7 * LINE_WIDTH)
     render_block(path, dem, grid, crs, cover, width=args.width, exaggeration=args.exaggeration, look=args.look)
 
 # What is yours
 image, view = Image.open(path), ViewImage.load(path.with_suffix(".view.json"))
-if args.trip:
-    draw_way(image, leg_lines(read_trip(args.trip), crs), dem, grid, view, LOOKS[args.look].way, wide=0.7 * LINE_WIDTH)
 if args.cabin:
     place = leg_lines([{"line": [args.cabin]}], crs)[0]
     lay_sign(image, on_picture(place, dem, grid, view)[0], WHITE, cabin, BLACK)

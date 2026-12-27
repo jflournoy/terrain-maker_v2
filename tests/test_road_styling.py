@@ -83,6 +83,8 @@ def test_coverage_measures_road_area():
     assert 0 <= c.min() and c.max() <= 1
     length = np.hypot(8000, 2345)
     assert c.sum() * CELL ** 2 == pytest.approx(length * 120 + np.pi * 60 ** 2, rel=0.03)
+    flat = road_coverage([road], [120.0], T, X.shape, cap="flat")
+    assert flat.sum() * CELL ** 2 == pytest.approx(length * 120, rel=0.01)
     line = resample_line(road, 50)
     taper = road_coverage([line], [np.linspace(40, 200, len(line))], T, X.shape)
     assert taper[:, 150:].sum() > 2 * taper[:, 20:50].sum()

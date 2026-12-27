@@ -22,11 +22,12 @@ from scipy import ndimage
 
 from kinds_of_place import CRS, EPA, FACTS, FOLDER, KEPT, SHEET, climate, fetched
 from poster_style import INK, MUTED, PAPER, poster_parser
+from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import render_overhead, terrain_from_grid
 
 SAMPLE = np.linspace(0, 1, 120)
 STRAYS = .2                                                   # percent of the dots cut on each side
-CASING = (30, 28, 36)
+CASING = (.12, .11, .14)
 FINE_INCHES, BROAD_INCHES = (.0195, .0095), (.044, .028)      # widths of the dark edge and of the white line
 FINE_OPACITY, BROAD_OPACITY = (.30, .88), (.42, .96)
 
@@ -99,27 +100,26 @@ def borders():
     return list(gpd.read_parquet(path).geometry)
 
 
-def draw_borders(image, lines, to_pixels, ppi):
-    """The image with fine and broad white lines, each on a soft dark edge; to_pixels turns CRS points into pixels."""
+def lay_borders(rgb, grid, lines, inch_m):
+    """The colors of a grid with fine and broad white lines, each on a soft dark edge.
+
+    lines are what borders() gives, in the grid's CRS, and inch_m the metres to an inch of the print.
+    """
     for shape, widths, opacities in zip(lines, (FINE_INCHES, BROAD_INCHES), (FINE_OPACITY, BROAD_OPACITY)):
-        for inches, opacity, color in zip(widths, opacities, (CASING, (255, 255, 255))):
-            image = _draw(image, shape, inches * ppi, opacity, color, to_pixels)
-    return image
+        paths = [round_corners(shapely.get_coordinates(line))
+                 for line in shapely.get_parts(shapely.line_merge(shapely.simplify(shape, 60)))]
+        for inches, opacity, color in zip(widths, opacities, (CASING, (1, 1, 1))):
+            rgb = paint(rgb, grid.lines(paths, inches * inch_m), color, opacity).astype(np.float32)
+    return rgb
 
 
-def _draw(image, shape, width, opacity, color, to_pixels):
-    paths = []
-    for line in shapely.get_parts(shapely.line_merge(shapely.simplify(shape, 60))):
-        points = shapely.get_coordinates(line)
-        for _ in range(2):                                  # cut the corners, twice
-            a, b = points[:-1], points[1:]
-            cut = np.stack([.75 * a + .25 * b, .25 * a + .75 * b], axis=1).reshape(-1, 2)
-            points = np.vstack([points[:1], cut, points[-1:]])
-        paths.append(np.round(to_pixels(points) * 2 * 16).astype(np.int32).reshape(-1, 1, 2))
-    cover = np.zeros((image.height * 2, image.width * 2), np.uint8)
-    cv2.polylines(cover, paths, False, 255, max(1, round(width * 2)), cv2.LINE_AA, 4)
-    cover = Image.fromarray(cover).resize(image.size, Image.BOX).point(lambda v: int(v * opacity))
-    return Image.composite(Image.new("RGB", image.size, color), image, cover)
+def round_corners(points):
+    """A line with its corners cut, twice."""
+    for _ in range(2):
+        a, b = points[:-1], points[1:]
+        cut = np.stack([.75 * a + .25 * b, .25 * a + .75 * b], axis=1).reshape(-1, 2)
+        points = np.vstack([points[:1], cut, points[-1:]])
+    return points
 
 
 def soft_majority(masks, shape):

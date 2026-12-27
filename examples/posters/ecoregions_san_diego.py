@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw
 from pyproj import Transformer
 from scipy import ndimage
 
-from ecoregions import (borders, draw_borders, draw_likeness, ecoregions, facts, heading, ink, kept_groups, lay,
+from ecoregions import (borders, draw_likeness, ecoregions, facts, heading, ink, kept_groups, lay, lay_borders,
                         likeness, line_sample, note, number, pale, rain_and_august, region_names, render, shades,
                         smooth_canvas, soft_majority, to_rgb)
 from kinds_of_place import CRS, FOLDER, SOIL, climate, filled, greenness, soil
@@ -19,7 +19,7 @@ from terrain_maker.terrain.overture import project_shapes
 VIEW = (32.50, -117.60, 33.74, -115.70)      # south, west, north, east
 BBOX = (32.40, -117.90, 33.84, -115.60)
 INCHES = (20, 24)
-CELL, COARSE = 60.0, 150.0                   # metres: of the map, and of the grid that groups are worked out on
+CELL, COARSE = 45.0, 150.0                   # metres: of the map, and of the grid that groups are worked out on
 EXAGGERATION = 9.0
 SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), .62
 LAKE_M2, LEAST_KM2 = 1.5e5, 20               # lakes and groups smaller than this are left out
@@ -69,6 +69,11 @@ def make(args):
         depths = -elevation(BBOX, CELL, FOLDER / f"sea_{CELL:g}m.tif", zoom=10)[0][rows, cols]
         rgb[lakes] = colormaps["mako"](LAKE_MAKO)[:3]
         rgb[sea] = colormaps["mako"](np.interp(depths[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
+        to_map = Transformer.from_crs(CRS, UTM, always_xy=True).transform
+        box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
+        lines = [shapely.transform(shapely.intersection(shape, box), lambda xy: np.column_stack(to_map(*xy.T)))
+                 for shape in borders()]
+        rgb = lay_borders(rgb, grid, lines, grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN))
         heights = elevation(BBOX, CELL, FOLDER / f"dem_{CELL:g}m.tif", zoom=12)[0][rows, cols]
         render(path, np.where(sea, 0, np.maximum(flat(heights, lakes), 0)), grid.tf, UTM, rgb, args.width, args.samples,
                exaggeration=EXAGGERATION, sun_elevation=42, sun_intensity=.10, sky_strength=.19)
@@ -200,12 +205,8 @@ def describe(groups, regions, dry, grid):
 def lay_map(path):
     """The page with the map across its top, and the view that says where places lie on it."""
     image, view = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
-    to_map = Transformer.from_crs(CRS, UTM, always_xy=True)
-    box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
-    lines = [shapely.intersection(shape, box) for shape in borders()]
+    picture, corner = cut_out(image)
     wide = INCHES[0] - 2 * Page.MARGIN
-    drawn = draw_borders(image, lines, lambda xy: view.xy(*to_map.transform(*xy.T)), image.width / wide)
-    picture, corner = cut_out(image, drawn=drawn)
     below = INCHES[1] - Page.LINE - 2 * Page.GAP - Page.TITLE_BASE - wide * picture.height / picture.width
     return Page(INCHES, picture, "Ecoregions", SAN_DIEGO, None, below=below, corner=corner), view
 
