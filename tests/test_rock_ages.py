@@ -16,6 +16,15 @@ from terrain_maker.terrain.rock_ages import AGES, NORTH_AMERICA, Rock, age_span,
     ("Upper Cretaceous", (66, 100.5)),
     ("Middle Proterozoic", (1000, 1600)),
     ("Lower Devonian", (393.3, 419.2)),
+    ("Phanerozoic - Paleozoic - Carboniferous - Late-Mississippian - Serpukhovian", (323.2, 330.9)),
+    ("Phanerozoic - Paleozoic - Permian - Cisuralian - Kungurian", (273.01, 283.5)),
+    ("Phanerozoic - Paleozoic - Cambrian - Middle-Cambrian", (497, 509)),
+    ("Phanerozoic - Paleozoic - Cambrian - Early-Cambrian", (509, 538.8)),
+    ("Phanerozoic - Paleozoic - Silurian - Llandovery - Rhuddanian", (440.8, 443.8)),
+    ("preCambrian-Proterozoic - Neoproterozoic - Ediacaran", (538.8, 635)),
+    ("preCambrian-Archean - Neoarchean", (2500, 2800)),
+    ("Middle Cretaceous", (89.8, 113)),
+    ("Pre-Cenozoic undivided", (66, 4567)),
     ("preCambrian-Proterozoic - Paleoproterozoic - Statherian", (1600, 1800))])
 def test_names_of_both_maps_have_ages(name, span):
     assert age_span(name) == span
@@ -46,7 +55,8 @@ def square(west, east, young, old):
 
 def test_areas_are_cut_to_the_box_and_water_is_left_out(tmp_path, monkeypatch):
     units = [square(-1, 1, "Upper Cretaceous", "Jurassic"), square(1, 2, "Miocene", "Miocene"),
-             square(2, 3, None, None), square(3, 4, "Age unknown", "Age unknown")]
+             square(2, 3, None, None), square(3, 3.5, "Age unknown", "Age unknown"),
+             square(3.5, 4, "Undetermined", "Undetermined")]
     monkeypatch.setattr(module, "query_arcgis_layer", lambda *a, **k: {"features": units})
     path = tmp_path / "rocks.json"
     rocks = rock_ages((0, 0, 1, 4), path, NORTH_AMERICA)

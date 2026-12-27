@@ -124,20 +124,33 @@ Phanerozoic 538.8
  Paleozoic 538.8
   Permian 298.9
    Lopingian 259.51
+    Changhsingian 254.14
+    Wuchiapingian 259.51
    Guadalupian 273.01
     Capitanian 264.28
     Wordian 266.9
     Roadian 273.01
    Cisuralian 298.9
+    Kungurian 283.5
+    Artinskian 290.1
+    Sakmarian 293.52
+    Asselian 298.9
   Carboniferous 358.9
    Pennsylvanian 323.2
     Late-Pennsylvanian 307
+     Gzhelian 303.7
+     Kasimovian 307
     Middle-Pennsylvanian 315.2
+     Moscovian 315.2
     Early-Pennsylvanian 323.2
+     Bashkirian 323.2
    Mississippian 358.9
     Late-Mississippian 330.9
+     Serpukhovian 330.9
     Middle-Mississippian 346.7
+     Visean 346.7
     Early-Mississippian 358.9
+     Tournaisian 358.9
   Devonian 419.2
    Late-Devonian 382.7
     Famennian 372.2
@@ -153,22 +166,33 @@ Phanerozoic 538.8
    Pridoli 423
    Ludlow 427.4
    Wenlock 433.4
+    Homerian 430.5
+    Sheinwoodian 433.4
    Llandovery 443.8
+    Telychian 438.5
+    Aeronian 440.8
+    Rhuddanian 443.8
   Ordovician 485.4
    Late-Ordovician 458.4
     Hirnantian 445.2
     Katian 453
     Sandbian 458.4
    Middle-Ordovician 470
+    Darriwilian 467.3
+    Dapingian 470
    Early-Ordovician 485.4
     Floian 477.7
     Tremadocian 485.4
   Cambrian 538.8
    Furongian 497
    Miaolingian 509
+   Early-Cambrian 538.8
 Precambrian 4567
  Proterozoic 2500
   Neoproterozoic 1000
+   Ediacaran 635
+   Cryogenian 720
+   Tonian 1000
   Mesoproterozoic 1600
    Stenian 1200
    Ectasian 1400
@@ -199,11 +223,18 @@ def _read_chart(chart: str):
 
 
 AGES = _read_chart(_CHART)
-# Names that the maps use and the chart does not
+# Names that the maps use and the chart does not, some of them misspelled
 AGES |= {"Tertiary": (2.58, 66.0), "Early-Silurian": (427.4, 443.8), "Late-Silurian": (419.2, 427.4),
          "Early-Permian": AGES["Cisuralian"], "Late-Permian": (251.9, 273.01),
+         "Late-Cambrian": AGES["Furongian"], "Middle-Cambrian": AGES["Miaolingian"],
+         "Middle-Pleistocene": AGES["Chibanian"], "Olenikian": AGES["Olenekian"],
+         "Lockhovian": AGES["Lochkovian"], "Darriwillian": AGES["Darriwilian"],
          "preCambrian": AGES["Precambrian"], "Early-Proterozoic": AGES["Paleoproterozoic"],
-         "Middle-Proterozoic": AGES["Mesoproterozoic"], "Late-Proterozoic": AGES["Neoproterozoic"]}
+         "Middle-Proterozoic": AGES["Mesoproterozoic"], "Late-Proterozoic": AGES["Neoproterozoic"],
+         "Paleoarchean": (3200, 3600), "Mesoarchean": AGES["Middle-Archean"], "Neoarchean": AGES["Late-Archean"]}
+# The middle of the Cretaceous has no formal limits: here, from the Albian to the Turonian
+AGES |= dict.fromkeys(("Middle-Cretaceous", "Mid-Cretaceous"), (AGES["Turonian"][0], AGES["Albian"][1]))
+AGES |= {f"Pre-{era}": (AGES[era][1], AGES["Precambrian"][1]) for era in ("Cenozoic", "Cretaceous", "Mesozoic")}
 
 
 class Rock(NamedTuple):
@@ -224,7 +255,7 @@ def age_span(name: str) -> Tuple[float, float]:
         ValueError: If the age is not known.
     """
     last = name.split(" - ")[-1].replace("Lower ", "Early ").replace("Upper ", "Late ").replace(" ", "-")
-    last = last.removeprefix("Tertiary-").removeprefix("preCambrian-")
+    last = last.removeprefix("Tertiary-").removeprefix("preCambrian-").removesuffix("-undivided")
     if last not in AGES:
         raise ValueError(f"No age is known for {name!r}; add it to AGES")
     return AGES[last]
@@ -255,7 +286,7 @@ def rock_ages(bbox: Tuple[float, float, float, float], path, source: GeologicMap
     units = gpd.GeoDataFrame.from_features(found["features"], crs=4326).dropna(subset="geometry")
     inside = units.geometry.make_valid().intersection(box(west, south, east, north))
     units["km2"] = inside.to_crs(EQUAL_AREA).area / 1e6
-    names = units[[source.youngest, source.oldest]].fillna("").replace("Age unknown", "")
+    names = units[[source.youngest, source.oldest]].fillna("").replace(["Age unknown", "Undetermined"], "")
     dated = (names != "").all(axis=1)
     logger.info("%.0f of %.0f km2 is water or rock of no known age", units.km2[~dated].sum(), units.km2.sum())
     areas = units[dated].groupby([source.youngest, source.oldest]).km2.sum()
