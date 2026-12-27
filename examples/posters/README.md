@@ -52,6 +52,8 @@ map of the whole state.
 the library's sledding score: snow times slope times how long the snow stays, so that failing at any one of them sinks
 it. Below are the days with snow in each month, and each of 43 winters day by day, from NOAA's model.
 
+![Snow Days](../../docs/images/posters/snow_days.jpg)
+
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
 ![Canoe Lake](../../docs/images/posters/canoe_lake.jpg)
