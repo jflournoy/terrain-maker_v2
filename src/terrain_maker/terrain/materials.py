@@ -307,11 +307,12 @@ def get_base_material_color(material: str | Tuple[float, float, float]) -> Tuple
 def apply_colormap_material(
     material: bpy.types.Material,
     terrain_material: Optional[str] = None,
+    glow: float = 0.0,
 ) -> None:
     """
     Create a physically-based material for terrain visualization using vertex colors.
 
-    Uses pure Principled BSDF for proper lighting response - no emission.
+    Uses pure Principled BSDF for proper lighting response - no emission, unless glow is set.
     Terrain responds realistically to sun direction and casts proper shadows.
 
     Args:
@@ -325,6 +326,8 @@ def apply_colormap_material(
             - "clearcoat": Glossy clear layer over matte color
             - "velvet": Soft fabric-like with edge highlights
             If None, uses DEFAULT_TERRAIN_MATERIAL ("satin").
+        glow: Light given off by vertices of alpha 0, in their own color; those of alpha 1 give none.
+            It keeps a line across the terrain bright where a mountain shades it.
     """
     # Get material parameters from preset
     preset_name = terrain_material or DEFAULT_TERRAIN_MATERIAL
@@ -372,6 +375,15 @@ def apply_colormap_material(
         logger.debug("Creating node connections")
         # Vertex color drives base color directly
         links.new(vertex_color.outputs["Color"], principled.inputs["Base Color"])
+
+        if glow:
+            strength = nodes.new("ShaderNodeMapRange")
+            strength.location = (0, 100)
+            strength.inputs["To Min"].default_value = glow
+            strength.inputs["To Max"].default_value = 0.0
+            links.new(vertex_color.outputs["Alpha"], strength.inputs["Value"])
+            links.new(strength.outputs["Result"], principled.inputs["Emission Strength"])
+            links.new(vertex_color.outputs["Color"], principled.inputs["Emission Color"])
 
         # Connect to output
         links.new(principled.outputs["BSDF"], output.inputs["Surface"])

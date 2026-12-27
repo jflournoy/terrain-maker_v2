@@ -284,6 +284,31 @@ def test_render_overhead_fits_the_frame_and_follows_the_ground(tmp_path):
     assert np.allclose(again.xy(x, y), view.xy(x, y))
 
 
+def test_clear_parts_of_a_terrain_glow_in_the_dark(tmp_path):
+    from PIL import Image
+
+    from terrain_maker.terrain.map_render import render_overhead, terrain_from_grid
+
+    tf, dem = Affine(100, 0, 480000, 0, -100, 3650000), np.zeros((40, 40), np.float32)
+    line = np.zeros_like(dem)
+    dem[:3], line[:, 18:22] = 10, 1
+
+    def colors(z, line):
+        return np.stack([255 + 0 * z, 255 + 0 * z, 255 + 0 * z, 255 * (1 - line)], -1).astype(np.uint8)
+
+    def shades(glow):
+        terrain = terrain_from_grid(dem, tf, UTM, colors, {"line": line}, target_vertices=dem.size)
+        render_overhead(terrain, tmp_path / "dark.png", 160, exaggeration=1.0, samples=4, sun_intensity=0.0,
+                        sky_strength=0.01, glow=glow)
+        gray = np.asarray(Image.open(tmp_path / "dark.png").convert("L")).astype(float)
+        return gray[60:100, 78:82].mean(), gray[60:100, 20:50].mean()
+
+    on_line, beside = shades(0.0)
+    assert abs(on_line - beside) < 3
+    on_line, beside = shades(0.5)
+    assert on_line > beside + 80
+
+
 def test_cut_out_can_keep_islands():
     from terrain_maker.terrain.map_render import cut_out
 

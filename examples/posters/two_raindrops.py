@@ -26,6 +26,7 @@ from terrain_maker.terrain.visualization.flow_lines import flow_lines
 
 CREST = (32.87, -116.42)     # near Mount Laguna
 EXAGGERATION = 6.6
+GLOW = 0.55                                  # of the routes, which would be dark in the gorges
 TRIM = 0.07                  # share of the view left off in the north, so that the map fills the page
 FINER = 1.5                  # cells of the mesh to one of the runoff, so that thin streams stay sharp
 MIN_KM2 = 0.7                # the smallest streams drawn
@@ -76,17 +77,17 @@ def render(path, runoff, routes, args):
               "rim": grid.lines(start, wide / 95)}
     terrain = terrain_from_grid(surface, grid.tf, UTM, relief_colors, layers, target_vertices=int(1.05 * surface.size))
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, samples=args.samples, sun_elevation=50,
-                    sun_azimuth=315, sun_intensity=0.115, sky_strength=0.24)
+                    sun_azimuth=315, sun_intensity=0.115, sky_strength=0.24, glow=GLOW)
 
 
 def relief_colors(z, water, streams, red, green, blue, edge, route, rim):
-    """Gray land, a little lighter with height, and what runs over it."""
+    """Gray land, a little lighter with height, and what runs over it. Alpha is 0 on the routes, so that they glow."""
     rgb = np.array([0.30, 0.31, 0.32]) + 0.14 * np.clip(z / 2600, 0, 1)[..., None]
     rgb = paint(rgb, water, (0.07, 0.10, 0.14))
     rgb = paint(rgb, streams, np.stack([red, green, blue], axis=-1))
     rgb = paint(paint(rgb, edge, np.array(NIGHT) / 255, 0.47), rim, np.array(NIGHT) / 255)
     rgb = paint(rgb, route, np.array(WHITE) / 255, 0.92)
-    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
+    return (255 * np.clip(np.dstack([rgb, 1 - route]), 0, 1)).astype(np.uint8)
 
 
 def two_routes(runoff):
