@@ -227,7 +227,8 @@ STRAIGHT_DOWN = 89.9  # degrees; nearer to 90, rounding decides which way is up
 BLEND_PX = 4      # the farthest that the edge of a render blends into its background
 
 
-def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False):
+def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False,
+            holes: bool = False):
     """Lift a render_perspective image off its black background, to lay on paper of any color.
 
     Only pure black that reaches the frame counts as background, with the dim pixels where the
@@ -238,16 +239,17 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False
         threshold: Brightest a pixel of that blend may be in any channel, 0-255.
         trim: Pixels taken off the edge, where the render blends into black.
         islands: Keep every piece of terrain, not only the largest.
+        holes: Count pure black that terrain encloses as background too, such as a harbor behind its breakwaters.
 
     Returns:
         (RGBA image cropped to the terrain with a smooth edge, (left, top) of the crop).
     """
     rgb = np.asarray(image.convert("RGB"))
     light = rgb.max(axis=2)
-    black = ~ndimage.binary_fill_holes(light > 0)
+    black = light == 0 if holes else ~ndimage.binary_fill_holes(light > 0)
     # The mean over several cutoffs, as the noise of an edge about as bright as a single one would nick it
     cutoffs = np.linspace(threshold / 4, threshold, 5)
-    alpha = sum(_smooth_inside(light, black, cutoff, trim, islands) for cutoff in cutoffs) / len(cutoffs)
+    alpha = sum(_smooth_inside(light, black, cutoff, trim, islands, holes) for cutoff in cutoffs) / len(cutoffs)
     rows, cols = np.flatnonzero(alpha.any(axis=1)), np.flatnonzero(alpha.any(axis=0))
     if len(rows) == 0:
         raise ValueError(f"Nothing is left after trimming {trim} pixels")
@@ -256,10 +258,10 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False
     return Image.fromarray(rgba), (int(cols[0]), int(rows[0]))
 
 
-def _smooth_inside(light, black, cutoff, trim, islands):
+def _smooth_inside(light, black, cutoff, trim, islands, holes):
     """How much of each pixel is terrain, 0-1, if the blend into black is no brighter than a cutoff."""
     background = ndimage.binary_dilation(black, iterations=BLEND_PX, mask=black | (light <= cutoff))
-    ground = ndimage.binary_fill_holes(~background)
+    ground = ~background if holes else ndimage.binary_fill_holes(~background)
     labels, count = ndimage.label(ground)
     if count == 0:
         raise ValueError("The image is all background")

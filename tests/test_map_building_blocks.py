@@ -319,6 +319,16 @@ def test_cut_out_can_keep_islands():
     assert alone.width < 45 < both.width
 
 
+def test_cut_out_can_see_through_holes():
+    from terrain_maker.terrain.map_render import cut_out
+
+    pixels = np.zeros((60, 80, 3), np.uint8)
+    pixels[5:55, 5:75] = 200
+    pixels[25:35, 35:45] = 0
+    middle = [np.asarray(cut_out(Image.fromarray(pixels), holes=holes)[0])[25, 35, 3] for holes in (False, True)]
+    assert middle == [255, 0]
+
+
 @pytest.mark.parametrize("dim", [20, 40, 64])
 def test_cut_out_leaves_no_nicks_where_the_edge_is_about_as_bright_as_a_cutoff(dim):
     from terrain_maker.terrain.map_render import cut_out

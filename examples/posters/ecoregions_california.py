@@ -93,7 +93,7 @@ def heights(grid):
 def lay_map(path):
     """The page with the state cut out."""
     image, view = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
-    state, corner = cut_out(image, islands=True)
+    state, corner = cut_out(image, islands=True, holes=True)
     ppi = max(image.height / TALL, image.width / WIDE)
     sheet = Image.new("RGB", (round(ppi * WIDE), state.height), PAPER)
     sheet.paste(state, (0, 0), state)
