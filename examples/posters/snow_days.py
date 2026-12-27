@@ -2,15 +2,18 @@
 
 The big map is colored by the library's sledding score: snow times slope times how long the snow stays, so that
 failing at any one of them sinks it. It is taken winter by winter, for 43 winters of NOAA's snow model, held against
-100 weather stations; slopes are 27 metres long. A line shows how far four hours of driving reach. Below it there is
-a map for every month, and under those runs every winter, day by day.
+100 weather stations; slopes are 27 metres long. Land more than four hours of driving away is dimmed. Dots are places
+with trails for cross-country skiing, from ski_places.csv. Below there is a map for every month, and under those runs
+every winter, day by day.
 
     python examples/posters/snow_days.py
 """
 
 import calendar
+import csv
 import gzip
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import rasterio
@@ -24,10 +27,9 @@ from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 from scipy.interpolate import griddata
 from pyproj import Transformer
-from skimage.measure import find_contours
 
 import seaborn  # noqa: F401  (gives matplotlib mako)
-from poster_style import INK, MUTED, Page, lay_bands, poster_parser, save_print
+from poster_style import INK, MUTED, Page, poster_parser, save_print
 from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid, flat
 from terrain_maker.snow.water_model import MONTHS, SEASON, snow_days
 from terrain_maker.terrain.driving import KMH, drive_times
@@ -52,24 +54,17 @@ WINTERS = range(1980, 2023)
 MODEL_SNOW_M, SNOW_IN = .05, 4.0       # as many days as the stations, of all 43 winters, had 4 inches on the ground
 SLOPE = (1, 6, 12, 20)    # degrees: too flat, best from here, best to here, too steep; as in compute_sledding_score
 BEST_SLOPE, PLAIN_M = 9.0, 3.0         # degrees; and a roughness that earns no bonus, as none is measured
+HEIGHT_ZOOM = 11                       # up to 10, the tiles have blocks by Lakes Erie and Ontario all at the level of Erie
 SLOPE_ZOOM, BLOCK = 12, 8              # tiles with pixels of 27 m, and how many of them make a cell
 HILL_BLUR_M = 400.0
 GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
-RIDGE_LINE = (24, 12, 48)
-LAND_SCALE = ("magma", .16, .97)
-DEPTHS_M, LAKE_MAKO = (0, 25, 100, 250), (.80, .58, .36, .16)
+RIDGE_LINE = (24, 32, 44)
+CREAM, STRENGTH = (.98, .95, .87), .45         # cividis with less than half its color, turning to cream at its top
+SKI_PLACES = Path(__file__).with_name("ski_places.csv")
+DEPTHS_M, LAKE_MAKO = (0, 25, 100, 250), (.56, .48, .39, .20)
 SMALL_LAKE_M2, GREAT_LAKE_M2 = 4e5, 1e9
 SURVEYS = ("michigan", "huron", "erie", "superior", "ontario")
 SURVEY = "https://www.ngdc.noaa.gov/mgg/greatlakes/{0}/data/netcdf/{0}_lld.grd.gz"
-SKIING = {        # latitude, longitude and the side of the name; places with ski trails on OpenStreetMap
-    "Huron Meadows": (42.49, -83.77, "l"), "Stony Creek": (42.72, -83.12, "r"), "Willow": (42.13, -83.37, "l"),
-    "Love Creek": (41.95, -86.30, "r"), "Pigeon Creek": (42.94, -86.09, "r"), "Muskegon": (43.26, -86.35, "r"),
-    "Cadillac Pathway": (44.28, -85.34, "l"), "Vasa Pathway": (44.73, -85.48, "l"),
-    "Forbush Corner": (44.78, -84.71, "r"), "Cross Country Ski Headquarters": (44.47, -84.66, "r"),
-    "Pine Baron": (45.0, -84.74, "r"), "Boyne Mountain": (45.17, -84.94, "l"), "The Highlands": (45.48, -84.94, "r"),
-    "Sand Dunes": (45.94, -84.91, "l"), "Rapid River": (46.0, -86.98, "l"), "Valley Spur": (46.36, -86.71, "r"),
-    "Blueberry Ridge": (46.45, -87.41, "l"), "Hiawatha Highlands": (46.59, -84.28, "r"),
-    "Scenic Caves": (44.49, -80.32, "l"), "Hardwood": (44.52, -79.60, "r")}
 
 
 def main():
@@ -79,7 +74,7 @@ def main():
     seasons = snow_days(BBOX, WINTERS, MODEL_SNOW_M, FOLDER / "snow_days.npz")
     if not args.compose_only:
         rgb = paint(grid, wet, great, seasons)
-        heights = level(tile_dem(BBOX, 10, CRS, CELL, TILE_CACHE, path=FOLDER / f"dem_{CELL:g}m.tif"), grid)
+        heights = level(tile_dem(BBOX, HEIGHT_ZOOM, CRS, CELL, TILE_CACHE, path=FOLDER / "dem.tif"), grid)
         heights = flat(heights, wet)
         layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
         terrain = terrain_from_grid(heights - heights.min(), grid.tf, CRS, colors, layers,
@@ -89,7 +84,6 @@ def main():
     picture, view = Image.open(path).convert("RGB"), MapImage.load(path.with_suffix(".map.json"))
     page = Page(INCHES, picture, "Snow days", DETROIT, (WINTERS[0], WINTERS[-1]),
                 f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW)
-    draw_reach(page, view, grid, great)
     draw_places(page, view)
     draw_months(page, page.bottom + page.inch(.28), grid, wet, seasons)
     save_print(page.finish(CREDIT), args.output_dir / "snow_days.png")
@@ -101,11 +95,27 @@ def colors(z, red, green, blue):
     return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
 
 
+def quiet(color, strength):
+    """Colors with only so much of their strength, as light as before."""
+    gray = (color @ np.array([.30, .59, .11]))[..., None]
+    return gray + strength * (color - gray)
+
+
+def shade(share):
+    """The colors of the land, from slate at 0 to the cream of snow at 1."""
+    share = np.clip(np.asarray(share, float), 0, 1)
+    turned = .75 * share[..., None] ** 2
+    return quiet(np.asarray(colormaps["cividis"](share))[..., :3], STRENGTH) * (1 - turned) + np.array(CREAM) * turned
+
+
+def water(place):
+    """Mako, a little quieter."""
+    return quiet(np.asarray(colormaps["mako"](place))[..., :3], .75)
+
+
 def scale(score):
     """The color of a sledding score."""
-    name, start, end = LAND_SCALE
-    place = np.clip(np.asarray(score, float) / GREAT, 0, 1) ** LIFT
-    return np.asarray(colormaps[name](start + (end - start) * place))[..., :3]
+    return shade(np.clip(np.asarray(score, float) / GREAT, 0, 1) ** LIFT)
 
 
 def snow_score(days):
@@ -136,10 +146,12 @@ def ground():
 
 
 def paint(grid, wet, great, seasons):
-    """The colors of the map, as RGB from 0 to 1."""
+    """The colors of the map, as RGB from 0 to 1. Land more than HOURS from Detroit is dimmed."""
     rgb = scale(sledding(grid, ~wet, seasons))
-    rgb[wet] = colormaps["mako"](LAKE_MAKO[1])[:3]
-    rgb[great] = colormaps["mako"](np.interp(lake_depths(grid, great)[great], DEPTHS_M, LAKE_MAKO))[:, :3]
+    far = .55 * np.clip((reach(grid) - HOURS + .2) / .4, 0, 1)[..., None]
+    rgb = rgb * (1 - far) + shade(0) * far
+    rgb[wet] = water(LAKE_MAKO[1])
+    rgb[great] = water(np.interp(lake_depths(grid, great)[great], DEPTHS_M, LAKE_MAKO))
     return rgb
 
 
@@ -219,7 +231,7 @@ def lake_depths(grid, great):
 
 
 def reach(grid):
-    """Hours of driving from Detroit to the middle of every 4 km."""
+    """Hours of driving from Detroit to every cell, worked out 4 km apart. What no road reaches is far."""
     roads = download_overture(BBOX, "transportation", "segment", ["geometry", "connectors"], OVERTURE_RELEASE,
                               FOLDER / "roads.parquet", only={"class": list(KMH)})
     lon, lat, hours = drive_times(roads, DETROIT)
@@ -227,46 +239,31 @@ def reach(grid):
     places = np.stack(Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform(lon[known], lat[known]), axis=1)
     step = round(4000 / grid.cell)
     x, y = (at[step // 2::step, step // 2::step] for at in grid.centers())
-    return griddata(places, hours[known], (x, y), method="linear"), x, y
+    coarse = np.nan_to_num(griddata(places, hours[known], (x, y), method="linear"), nan=99.0)
+    coarse = ndimage.gaussian_filter(np.minimum(coarse, 2 * HOURS), 1.5)
+    return ndimage.map_coordinates(coarse, (np.indices(grid.shape) - step // 2) / step, order=1, mode="nearest")
 
 
 # The page ----------------------------------------------------------------------------------------
 
 
-def draw_reach(page, view, grid, great):
-    """A line on land around everywhere that is HOURS from Detroit."""
-    hours, x, y = reach(grid)
-    hours = ndimage.gaussian_filter(np.where(np.isfinite(hours), hours, 99), 1.5)
-    lines = []
-    for line in find_contours(hours, HOURS):
-        line = line_through(line)
-        x_at, y_at = (ndimage.map_coordinates(axis, line.T, order=1) for axis in (x, y))
-        col, row = ~grid.tf * (x_at, y_at)
-        ashore = ~great[row.astype(int), col.astype(int)]
-        for part in np.split(np.arange(len(line)), np.nonzero(np.diff(ashore))[0] + 1):
-            if ashore[part[0]] and len(part) > 200:
-                lines.append(view.xy(x_at[part], y_at[part]) + page.origin)
-    lay_bands(page.image, lines, page.inch(.03), .85, color=(255, 255, 255), shadow=.35)
-
-
-def line_through(points, each=20):
-    """The same line with so many points for every one it had."""
-    at = np.arange(0, len(points) - 1, 1 / each)
-    return np.stack([np.interp(at, np.arange(len(points)), axis) for axis in points.T], axis=1)
-
-
 def draw_places(page, view):
-    """Detroit, and where there are ski trails."""
-    for name, (lat, lon, side) in {"Detroit": (*DETROIT, "r"), **SKIING}.items():
+    """Detroit, and everywhere with trails for cross-country skiing: the more trails, the larger the dot."""
+    with open(SKI_PLACES, newline="") as file:
+        places = [(row["name"], float(row["lat"]), float(row["lon"]), int(row["trails"]), row["side"])
+                  for row in csv.DictReader(file)]
+    for name, lat, lon, trails, side in reversed([("Detroit", *DETROIT, None, "right"), *places]):
         x, y = view.lonlat(lon, lat) + page.origin
-        home = name == "Detroit"
-        r = page.inch(.07 if home else .05)
-        page.draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=(30, 28, 36),
-                          width=max(1, page.inch(.012)))
-        away = page.inch(.1) * (1 if side == "r" else -1)
+        if not (page.left < x < page.image.width - page.left and page.top < y < page.bottom):
+            continue
+        home = trails is None
+        r = page.inch(.075 if home else .028 + .007 * np.log(trails))
+        page.draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=RIDGE_LINE,
+                          width=max(1, page.inch(.016)))
+        away = page.inch(.09) * (1 if side == "right" else -1)
         page.draw.text((x + away, y), name, font=page.type(.24 if home else .17, 500), fill=(255, 255, 255),
-                       anchor="lm" if side == "r" else "rm", stroke_width=max(1, page.inch(.018)),
-                       stroke_fill=(40, 26, 60))
+                       anchor="lm" if side == "right" else "rm", stroke_width=max(1, page.inch(.016)),
+                       stroke_fill=RIDGE_LINE)
 
 
 def draw_months(page, y, grid, wet, seasons):
@@ -284,24 +281,19 @@ def draw_months(page, y, grid, wet, seasons):
         share = np.where(seasons.valid, seasons.days[:, i].mean(axis=0) / length, np.nan)
         share = everywhere(on_map(share, seasons.transform, seasons.crs, grid), ~wet)
         share = np.asarray(Image.fromarray(share.clip(0, 1).astype(np.float32)).resize((wide, tall), Image.BOX))
-        rgb = np.where(np.asarray(lakes)[..., None], colormaps["mako"](.36)[:3], shade(share))
+        rgb = np.where(np.asarray(lakes)[..., None], water(.42), shade(share))
         middle = left + across * length / 2
         page.image.paste(Image.fromarray((255 * rgb).astype(np.uint8)), (round(middle - wide / 2), top))
         page.draw.text((middle, top + tall + inch(.07)), calendar.month_name[month], font=small, fill=INK, anchor="mt")
     draw_winters(page, top + tall + inch(.25), base, seasons.share)
 
 
-def shade(share):
-    """The color of a share of days with snow, on the map's scale."""
-    name, start, end = LAND_SCALE
-    return np.asarray(colormaps[name](start + (end - start) * np.asarray(share)))[..., :3]
-
-
 def draw_key(page, y):
     """What the colors mean, on the big map at the left and on the small ones at the right."""
     where = scale(GREAT * np.linspace(0, 1, 400) ** (1 / LIFT))
-    draw_scale(page, page.left, y, "Where to go", where, "no snow, or no hills", "most snow, on good hills")
-    draw_scale(page, page.left + page.inch(9.6), y, "When", shade(np.linspace(0, 1, 400)),
+    draw_scale(page, page.left, y, "Where to go", where, "no snow, or no hills",
+               f"most snow, on good hills. Dimmer past {HOURS} hours from Detroit")
+    draw_scale(page, page.left + page.inch(11.4), y, "When", shade(np.linspace(0, 1, 400)),
                "never 4 inches of snow", "every day")
 
 
