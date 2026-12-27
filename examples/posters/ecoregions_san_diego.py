@@ -13,6 +13,7 @@ from ecoregions import (borders, draw_likeness, ecoregions, facts, heading, ink,
 from kinds_of_place import CRS, FOLDER, SOIL, climate, filled, greenness, soil
 from poster_style import INK, MUTED, PAPER, Page, save_print
 from region import SAN_DIEGO, UTM, elevation, flat, north_of_border, overture, utm
+from seafloor import seafloor
 from terrain_maker.terrain.map_render import OverheadImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
 
@@ -22,19 +23,21 @@ INCHES = (20, 24)
 BOLDER = 1.35                                # than California's lines, for steeper slopes with more shade
 CELL, COARSE = 45.0, 150.0                   # metres: of the map, and of the grid that groups are worked out on
 EXAGGERATION = 9.0
-SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), .62
+SEA_DEPTHS_M, SEA_MAKO, LAKE_MAKO = (0, 60, 300, 1200), (.86, .62, .42, .20), .72
 LAKE_M2, LEAST_KM2 = 1.5e5, 20               # lakes and groups smaller than this are left out
 CORNER = (2.75, 3.4)                         # inches of ocean given to the dots
+SEA_RELIEF, SEA_EDGE_M = .3, 9000.0          # how tall the seafloor is beside the land; it is flat at the map's edge
 ABROAD = (.80, .79, .77)
 CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares by climate, soil, rock, terrain and "
           "plants. Climate: PRISM 1991-2020. Soil: SoilGrids 2.0. Plants: ESA WorldCover. "
-          "Heights: USGS 3DEP and others.")
+          "Heights: USGS 3DEP and others. Seafloor: USGS CoNED.")
 # The groups of kinds_of_place.tif, dark to light in each family
 FAMILIES = {"coast": (140, 130, 45, 146), "foothills": (109,), "mountains": (15, 171, 158, 178, 133),
             "inland": (170, 169), "farms": (173, 180), "lake beds": (177,),
             "desert": (147, 120, 172, 155, 128, 174, 121, 176, 175, 179)}
-SCALES = {"coast": ("magma", .16, .42), "foothills": ("cividis", .3, .3), "mountains": ("crest", .85, .12),
-          "inland": ("rocket", .86, .95), "farms": ("crest", .08, 0), "lake beds": ("cividis", .42, .42),
+# Families that touch on the map stay apart for color-blind eyes too: green mountains looked like the orange valleys
+SCALES = {"coast": ("magma", .16, .42), "foothills": ("cividis", .44, .44), "mountains": ("mako", .18, .60),
+          "inland": ("rocket", .86, .96), "farms": ("crest", .08, 0), "lake beds": ("cividis", .42, .42),
           "desert": ("cividis", .55, 1)}
 # Radar charts, by row and column. The two directions are the first two principal components of the charts:
 # hard rock is at the top and loose sediment at the bottom, and to the right it gets hotter, colder and stonier
@@ -67,16 +70,20 @@ def make(args):
         rgb = np.array([colors[group] for group in numbers])[found]
         sea, lakes = (grid.burn(shapes) for shapes in waters())
         rgb[(ecoregions(grid, UTM)[0] == 0) & ~sea & ~north_of_border(x, y)] = ABROAD
-        depths = -elevation(BBOX, CELL, FOLDER / f"sea_{CELL:g}m.tif", zoom=10)[0][rows, cols]
+        floor, floor_tf, _ = seafloor(BBOX, CELL, FOLDER / "seafloor" / f"{CELL:g}m.tif")
+        if not floor_tf.translation(cols.start, rows.start).almost_equals(~floor_tf * grid.tf):
+            raise RuntimeError("The seafloor lies on another grid than the map")
+        floor = np.minimum(floor[rows, cols], 0)
         rgb[lakes] = colormaps["mako"](LAKE_MAKO)[:3]
-        rgb[sea] = colormaps["mako"](np.interp(depths[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
+        rgb[sea] = colormaps["mako"](np.interp(-floor[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
         to_map = Transformer.from_crs(CRS, UTM, always_xy=True).transform
         box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
         lines = [shapely.transform(shapely.intersection(shape, box), lambda xy: np.column_stack(to_map(*xy.T)))
                  for shape in borders()]
         rgb = lay_borders(rgb, grid, lines, BOLDER * grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN))
         heights = elevation(BBOX, CELL, FOLDER / f"dem_{CELL:g}m.tif", zoom=12)[0][rows, cols]
-        render(path, np.where(sea, 0, np.maximum(flat(heights, lakes), 0)), grid.tf, UTM, rgb, args.width, args.samples,
+        relief = np.where(sea, sea_relief(floor), np.maximum(flat(heights, lakes), 0))
+        render(path, relief, grid.tf, UTM, rgb, args.width, args.samples,
                exaggeration=EXAGGERATION, sun_elevation=42, sun_intensity=.10, sky_strength=.19)
     page, view = lay_map(path)
     table = describe(groups, regions, dry, coarse)
@@ -86,6 +93,13 @@ def make(args):
     draw_charts(page, page.left + page.inch(10.95), y, colors)
     draw_squares(page, groups, dry, coarse, colors)
     save_print(page.finish(CREDIT), args.output_dir / "ecoregions_san_diego.png")
+
+
+def sea_relief(floor):
+    """The seafloor for the mesh, at part of its depth. It rises to sea level at the map's edge, to keep that straight."""
+    from_edge = np.minimum.outer(*(np.minimum(np.arange(n), np.arange(n)[::-1]) for n in floor.shape)) * CELL
+    t = np.clip(from_edge / SEA_EDGE_M, 0, 1)
+    return SEA_RELIEF * floor * t * t * (3 - 2 * t)
 
 
 def window(cell):

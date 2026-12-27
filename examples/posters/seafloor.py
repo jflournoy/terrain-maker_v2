@@ -26,11 +26,11 @@ LAND_ZOOM, SEA_ZOOM = 12, 10   # the tiles carry depths only up to zoom 10; from
 FEATHER_M = 3000.0             # width of the blend at the edges of CoNED
 
 
-def seafloor():
-    """Heights in metres over BBOX, with their transform and CRS; built the first time."""
-    if not PATH.exists():
-        _build()
-    return load_dem_files(PATH.parent, pattern=PATH.name)
+def seafloor(bbox=BBOX, cell=CELL_M, path=PATH):
+    """Heights in metres over a (south, west, north, east) box, with their transform and CRS; built the first time."""
+    if not path.exists():
+        _build(bbox, cell, path)
+    return load_dem_files(path.parent, pattern=path.name)
 
 
 def seafloor_on(grid, resampling=Resampling.bilinear):
@@ -42,24 +42,24 @@ def seafloor_on(grid, resampling=Resampling.bilinear):
     return out
 
 
-def _build():
-    tf, shape = bbox_grid(BBOX, UTM, CELL_M)
-    coarse, fine = _tiles(tf, shape), _coned(tf, shape)
+def _build(bbox, cell, path):
+    tf, shape = bbox_grid(bbox, UTM, cell)
+    coarse, fine = _tiles(bbox, tf, shape), _coned(tf, shape)
     known = np.isfinite(fine)
     # Across FEATHER_M from its edge, CoNED blends into the tiles. A quarter of the detail is plenty for that
-    inside = ndimage.distance_transform_edt(known[::4, ::4]) * 4 * CELL_M
+    inside = ndimage.distance_transform_edt(known[::4, ::4]) * 4 * cell
     weight = ndimage.zoom(np.clip(inside / FEATHER_M, 0, 1), 4, order=1, grid_mode=True, mode="nearest")
     weight = weight[:shape[0], :shape[1]] * known
     merged = weight * np.nan_to_num(fine) + (1 - weight) * coarse
-    PATH.parent.mkdir(parents=True, exist_ok=True)
-    with rasterio.open(PATH, "w", driver="GTiff", height=shape[0], width=shape[1], count=1, dtype="float32",
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(path, "w", driver="GTiff", height=shape[0], width=shape[1], count=1, dtype="float32",
                        crs=UTM, transform=tf, compress="deflate", predictor=3, tiled=True) as out:
         out.write(merged.astype(np.float32), 1)
 
 
-def _tiles(tf, shape):
+def _tiles(bbox, tf, shape):
     """Terrain Tiles, with the sea's depths from the zoom that has them."""
-    south, west, north, east = BBOX
+    south, west, north, east = bbox
     x0, y0, x1, y1 = bbox_tiles((south - 0.02, west - 0.02, north + 0.02, east + 0.02), LAND_ZOOM)
     land, land_tf, crs = tile_block(LAND_ZOOM, x0, y0, x1, y1, TILE_CACHE)
     k = 2 ** (LAND_ZOOM - SEA_ZOOM)
@@ -79,12 +79,13 @@ def _tiles(tf, shape):
 
 
 def _coned(tf, shape):
-    """CoNED from its 16 m overview; NaN where it has no data."""
-    pad = 2 * CELL_M
-    bounds = (tf.c - pad, tf.f - shape[0] * CELL_M - pad, tf.c + shape[1] * CELL_M + pad, tf.f + pad)
+    """CoNED from the overview nearest the grid's cells; NaN where it has no data."""
+    cell = tf.a
+    pad = 2 * cell
+    bounds = (tf.c - pad, tf.f - shape[0] * cell - pad, tf.c + shape[1] * cell + pad, tf.f + pad)
     with rasterio.open("/vsicurl/" + CONED) as src:
         window = from_bounds(*bounds, src.transform).round_offsets().round_lengths()
-        size = round(window.height / CELL_M), round(window.width / CELL_M)
+        size = round(window.height / cell), round(window.width / cell)
         data = src.read(1, window=window, out_shape=size, boundless=True, fill_value=src.nodata, masked=True)
         data = data.filled(np.nan).astype(np.float32)
         data_tf = window_transform(window, src.transform) * Affine.scale(window.width / size[1], window.height / size[0])
