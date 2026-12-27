@@ -1,6 +1,6 @@
 """Sledding in Michigan: the hills, in the color of how long the snow stays on them.
 
-Color is only where the ground is steep enough to slide on; the rest is pale. How steep is best is the library's
+Hills steep enough to slide on are colored by their months of snow, the brighter the longer; flat land is gray. How steep is best is the library's
 sledding score, taken on slopes 27 metres long. The snow is NOAA's model of 43 winters, held against 100 weather
 stations.
 
@@ -44,9 +44,9 @@ WINTERS = range(1980, 2023)
 MODEL_SNOW_M = .05        # as many days as the stations, of all 43 winters, had 4 inches on the ground
 SLOPE = (1, 6, 12, 20)    # degrees: too flat, best from here, best to here, too steep; as in compute_sledding_score
 SLOPE_ZOOM, BLOCK = 12, 8              # tiles with pixels of 27 m, and how many of them make a cell
-HILL_BLUR_M, HILLY = 600.0, .30        # hills color the ground around them; the score at which color is full
-FEW, MANY = 20, 150                    # days, at the two ends of the scale
-LAND_SCALE, FLAT = ("magma", .24, .97), (.83, .825, .84)
+HILL_BLUR_M, HILLY = 450.0, .10        # how far a hill reaches, and the sledding score from which land is a hill
+MONTH, STEPS = 30, 5                   # days in a step of color, and how many steps; the last is open
+LAND_SCALE, FLAT = ("magma", .20, .93), (.83, .825, .84)
 DEPTHS_M, LAKE_MAKO = (0, 25, 100, 250), (.80, .58, .36, .16)
 SMALL_LAKE_M2, GREAT_LAKE_M2 = 4e5, 1e9
 ROOM = 4                               # cells around the state
@@ -82,9 +82,9 @@ def colors(z, red, green, blue):
 
 
 def scale(days):
-    """The color of so many days of snow."""
+    """The color of so many days of snow, one for each month."""
     name, start, end = LAND_SCALE
-    place = np.clip((np.asarray(days, float) - FEW) / (MANY - FEW), 0, 1)
+    place = np.clip(np.asarray(days) // MONTH, 0, STEPS - 1) / (STEPS - 1)
     return np.asarray(colormaps[name](start + (end - start) * place))[..., :3]
 
 
@@ -122,7 +122,7 @@ def paint(grid, dry, wet, great, seasons):
     score = np.where(dry, np.nan_to_num(on_map(score, tf, TILE_CRS, grid, Resampling.average)), 0)
     blur = HILL_BLUR_M / grid.cell
     hilly = ndimage.gaussian_filter(score, blur) / np.maximum(ndimage.gaussian_filter(dry.astype(float), blur), .05)
-    hilly = np.clip(hilly / HILLY, 0, 1)[..., None] ** .7
+    hilly = np.clip((hilly / HILLY - 1) * 4 + .5, 0, 1)[..., None]      # a crisp edge, but not a jagged one
     rgb = np.full((*grid.shape, 3), np.array(PAPER) / 255)
     rgb[dry] = (scale(ndimage.gaussian_filter(days, 750 / grid.cell)) * hilly + np.array(FLAT) * (1 - hilly))[dry]
     rgb[wet] = colormaps["mako"](LAKE_MAKO[1])[:3]
@@ -212,22 +212,20 @@ def lay_map(image, shown):
 
 
 def draw_key(page, x, y):
-    """Days across, and flat to hilly down."""
-    inch, wide, tall = page.inch, 3.6, .82
-    days, hilly = np.meshgrid(np.linspace(FEW, MANY, 400), np.linspace(1, 0, 90) ** .7)
-    square = scale(days) * hilly[..., None] + np.array(FLAT) * (1 - hilly[..., None])
-    swatch = Image.fromarray((255 * square).astype(np.uint8)).resize((inch(wide), inch(tall)), Image.BICUBIC)
-    page.draw.text((x, y), "Days with 4 inches of snow, in a usual winter", font=page.type(.25, 430, True), fill=INK,
-                   anchor="lt")
-    top = y + inch(.42)
-    page.image.paste(swatch, (round(x), round(top)))
+    """A swatch for flat land, and one for each month of snow."""
+    inch, wide, tall, gap = page.inch, .72, .34, .3
     small = page.type(.2)
-    for count in (FEW, 50, 100, MANY):
-        at = x + inch(wide) * (count - FEW) / (MANY - FEW)
-        page.draw.text((at, top + inch(tall + .07)), str(count), font=small, fill=INK,
-                       anchor={FEW: "lt", MANY: "rt"}.get(count, "mt"))
-    page.draw.text((x + inch(wide + .12), top), "hills", font=small, fill=INK, anchor="lt")
-    page.draw.text((x + inch(wide + .12), top + inch(tall)), "flat", font=small, fill=MUTED, anchor="ls")
+    page.draw.text((x, y), "Months with 4 inches of snow on the hills", font=page.type(.25, 430, True), fill=INK,
+                   anchor="lt")
+    top, first = y + inch(.42), x + inch(wide + gap)
+    page.draw.rectangle([x, top, x + inch(wide), top + inch(tall)], fill=tuple(int(255 * v) for v in FLAT))
+    page.draw.text((x + inch(wide / 2), top + inch(tall + .07)), "flat", font=small, fill=INK, anchor="mt")
+    for month in range(STEPS):
+        left = first + inch(wide * month)
+        page.draw.rectangle([left, top, left + inch(wide), top + inch(tall)],
+                            fill=tuple(int(255 * v) for v in scale(month * MONTH)))
+        if month:
+            page.draw.text((left, top + inch(tall + .07)), str(month), font=small, fill=INK, anchor="mt")
 
 
 def draw_winters(page, x, base, counts):
