@@ -194,7 +194,8 @@ def refine(table, land, grid):
 
 
 def describe(groups, regions, dry, grid):
-    """One record for each ecoregion, west to east: its name, climate, size, groups, and spots for its number."""
+    """One record for each ecoregion: its code, name, climate, size, groups, and spots for the code.
+    The major ones, which the digits of a code stand for, go from west to east, and those in each by letter."""
     codes, names = ecoregions(grid, UTM)[1], region_names(4)
     rain, august = rain_and_august(grid, UTM)
     cell_km2, table = (grid.cell / 1000) ** 2, []
@@ -209,9 +210,14 @@ def describe(groups, regions, dry, grid):
                 row, col = np.unravel_index(room.argmax(), room.shape)
                 spots.append((col / dry.shape[1], row / dry.shape[0]))
         some, cells = np.unique(groups[here], return_counts=True)
-        table.append(dict(name=names[codes[region - 1]], rain=rain[here].mean(), august=np.nanmean(august[here]),
+        code = codes[region - 1]
+        table.append(dict(code=code, major=code[:-1], name=names[code],
+                          rain=rain[here].mean(), august=np.nanmean(august[here]),
                           size=here.sum(), east=np.nonzero(here)[1].mean(), spots=spots, mix=dict(zip(some, cells))))
-    return sorted(table, key=lambda record: record["east"])
+    east = {major: np.average([record["east"] for record in table if record["major"] == major],
+                              weights=[record["size"] for record in table if record["major"] == major])
+            for major in {record["major"] for record in table}}
+    return sorted(table, key=lambda record: (east[record["major"]], record["code"]))
 
 
 # The page ----------------------------------------------------------------------------------------
@@ -244,9 +250,10 @@ def draw_squares(page, groups, dry, grid, colors):
 
 
 def mark_regions(page, view, grid, table):
-    for order, record in enumerate(table, 1):
+    for record in table:
         for right, down in record["spots"]:
-            number(page, *view.cells(right * grid.shape[1], down * grid.shape[0], grid.tf) + page.origin, str(order))
+            at = view.cells(right * grid.shape[1], down * grid.shape[0], grid.tf) + page.origin
+            number(page, *at, record["code"])
 
 
 def draw_regions(page, y, table, colors):
@@ -265,8 +272,8 @@ def draw_regions(page, y, table, colors):
     order = sorted(colors, key=lambda group: np.average(range(len(table)), weights=sizes[group]))
     for i, record in enumerate(table):
         line = y + inch(.62) + step * (i + .5)
-        draw.text((x + inch(.22), line), str(i + 1), font=page.type(.2, 500), fill=INK, anchor="rm")
-        note(page, x + inch(.38), line, record["name"], .225, "lm", INK)
+        draw.text((x + inch(.36), line), record["code"], font=page.type(.2, 500), fill=INK, anchor="rm")
+        note(page, x + inch(.48), line, record["name"], .22, "lm", INK)
         for at, value in zip(climate_at, (record["rain"], record["august"])):
             note(page, at, line, f"{value:.0f}", .225, "rm", INK)
         left = x + inch(5.75)

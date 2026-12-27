@@ -30,12 +30,13 @@ FAMILIES = ("Wet coast\nranges", "Northern forests\nand volcanoes", "Granite\nmo
 PROPERTIES = dict(ppt="yearly\nrain", tdmean="humid\nair", green_mid="leafy\ngreen", tmean="warm", clay="clay\nsoil",
                   rock0="loose\nsediment", rock1="sedi-\nmentary\nrock", rock3="granite", rock2="volcanic\nrock",
                   season="hot-cold\nswing")
-# Where the number of each broad ecoregion goes, in kilometres right of and below the corner of GRID
-REGIONS = {"Redwood coast": (30, 205), "Klamath Mountains": (117, 108), "Cascades": (262, 169),
-           "Eastern Cascades": (309, 59), "Northern Basin": (360, 152), "Sierra Nevada": (332, 322),
-           "Great Basin": (519, 501), "Central Valley": (397, 633), "Foothills and Coast Ranges": (293, 659),
-           "Southern coast": (614, 918), "Southern mountains": (456, 819), "Mojave Desert": (670, 744),
-           "Sonoran Desert": (790, 945)}
+# The broad ecoregions by EPA code: a short name, and where the code goes, in km right of and below the corner of GRID
+REGIONS = {1: ("Redwood coast", 30, 205), 4: ("Cascades", 262, 169), 5: ("Sierra Nevada", 332, 322),
+           6: ("Foothills and Coast Ranges", 293, 659), 7: ("Central Valley", 397, 633),
+           8: ("Southern mountains", 456, 819), 9: ("Eastern Cascades", 309, 59),
+           13: ("Great Basin", 519, 501), 14: ("Mojave Desert", 670, 744), 78: ("Klamath Mountains", 117, 108),
+           80: ("Northern Basin", 360, 152), 81: ("Sonoran Desert", 790, 945),
+           85: ("Southern coast", 614, 918)}
 
 
 def make(args):
@@ -97,8 +98,8 @@ def lay_map(path):
     sheet = Image.new("RGB", (round(ppi * WIDE), state.height), PAPER)
     sheet.paste(state, (0, 0), state)
     page = Page(INCHES, sheet, "California", (37.2, -119.3), None, corner=corner)
-    for order, (right, down) in enumerate(REGIONS.values(), 1):
-        number(page, *view.xy(*(GRID.tf * (right, down))) + page.origin, str(order))
+    for code, (_, right, down) in REGIONS.items():
+        number(page, *view.xy(*(GRID.tf * (right, down))) + page.origin, str(code))
     return page
 
 
@@ -151,7 +152,7 @@ def draw_key(page, x, y):
     for i, words in enumerate(("13 broad", "180 fine")):
         line_sample(page, x + inch(1.9) * i, y + inch(3.65), inch(.65), broad=i == 0)
         note(page, x + inch(1.9) * i + inch(.78), y + inch(3.65), words, .2, "lm", INK)
-    for i, name in enumerate(REGIONS):
+    for i, (code, (name, *_)) in enumerate(REGIONS.items()):
         line = y + inch(4.0 + .225 * i)
-        note(page, x + inch(.2), line, str(i + 1), .2, "rm", INK)
+        note(page, x + inch(.2), line, str(code), .2, "rm", INK)
         note(page, x + inch(.3), line, name, .2, "lm", INK)
