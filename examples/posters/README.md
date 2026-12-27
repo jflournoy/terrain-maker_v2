@@ -30,7 +30,7 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 ![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
 
 [`city_1953.py`](city_1953.py) hangs beside 1904: the survey of 1952–55, from the border to Poway, with the city in rose.
-`--overhead` looks straight down.
+`--overhead` looks straight down, from a camera near enough that the mountains lean out over the edges.
 
 ![San Diego, 1953](../../docs/images/posters/city_1953.jpg)
 

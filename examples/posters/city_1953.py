@@ -27,7 +27,7 @@ from poster_style import poster_parser, save_print
 from region import UTM, Grid, lonlat, utm
 from scans import scan
 from terrain_maker.terrain.color_mapping import paint
-from terrain_maker.terrain.map_render import ViewImage, render_map, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid
 from terrain_maker.terrain.road_styling import grade_roads, resample_line, stylize_network
 from terrain_maker.terrain.scanned_maps import Sheet, load_sheets, split_tint
 
@@ -73,7 +73,7 @@ def main():
     parser.add_argument("--routes", type=Path,
                         help="JSON list of routes to draw as roads, each a list of [latitude, longitude]; "
                              "put one that others branch from before them")
-    parser.add_argument("--overhead", action="store_true", help="look straight down, without perspective")
+    parser.add_argument("--overhead", action="store_true", help="look straight down; high ground still leans out from the middle")
     args = parser.parse_args()
     path = args.output_dir / "render.png"
     if not args.compose_only:
@@ -106,7 +106,8 @@ def as_roads(routes, dem, grid):
 
 
 def render(path, args):
-    dem, grid = view_ground(args.cell, OVERHEAD if args.overhead else VIEW, BBOX, "dem_1953")
+    view = OVERHEAD if args.overhead else VIEW
+    dem, grid = view_ground(args.cell, view, BBOX, "dem_1953")
     lines, tints = survey_on(grid)
     empty = np.isnan(lines).any(axis=2)
     if (empty & (dem > 5)).any():
@@ -130,16 +131,13 @@ def render(path, args):
               "shore": shore_line(made, water, args.cell), "road": np.zeros(dem.shape, np.float32)}
     layers = {name: layer.astype(np.float32) for name, layer in layers.items()}
     terrain = terrain_from_grid(dem, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * dem.size))
-    light = dict(samples=args.samples, sun_elevation=36, sun_azimuth=305, exaggeration=EXAGGERATION)
-    if args.overhead:
-        image = render_map(terrain, path, args.width, round(args.width * dem.shape[0] / dem.shape[1]),
-                           sun_intensity=.10, sky_strength=.17, **light)
-        ViewImage.from_map(image).save(path.with_suffix(".view.json"))
-        return
-    (x0, y0), (x1, y1) = utm(*VIEW[:2]), utm(*VIEW[2:])
+    (x0, y0), (x1, y1) = utm(*view[:2]), utm(*view[2:])
+    tall = grid.shape[0] * grid.cell
+    camera = (dict(pitch=89.9, distance=1.5 * tall, focal_length=47) if args.overhead else
+              dict(pitch=69, distance=2.5 * tall, focal_length=74))
     render_perspective(terrain, path, args.width, round(args.width * 1.25), look_at=((x0 + x1) / 2, (y0 + y1) / 2),
-                       pitch=69, distance=2.5 * grid.shape[0] * grid.cell, focal_length=74, sun_intensity=.10,
-                       sky_strength=.17, boundary_extension=True, **light)
+                       samples=args.samples, sun_elevation=36, sun_azimuth=305, sun_intensity=.10, sky_strength=.17,
+                       exaggeration=EXAGGERATION, boundary_extension=True, **camera)
 
 
 def survey_on(grid):
