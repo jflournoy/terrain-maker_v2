@@ -244,8 +244,21 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False
     """
     rgb = np.asarray(image.convert("RGB"))
     light = rgb.max(axis=2)
-    background = ~ndimage.binary_fill_holes(light > 0)
-    background = ndimage.binary_dilation(background, iterations=BLEND_PX, mask=background | (light <= threshold))
+    black = ~ndimage.binary_fill_holes(light > 0)
+    # The mean over several cutoffs, as the noise of an edge about as bright as a single one would nick it
+    cutoffs = np.linspace(threshold / 4, threshold, 5)
+    alpha = sum(_smooth_inside(light, black, cutoff, trim, islands) for cutoff in cutoffs) / len(cutoffs)
+    rows, cols = np.flatnonzero(alpha.any(axis=1)), np.flatnonzero(alpha.any(axis=0))
+    if len(rows) == 0:
+        raise ValueError(f"Nothing is left after trimming {trim} pixels")
+    box = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    rgba = np.dstack([rgb, np.round(255 * alpha).astype(np.uint8)])[box]
+    return Image.fromarray(rgba), (int(cols[0]), int(rows[0]))
+
+
+def _smooth_inside(light, black, cutoff, trim, islands):
+    """How much of each pixel is terrain, 0-1, if the blend into black is no brighter than a cutoff."""
+    background = ndimage.binary_dilation(black, iterations=BLEND_PX, mask=black | (light <= cutoff))
     ground = ndimage.binary_fill_holes(~background)
     labels, count = ndimage.label(ground)
     if count == 0:
@@ -255,13 +268,7 @@ def cut_out(image, threshold: int = 64, trim: float = 1.5, islands: bool = False
     # Distance to the background gives an edge one pixel wide, without steps
     inside = ndimage.distance_transform_edt(np.pad(ground, 1))[1:-1, 1:-1]
     smooth = ndimage.gaussian_filter(np.minimum(inside, 6).astype(np.float32), 0.8)
-    alpha = np.clip(smooth - trim, 0, 1)
-    rows, cols = np.flatnonzero(alpha.any(axis=1)), np.flatnonzero(alpha.any(axis=0))
-    if len(rows) == 0:
-        raise ValueError(f"Nothing is left after trimming {trim} pixels")
-    box = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-    rgba = np.dstack([rgb, np.round(255 * alpha).astype(np.uint8)])[box]
-    return Image.fromarray(rgba), (int(cols[0]), int(rows[0]))
+    return np.clip(smooth - trim, 0, 1)
 
 
 def _world_from_map(terrain, mesh):

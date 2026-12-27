@@ -319,6 +319,17 @@ def test_cut_out_can_keep_islands():
     assert alone.width < 45 < both.width
 
 
+@pytest.mark.parametrize("dim", [20, 40, 64])
+def test_cut_out_leaves_no_nicks_where_the_edge_is_about_as_bright_as_a_cutoff(dim):
+    from terrain_maker.terrain.map_render import cut_out
+
+    pixels = np.zeros((60, 400, 3), np.uint8)
+    pixels[10:50, 10:390] = 72
+    pixels[50, 10:390] = dim + np.random.default_rng(0).integers(-1, 2, (380, 1))      # the render's soft edge
+    alpha = np.asarray(cut_out(Image.fromarray(pixels))[0])[..., 3] / 255
+    assert np.ptp(alpha[-15:, 30:-30].sum(axis=0)) < 0.35
+
+
 class TestViewVisibility:
     """A camera south of a wall, looking north over flat ground."""
 

@@ -42,7 +42,7 @@ STRETCHES = {
     "tp": Stretch("North Torrey Pines Road", (32.9335, -117.2605), (32.893, -117.243), "N Torrey Pines Road",
                   "Over the lagoon and up to the mesa",
                   pitch=60.0, old=("Torrey Pines Park Road",)),
-    "sp": Stretch("US:CA|78", (33.09, -117.01), (33.045, -116.875), "Highway 78", "San Pasqual Valley to Ramona"),
+    "sp": Stretch("US:CA|78", (33.09, -117.01), (33.045, -116.875), "Highway 78", "San Pasqual Valley to Ramona", pitch=62),
     "s6": Stretch("US:CA:CR|S6", (33.283, -116.905), (33.325, -116.87), "South Grade Road, S6",
                   "Up Palomar Mountain", aspect=1.0),
     "s78": Stretch("US:CA|78", (33.0785, -116.602), (33.069, -116.543), "Highway 78",
@@ -80,7 +80,8 @@ STRETCHES = {
                    pitch=62.0, old=("US:US:Historic|80",)),
     "sr94": Stretch("US:CA|94", (32.70, -116.86), (32.607, -116.61), "Campo Road, Highway 94",
                     "Jamul to the Tecate turnoff"),
-    "sr78n": Stretch("US:CA|78", (33.10, -116.47), (33.135, -116.30), "Highway 78", "Sentenac Canyon and the Narrows"),
+    "sr78n": Stretch("US:CA|78", (33.10, -116.47), (33.135, -116.30), "Highway 78", "Sentenac Canyon and the Narrows",
+                     pitch=56),
     "s22e": Stretch("US:CA:CR|S22", (33.27, -116.30), (33.29, -116.00), "Borrego Salton Seaway, S22",
                     "Along the edge of the badlands"),
 }
