@@ -27,8 +27,7 @@ from pyproj import Transformer
 from skimage.measure import find_contours
 
 import seaborn  # noqa: F401  (gives matplotlib mako)
-from ecoregions import lay, smooth_canvas
-from poster_style import INK, MUTED, PAPER, Page, lay_bands, poster_parser, save_print
+from poster_style import INK, MUTED, Page, lay_bands, poster_parser, save_print
 from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid, flat
 from terrain_maker.snow.water_model import MONTHS, SEASON, snow_days
 from terrain_maker.terrain.driving import KMH, drive_times
@@ -56,6 +55,7 @@ BEST_SLOPE, PLAIN_M = 9.0, 3.0         # degrees; and a roughness that earns no 
 SLOPE_ZOOM, BLOCK = 12, 8              # tiles with pixels of 27 m, and how many of them make a cell
 HILL_BLUR_M = 400.0
 GREAT, LIFT = .75, .6                  # the score at the top of the scale; and a power, to tell the low ones apart
+RIDGE_LINE = (24, 12, 48)
 LAND_SCALE = ("magma", .16, .97)
 DEPTHS_M, LAKE_MAKO = (0, 25, 100, 250), (.80, .58, .36, .16)
 SMALL_LAKE_M2, GREAT_LAKE_M2 = 4e5, 1e9
@@ -91,7 +91,7 @@ def main():
                 f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW)
     draw_reach(page, view, grid, great)
     draw_places(page, view)
-    draw_months(page, page.bottom + page.inch(.3), grid, wet, seasons)
+    draw_months(page, page.bottom + page.inch(.28), grid, wet, seasons)
     save_print(page.finish(CREDIT), args.output_dir / "snow_days.png")
 
 
@@ -274,11 +274,11 @@ def draw_months(page, y, grid, wet, seasons):
     inch, small = page.inch, page.type(.2)
     draw_key(page, y)
     across = (page.image.width - 2 * page.margin) / SEASON
-    wide, top = inch(2.9), y + inch(.62)
+    wide, top = inch(2.9), y + inch(.5)
     tall = round(wide * grid.shape[0] / grid.shape[1])
     lengths = [calendar.monthrange(2020, month)[1] for month in MONTHS]          # February with its 29th
     lakes = Image.fromarray(wet).resize((wide, tall), Image.BOX)
-    base = page.line - inch(.32)
+    base = page.line - inch(.25)
     for i, (month, length) in enumerate(zip(MONTHS, lengths)):
         left = page.left + across * sum(lengths[:i])
         share = np.where(seasons.valid, seasons.days[:, i].mean(axis=0) / length, np.nan)
@@ -286,9 +286,9 @@ def draw_months(page, y, grid, wet, seasons):
         share = np.asarray(Image.fromarray(share.clip(0, 1).astype(np.float32)).resize((wide, tall), Image.BOX))
         rgb = np.where(np.asarray(lakes)[..., None], colormaps["mako"](.36)[:3], shade(share))
         middle = left + across * length / 2
-        page.image.paste(Image.fromarray((255 * rgb).astype(np.uint8)), (round(middle - wide / 2), round(top)))
-        page.draw.text((middle, base + inch(.06)), calendar.month_name[month], font=small, fill=INK, anchor="mt")
-    draw_winters(page, top + tall + inch(.1), base, seasons.share)
+        page.image.paste(Image.fromarray((255 * rgb).astype(np.uint8)), (round(middle - wide / 2), top))
+        page.draw.text((middle, top + tall + inch(.07)), calendar.month_name[month], font=small, fill=INK, anchor="mt")
+    draw_winters(page, top + tall + inch(.25), base, seasons.share)
 
 
 def shade(share):
@@ -300,7 +300,7 @@ def shade(share):
 def draw_key(page, y):
     """What the colors mean, on the big map at the left and on the small ones at the right."""
     where = scale(GREAT * np.linspace(0, 1, 400) ** (1 / LIFT))
-    draw_scale(page, page.left, y, "Where to go", where, "no snow, or no hills", "best sledding")
+    draw_scale(page, page.left, y, "Where to go", where, "no snow, or no hills", "most snow, on good hills")
     draw_scale(page, page.left + page.inch(9.6), y, "When", shade(np.linspace(0, 1, 400)),
                "never 4 inches of snow", "every day")
 
@@ -319,19 +319,30 @@ def draw_scale(page, x, y, title, colors, low, high):
 
 
 def draw_winters(page, top, base, share):
-    """Every winter as a ridge, the first at the back: how much of the land has snow, day by day."""
-    scale_up, wide = 3, page.image.width - 2 * page.margin
-    canvas, pen = smooth_canvas((wide, base - top), scale_up)
-    height, high = (base - top) * scale_up, page.inch(.5) * scale_up
-    x = np.linspace(0, wide * scale_up, share.shape[1])
+    """
+    Every winter as a ridge, the first at the back.
+
+    Each day stands as high as the part of the land that has snow, and has its color from the same scale.
+    """
+    fine, wide = 3, page.image.width - 2 * page.margin
+    height, crest, line = (base - top) * fine, page.inch(.2) * fine, page.inch(.008) * fine
+    canvas = np.zeros((height, wide * fine, 4), np.uint8)
+    up = np.arange(height)[:, None]
+    small = page.type(.16)
     for i, winter in enumerate(share):
-        winter = ndimage.gaussian_filter1d(np.where(np.isfinite(winter), winter, winter[-2]), 1)
-        foot = high + (height - high - 2 * scale_up) * i / (len(share) - 1)
-        line = list(zip(x, foot - high * winter))
-        tone = tuple(int(255 * v) for v in shade(winter.mean()))
-        pen.polygon([(x[0], foot), *line, (x[-1], foot)], fill=tone)
-        pen.line(line, fill=PAPER, width=round(page.inch(.007) * scale_up))
-    lay(page, canvas, (page.left, top), scale_up)
+        winter = ndimage.gaussian_filter1d(np.where(np.isfinite(winter), winter, winter[-2]), .7)
+        winter = np.interp(np.linspace(0, len(winter) - 1, wide * fine), np.arange(len(winter)), winter)
+        foot = crest + (height - crest) * (i + 1) / len(share)
+        ridge = foot - crest * winter
+        body = (up >= ridge) & (up < foot)
+        canvas[body] = np.append(np.round(255 * shade(winter)), np.full((len(winter), 1), 255), axis=1)[
+            np.nonzero(body)[1]]
+        canvas[(up >= ridge) & (up < ridge + line)] = (*RIDGE_LINE, 255)
+        if i in (0, len(share) - 1):
+            page.draw.text((page.left - page.inch(.08), top + (foot / fine)), str(WINTERS[i]), font=small, fill=MUTED,
+                           anchor="rs")
+    picture = Image.fromarray(canvas).resize((wide, base - top), Image.BOX)
+    page.image.paste(picture, (page.left, top), picture)
 
 
 if __name__ == "__main__":
