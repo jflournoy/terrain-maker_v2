@@ -259,6 +259,15 @@ def test_render_perspective_places_a_landmark_where_it_is_drawn(tmp_path):
     assert np.allclose(again.matrix, view.matrix)
 
 
+def test_a_map_as_a_view_puts_places_where_the_map_does_at_any_height():
+    from terrain_maker.terrain.map_render import MapImage, ViewImage
+
+    image = MapImage.from_grid(Affine(100, 0, 480000, 0, -100, 3650000), (80, 120), "EPSG:32611", 600)
+    view = ViewImage.from_map(image)
+    for height in (0.0, 2.0):
+        assert np.allclose(view.xyz(483000, 3647000, height), image.xy(483000, 3647000))
+
+
 class TestViewVisibility:
     """A camera south of a wall, looking north over flat ground."""
 

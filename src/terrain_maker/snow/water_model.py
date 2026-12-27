@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from typing import NamedTuple, Tuple
 
 import numpy as np
@@ -28,12 +29,20 @@ STORE = "https://noaa-nwm-retrospective-3-0-pds.s3.amazonaws.com/CONUS/zarr/ldas
 START = datetime(1979, 2, 1, 3)
 STEP_HOURS, DAILY = 3, slice(5, None, 8)      # the steps of a chunk at 18:00 UTC, around noon
 MONTHS = (11, 12, 1, 2, 3, 4)
+SEASON = 182                                  # days in them, in a leap year
 
 
 class SnowDays(NamedTuple):
-    """days is (winters, rows, columns), and valid is False where the model has no land. Rows run south to north."""
+    """
+    Days with snow. Rows run from south to north.
+
+    days counts them, as (winters, months, rows, columns), with the months those of MONTHS. share is the
+    part of the land with snow on each day, as (winters, days since November 1), NaN past the end of April.
+    valid is False where the model has no land.
+    """
 
     days: np.ndarray
+    share: np.ndarray
     valid: np.ndarray
     transform: Affine
     crs: str
@@ -62,7 +71,7 @@ def snow_days(bbox: Tuple[float, float, float, float], winters: range, least_m: 
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(path, **_count(bbox, winters, least_m, workers))
     with np.load(path) as kept:
-        return SnowDays(kept["days"], kept["valid"], Affine(*kept["transform"]), str(kept["crs"]))
+        return SnowDays(kept["days"], kept["share"], kept["valid"], Affine(*kept["transform"]), str(kept["crs"]))
 
 
 def _count(bbox, winters, least_m, workers):
@@ -74,14 +83,16 @@ def _count(bbox, winters, least_m, workers):
     cell = x[1] - x[0]
     transform = Affine(cell, 0, x[0] - cell / 2, 0, y[1] - y[0], y[0] - (y[1] - y[0]) / 2)
     rows, cols = _window(bbox, transform, crs)
-    days = np.zeros((len(winters), rows.stop - rows.start, cols.stop - cols.start), np.uint8)
-    valid = np.ones(days.shape[1:], bool)
+    days = np.zeros((len(winters), len(MONTHS), rows.stop - rows.start, cols.stop - cols.start), np.uint8)
+    valid, lying = np.ones(days.shape[2:], bool), np.zeros((len(winters), SEASON))
 
-    def winter_of(step):
-        """Which winter a step is in, counted from the first one asked for, or None."""
+    def place_of(step):
+        """The winter of a step, its month and its day, all counted from the first; or None."""
         when = START + timedelta(hours=STEP_HOURS * step)
-        ends = when.year + (when.month >= 11)
-        return ends - winters[0] if when.month in MONTHS and ends in winters else None
+        ends = when.year + (when.month >= MONTHS[0])
+        if when.month not in MONTHS or ends not in winters:
+            return None
+        return ends - winters[0], MONTHS.index(when.month), (when - datetime(ends - 1, MONTHS[0], 1)).days
 
     def count(job):
         number, row, col = job
@@ -91,14 +102,19 @@ def _count(bbox, winters, least_m, workers):
         there = np.s_[max(top - rows.start, 0):top + tall - rows.start,
                       max(left - cols.start, 0):left + wide - cols.start]
         for depth, step in zip(part[:, *here], range(number * steps, (number + 1) * steps)[DAILY]):
-            winter = winter_of(step)
-            if winter is not None:
+            place = place_of(step)
+            if place is not None:
+                winter, month, day = place
                 valid[there] &= depth != layout["fill_value"]
-                days[winter][there] += depth * notes["scale_factor"] >= least_m
+                snowy = depth * notes["scale_factor"] >= least_m
+                days[winter, month][there] += snowy
+                with lock:
+                    lying[winter, day] += snowy.sum()
 
+    lock = Lock()
     chunks = range(-(-layout["shape"][0] // steps))
     needed = [n for n in chunks
-              if any(winter_of(step) is not None for step in range(n * steps, (n + 1) * steps)[DAILY])]
+              if any(place_of(step) is not None for step in range(n * steps, (n + 1) * steps)[DAILY])]
     for number in needed:
         jobs = [(number, row, col) for row in range(rows.start // tall, (rows.stop - 1) // tall + 1)
                 for col in range(cols.start // wide, (cols.stop - 1) // wide + 1)]
@@ -106,7 +122,9 @@ def _count(bbox, winters, least_m, workers):
             list(pool.map(count, jobs))
         logger.info(f"Snow: {needed.index(number) + 1} of {len(needed)} parts")
     here = transform * Affine.translation(cols.start, rows.start)
-    return {"days": days, "valid": valid, "transform": np.array(here)[:6], "crs": crs.to_wkt()}
+    share = lying / valid.sum()
+    share[[winter % 4 != 0 for winter in winters], -1] = np.nan
+    return {"days": days, "share": share, "valid": valid, "transform": np.array(here)[:6], "crs": crs.to_wkt()}
 
 
 def _window(bbox, transform, crs):

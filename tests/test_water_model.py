@@ -49,9 +49,12 @@ def test_days_are_counted_by_winter_and_place(archive, tmp_path):
     snow = water_model.snow_days(box, range(1980, 1981), .05, tmp_path / "snow.npz")
     to_model = Transformer.from_crs(4326, snow.crs, always_xy=True)
     cells = [~snow.transform * to_model.transform(-97, lat) for lat in (39.5, 40.5)]
-    south, north = (snow.days[0, int(row), int(col)] for col, row in cells)
-    assert south == 0
-    assert north == 152                            # December 1 to April 30 in a leap year
+    south, north = (snow.days[0, :, int(row), int(col)] for col, row in cells)
+    assert not south.any()
+    assert north.tolist() == [0, 31, 31, 29, 31, 30]      # November to April in a leap year
+    assert snow.share.shape == (1, 182)
+    assert not snow.share[0, :30].any()
+    assert snow.share[0, 30:] == pytest.approx(.5, abs=.05)
     assert not water_model.snow_days(box, range(1980, 1981), .2, tmp_path / "deep.npz").days.any()
 
 

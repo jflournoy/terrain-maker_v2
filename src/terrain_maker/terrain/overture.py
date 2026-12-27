@@ -11,7 +11,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from typing import Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import shapely
@@ -47,7 +47,8 @@ def project_shapes(shapes, crs: str, from_crs: str = "EPSG:4326"):
 
 
 def download_overture(bbox: Tuple[float, float, float, float], theme: str, feature_type: str,
-                      columns: Sequence[str], release: str, path, smallest: float = 0.0):
+                      columns: Sequence[str], release: str, path, smallest: float = 0.0,
+                      only: Optional[Mapping[str, Sequence[str]]] = None):
     """Features whose bounding boxes touch bbox, as a pyarrow Table.
 
     Args:
@@ -55,9 +56,10 @@ def download_overture(bbox: Tuple[float, float, float, float], theme: str, featu
         theme, feature_type: E.g. "transportation", "segment"; "buildings", "building".
         columns: Columns to read. "bbox" is always included; "geometry" is WKB, in lon/lat.
         release: E.g. "2026-12-16.0". Only recent releases stay online.
-        path: Parquet file. Read if it exists, else written; use one per bbox, column set and smallest.
+        path: Parquet file. Read if it exists, else written; use one per set of arguments.
         smallest: Leave out features less than this many degrees across, both ways. Without it a state's
             water is millions of ponds.
+        only: {column: values} to keep, e.g. {"class": ["motorway", "trunk"]}.
 
     Raises:
         RuntimeError: If the release has no features there.
@@ -89,7 +91,7 @@ def download_overture(bbox: Tuple[float, float, float, float], theme: str, featu
     def read(job):
         file, group = job
         table = pq.ParquetFile(s3.open_input_file(file)).read_row_groups(
-            [group], columns=list(dict.fromkeys([*columns, "bbox"])))
+            [group], columns=list(dict.fromkeys([*columns, *(only or {}), "bbox"])))
         for k, (above, v) in limits.items():
             edge = pc.struct_field(table["bbox"], k)
             table = table.filter(pc.greater(edge, v) if above else pc.less(edge, v))
@@ -97,6 +99,8 @@ def download_overture(bbox: Tuple[float, float, float, float], theme: str, featu
             across = [pc.subtract(pc.struct_field(table["bbox"], f"{axis}max"),
                                   pc.struct_field(table["bbox"], f"{axis}min")) for axis in "xy"]
             table = table.filter(pc.greater_equal(pc.max_element_wise(*across), smallest))
+        for column, values in (only or {}).items():
+            table = table.filter(pc.is_in(table[column], pa.array(values)))
         return table
 
     root = f"{BUCKET}/release/{release}/theme={theme}/type={feature_type}"

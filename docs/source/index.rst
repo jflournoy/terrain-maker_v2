@@ -67,6 +67,7 @@ terrain-maker Documentation
    api/elevation_tiles
    api/map_render
    api/overture
+   api/driving
    api/road_styling
    api/scanned_maps
    api/drained_lakes

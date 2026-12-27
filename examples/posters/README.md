@@ -30,6 +30,7 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 ![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
 
 [`city_1953.py`](city_1953.py) hangs beside 1904: the survey of 1952–55, from the border to Poway, with the city in rose.
+`--overhead` looks straight down.
 
 ![San Diego, 1953](../../docs/images/posters/city_1953.jpg)
 
@@ -42,10 +43,9 @@ map of the whole state.
 |:---:|:---:|
 | ![](../../docs/images/posters/ecoregions.jpg)<br>San Diego to the Salton Sea | ![](../../docs/images/posters/ecoregions_california.jpg)<br>California |
 
-[`sledding.py`](sledding.py) shows where to sled in Michigan, by the library's sledding score: snow times
-slope times how long the snow stays, so that failing at any one of them sinks it. The snow is NOAA's model of 43 winters.
-
-![Sledding in Michigan](../../docs/images/posters/sledding.jpg)
+[`snow_days.py`](snow_days.py) shows where to sled and ski within four hours of Detroit, and when. The big map is
+the library's sledding score: snow times slope times how long the snow stays, so that failing at any one of them sinks
+it. Below are the days with snow in each month, and each of 43 winters day by day, from NOAA's model.
 
 And one from Ontario, [`canoe_lake.py`](canoe_lake.py): the lakes of Algonquin Park, on Canada's lidar.
 
@@ -59,7 +59,7 @@ The rest is shared:
 
 | File | What it holds |
 |---|---|
-| `kinds_of_place.py`, `.tif`, `.json` | The clustering behind the ecoregions, and the groups that it found |
+| `kinds_of_place.py`, `.tif`, `.json`, `_umap.npz` | The clustering behind the ecoregions, and the groups that it found |
 | `ecoregions_san_diego.py`, `ecoregions_california.py` | The pages of the two ecoregion maps |
 | `poster_style.py` | Paper, type, the line of time, page layout, saving a print |
 | `lake_country.py` | Hills, lakes, rivers and wetlands, for any place |

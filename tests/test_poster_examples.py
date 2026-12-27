@@ -254,12 +254,34 @@ def test_lakes_lie_flat_at_their_shore():
 
 
 def test_little_snow_sinks_the_sledding_score_and_the_worst_land_is_darkest():
-    for needed in ("bpy", "h5py", "geopandas"):
-        pytest.importorskip(needed)
-    from sledding import GREAT, scale, snow_score
+    pytest.importorskip("bpy")
+    pytest.importorskip("geopandas")
+    from snow_days import GREAT, scale, snow_score
 
     scores = snow_score(np.array([0, 10, 30, 60, 120]))
     assert scores[0] == scores[1] == 0
     assert (np.diff(scores[1:]) > 0).all()
     brightness = scale(GREAT * np.linspace(0, 1, 20)).sum(axis=1)
     assert (np.diff(brightness) > 0).all()
+
+
+def test_land_carries_its_layer_over_the_water():
+    pytest.importorskip("bpy")
+    pytest.importorskip("geopandas")
+    from snow_days import everywhere
+
+    layer = np.array([[1.0, 5.0, np.nan, 2.0]])
+    dry = np.array([[True, False, False, True]])
+    assert everywhere(layer, dry).tolist() == [[1.0, 1.0, 2.0, 2.0]]
+
+
+def test_the_sheets_of_clusters_match_the_groups():
+    pytest.importorskip("geopandas")
+    from ecoregions import kept_groups, likeness
+
+    count = (kept_groups()[0] >= 0).sum()
+    state, everything = likeness("california")
+    county, squares = likeness("san_diego")
+    assert len(state) == len(everything) == count
+    assert len(county) == len(squares) == len(np.unique(squares))
+    assert squares.max() < count
