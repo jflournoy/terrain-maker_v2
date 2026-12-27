@@ -52,7 +52,7 @@ def make(args):
         rgb = lay_borders(table[groups_on_map(grid.shape)[rows, cols]], part, borders(), inch)
         relief = np.where(land, np.maximum(heights(grid)[rows, cols], 0), np.nan)
         render(path, relief, part.tf, CRS, rgb, args.width, args.samples, exaggeration=EXAGGERATION,
-               sun_elevation=46, sun_intensity=.105, sky_strength=.23)
+               sun_elevation=46, sun_intensity=.092, sky_strength=.20)
     page = lay_map(path)
     draw_table(page, page.image.width - page.margin - page.inch(6.95), page.inch(11.6), table, known)
     draw_key(page, page.left + page.inch(7.95), page.top)
