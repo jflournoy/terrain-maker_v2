@@ -10,13 +10,13 @@ from ecoregions import (borders, draw_likeness, ecoregions, facts, heading, ink,
                         lay_borders, likeness, line_sample, note, number, pale, render, shades, smooth_canvas,
                         soft_majority, to_rgb)
 from kinds_of_place import BBOX, CRS, FOLDER, GRID
-from poster_style import INK, PAPER, Page, save_print
+from poster_style import INK, PAPER, Page, rocks_of, save_print
 from region import TILE_CACHE, Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out
 
 INCHES, FOOT = (20, 24), .2          # FOOT is the room under the map
-TALL, WIDE = INCHES[1] - Page.LINE - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN     # of the map
+TALL, WIDE = INCHES[1] - Page.FLOOR - FOOT - Page.TITLE_BASE - Page.GAP, INCHES[0] - 2 * Page.MARGIN     # of the map
 SPLIT, SMOOTH, EDGE = 4, 2.2, 8      # cells of the map in a kilometre; blur of the groups; cells around the state
 EXAGGERATION = 10.0
 CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares by climate, soil, rock, terrain and "
@@ -57,7 +57,7 @@ def make(args):
     page = lay_map(path)
     draw_table(page, page.image.width - page.margin - page.inch(6.95), page.inch(11.6), table, known)
     draw_key(page, page.left + page.inch(7.95), page.top)
-    corner = page.left, page.line - page.inch(6.1)
+    corner = page.left, page.floor - page.inch(6.1)
     heading(page, *corner, "Every square kilometer, near those most like it", .25)
     groups, _ = kept_groups()
     draw_likeness(page, corner[0], corner[1] + page.inch(.4), 5.4, likeness("california")[0],
@@ -97,7 +97,8 @@ def lay_map(path):
     ppi = max(image.height / TALL, image.width / WIDE)
     sheet = Image.new("RGB", (round(ppi * WIDE), state.height), PAPER)
     sheet.paste(state, (0, 0), state)
-    page = Page(INCHES, sheet, "California", (37.2, -119.3), None, corner=corner)
+    page = Page(INCHES, sheet, "California", (37.2, -119.3), None, corner=corner,
+                rocks=rocks_of(BBOX, where="STATE='CA'"))
     for code, (_, right, down) in REGIONS.items():
         number(page, *view.xy(*(GRID.tf * (right, down))) + page.origin, str(code))
     return page

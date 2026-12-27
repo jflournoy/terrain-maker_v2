@@ -11,7 +11,7 @@ from ecoregions import (borders, draw_likeness, ecoregions, facts, heading, ink,
                         likeness, line_sample, note, number, pale, rain_and_august, region_names, render, shades,
                         smooth_canvas, soft_majority, to_rgb)
 from kinds_of_place import CRS, FOLDER, SOIL, climate, filled, greenness, soil
-from poster_style import INK, MUTED, PAPER, Page, save_print
+from poster_style import INK, MUTED, PAPER, Page, rocks_of, save_print
 from region import SAN_DIEGO, UTM, elevation, flat, north_of_border, overture, utm
 from seafloor import seafloor
 from terrain_maker.terrain.map_render import OverheadImage, cut_out
@@ -231,8 +231,8 @@ def lay_map(path):
     image, view = Image.open(path).convert("RGB"), OverheadImage.load(path.with_suffix(".overhead.npz"))
     picture, corner = cut_out(image)
     wide = INCHES[0] - 2 * Page.MARGIN
-    below = INCHES[1] - Page.LINE - 2 * Page.GAP - Page.TITLE_BASE - wide * picture.height / picture.width
-    return Page(INCHES, picture, "Ecoregions", SAN_DIEGO, None, below=below, corner=corner), view
+    below = INCHES[1] - Page.FLOOR - 2 * Page.GAP - Page.TITLE_BASE - wide * picture.height / picture.width
+    return Page(INCHES, picture, "Ecoregions", SAN_DIEGO, None, below=below, corner=corner, rocks=rocks_of(VIEW)), view
 
 
 def draw_squares(page, groups, dry, grid, colors):
@@ -269,7 +269,7 @@ def draw_regions(page, y, table, colors):
     climate_at = (x + inch(9.62), x + inch(10.4))
     for at, words in zip(climate_at, ("rain, in.", "Aug, °F")):
         note(page, at, y + inch(.56), words, .2, "rs")
-    step = (page.line - inch(.5) - y - inch(.62)) / len(table)
+    step = (page.floor - inch(.5) - y - inch(.62)) / len(table)
     most = max(record["size"] for record in table)
     sizes = {group: [record["mix"].get(group, 0) for record in table] for group in colors}
     order = sorted(colors, key=lambda group: np.average(range(len(table)), weights=sizes[group]))
@@ -294,7 +294,7 @@ def draw_charts(page, x, y, colors):
     right = page.image.width - page.margin
     heading(page, x, y, "Colors: kinds of place, found in the data")
     top = y + inch(.55)
-    column, row, scale = (right - x) / 6, (page.line - inch(.3) - top) / 4, 4
+    column, row, scale = (right - x) / 6, (page.floor - inch(.3) - top) / 4, 4
     radius = min(column * .44, row * .32)
     canvas, pen = smooth_canvas((right - x + inch(.4), row * 4), scale)
     corner = np.array([x - inch(.1), top])

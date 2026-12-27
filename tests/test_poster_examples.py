@@ -35,11 +35,47 @@ def test_picture_pixels_keep_their_place_on_the_page():
     assert page.image.getpixel((int(x), int(y))) == (255, 0, 0)
 
 
-def test_a_longer_line_of_time_keeps_its_ends():
-    from poster_style import TODAY, since
+def test_rock_stands_where_its_age_is_on_the_line_of_time():
+    from poster_style import BACK, ROCK_RGB, TODAY, Sheet, since
+    from terrain_maker.terrain.rock_ages import Rock
 
-    assert since(TODAY, back=3_300_000) == 0 and since(TODAY - 3_300_000, back=3_300_000) == 1
-    assert since(TODAY - 20_000, back=3_300_000) < since(TODAY - 20_000)
+    def height(sheet, millions):
+        """How tall the rock is at an age, in pixels."""
+        x = sheet.margin + (1 - since(TODAY - 1e6 * millions)) * (sheet.image.width - 2 * sheet.margin - 1)
+        column = np.asarray(sheet.image)[:sheet.line, int(x)]
+        return (column == ROCK_RGB).all(axis=1).sum()
+
+    assert BACK == 500e6
+    of_two_ages = Sheet((20, 16), 60, "Title", (0, 0), None, rocks=[Rock(38, 42, 1), Rock(1000, 1600, 1)])
+    assert height(of_two_ages, 40) > 20 and height(of_two_ages, 499) > 20
+    assert height(of_two_ages, 5) == height(of_two_ages, 200) == 0
+    assert height(Sheet((20, 16), 60, "Title", (0, 0), None), 40) == 0
+
+
+def test_a_point_of_light_glows_and_the_ground_around_it_does_not():
+    import city_1904
+    from region import Grid, utm
+    from rasterio import Affine
+
+    x, y = utm(32.7, -117.1)
+    grid = Grid(Affine(10, 0, x - 1005, 0, -10, y + 1005), (201, 201))
+    light = city_1904.shine(grid, [(32.7, -117.1, 1)])
+    assert light[100, 100] == 1 and 0.1 < light[100, 110] < 0.5 and light[0, 0] < 0.001
+    flat = np.zeros_like(light)
+    rgba = city_1904.colors(flat, *[flat + .5] * 3, flat, flat, flat, flat, light)
+    assert rgba[100, 100, 3] == 0 and rgba[0, 0, 3] >= 254
+    assert rgba[100, 100, :3].min() > 230 and rgba[0, 0, :3].max() < 130
+
+
+def test_bright_water_shines_on_what_is_beside_it():
+    import river_whiplash
+
+    rgb = np.full((81, 81, 3), .2, np.float32)
+    rgb[:, 40] = .05, .5, .95
+    lit, shine = river_whiplash.shining(rgb, 15.0)
+    assert lit[40, 43, 2] > lit[40, 43, 0] + .02 and shine[40, 40] > shine[40, 46] > shine[40, 80]
+    gray = np.full((9, 9, 3), .6, np.float32)
+    assert (river_whiplash.shining(gray, 15.0)[1] == 0).all()
 
 
 def test_long_sea_level_joins_its_records_in_order(monkeypatch):
@@ -128,10 +164,10 @@ def test_the_line_of_time_is_at_one_height_on_every_size_of_print():
 
 
 def test_years_and_places_in_words():
-    from poster_style import ICE_AGE, TODAY, degrees, since
+    from poster_style import BACK, ICE_AGE, TODAY, degrees, since
 
-    assert since(TODAY) == since(TODAY + 1) == 0 and since(TODAY - ICE_AGE) == 1
-    assert 0 < since(1904) < since(1769) < 1
+    assert since(TODAY) == since(TODAY + 1) == 0 and since(TODAY - BACK) == 1
+    assert 0 < since(1904) < since(1769) < since(TODAY - ICE_AGE) < 1
     assert degrees(32.716, -117.161) == "32\N{DEGREE SIGN}43\N{PRIME} N   117\N{DEGREE SIGN}10\N{PRIME} W"
     assert degrees(-0.5, 59.9999).startswith("0\N{DEGREE SIGN}30\N{PRIME} S   60\N{DEGREE SIGN}00")
 

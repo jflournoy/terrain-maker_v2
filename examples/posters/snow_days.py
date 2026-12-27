@@ -30,7 +30,7 @@ from scipy.interpolate import griddata
 from pyproj import Transformer
 
 import seaborn  # noqa: F401  (gives matplotlib mako)
-from poster_style import INK, MUTED, Page, poster_parser, save_print
+from poster_style import INK, MUTED, Page, poster_parser, rocks_of, save_print
 from region import DATA, OVERTURE_RELEASE, TILE_CACHE, Grid, flat
 from terrain_maker.snow.water_model import MONTHS, SEASON, snow_days
 from terrain_maker.terrain.color_mapping import paint
@@ -38,6 +38,7 @@ from terrain_maker.terrain.driving import KMH, drive_times
 from terrain_maker.terrain.elevation_tiles import TILE_CRS, TILE_PX, bbox_tiles, fetch_tile, tile_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 from terrain_maker.terrain.overture import download_overture, project_shapes
+from terrain_maker.terrain.rock_ages import NORTH_AMERICA
 from terrain_maker.terrain.scoring import compute_sledding_score, trapezoid_score
 
 FOLDER = DATA / "snow_days"
@@ -89,8 +90,10 @@ def main():
         render_overhead(terrain, path, args.width, samples=args.samples, exaggeration=EXAGGERATION,
                         sun_elevation=30, sun_azimuth=315, sun_intensity=.20, sky_strength=.225, glow=GLOW)
     (picture, corner), view = cut_out(Image.open(path)), OverheadImage.load(path.with_suffix(".overhead.npz"))
+    west, south, east, north = VIEW
     page = Page(INCHES, picture, "Snow days", DETROIT, (WINTERS[0], WINTERS[-1]),
-                f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW, corner=corner)
+                f"winters of {WINTERS[0]} to {WINTERS[-1]}", below=BELOW, corner=corner,
+                rocks=rocks_of((south, west, north, east), source=NORTH_AMERICA))
     draw_names(page, view)
     draw_months(page, page.bottom + page.inch(.28), grid, wet, seasons)
     save_print(page.finish(CREDIT), args.output_dir / "snow_days.png")
@@ -332,7 +335,7 @@ def draw_months(page, y, grid, wet, seasons):
     tall = round(wide * grid.shape[0] / grid.shape[1])
     lengths = [calendar.monthrange(2020, month)[1] for month in MONTHS]          # February with its 29th
     lakes = Image.fromarray(wet).resize((wide, tall), Image.BOX)
-    base = page.line - inch(.25)
+    base = page.floor - inch(.25)
     for i, (month, length) in enumerate(zip(MONTHS, lengths)):
         left = page.left + across * sum(lengths[:i])
         share = np.where(seasons.valid, seasons.days[:, i].mean(axis=0) / length, np.nan)

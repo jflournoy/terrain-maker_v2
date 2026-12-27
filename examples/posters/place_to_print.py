@@ -18,11 +18,14 @@ from rasterio.warp import Resampling
 
 from lake_country import LOOKS, lake_shapes, render_block, water, wetlands
 from michigan_lakes import lake_depths
-from poster_style import OUTPUT, TODAY, Page, save_print
+from poster_style import OUTPUT, TODAY, Page, rocks_of, save_print
 from region import Grid
 from terrain_maker.terrain.elevation_tiles import tile_dem
 from terrain_maker.terrain.map_render import ViewImage, cut_out
+from terrain_maker.terrain.rock_ages import NORTH_AMERICA, STATE_MAPS
 from trips import BLACK, LINE_WIDTH, WHITE, cabin, lay_sign, leg_lines, on_picture, read_trip, way_cover
+
+GEOLOGY = {"states": STATE_MAPS, "north-america": NORTH_AMERICA}
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("title")
@@ -36,6 +39,8 @@ parser.add_argument("--michigan-depths", action="store_true", help="show the bed
 parser.add_argument("--trip", type=Path, help="JSON file of a trip to draw; trips.py says what is in it")
 parser.add_argument("--cabin", nargs=2, type=float, metavar=("LAT", "LON"), help="a place to mark")
 parser.add_argument("--words", default="", help="words at the mark on the line of time")
+parser.add_argument("--rocks", choices=GEOLOGY, default="states",
+                    help="the geologic map: of the 48 states, or for a place outside them, of North America")
 parser.add_argument("--compose-only", action="store_true", help="lay out the page again without rendering")
 args = parser.parse_args()
 edges = south, west, north, east = args.south, args.west, args.north, args.east
@@ -65,7 +70,8 @@ if args.cabin:
     lay_sign(image, on_picture(place, dem, grid, view)[0], WHITE, cabin, BLACK)
 
 picture, _ = cut_out(image)
-page = Page(args.inches, picture, args.title, middle, TODAY, args.words)
+page = Page(args.inches, picture, args.title, middle, TODAY, args.words,
+            rocks=rocks_of(edges, source=GEOLOGY[args.rocks]))
 sources = "Terrain Tiles, Overture Maps" + (", State of Michigan" if args.michigan_depths else "")
 credit = f"Heights \N{MULTIPLICATION SIGN}{args.exaggeration:g}. {sources}."
 save_print(page.finish(credit), folder / f"{folder.name}.png")

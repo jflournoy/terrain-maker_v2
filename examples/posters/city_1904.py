@@ -18,11 +18,11 @@ from rasterio.transform import Affine
 from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
-from poster_style import Page, poster_parser, save_print
-from region import HEIGHT_UNIT, SAN_DIEGO, UTM, Grid, elevation, lonlat, overture, utm
+from poster_style import Page, poster_parser, rocks_of, save_print
+from region import SAN_DIEGO, UTM, Grid, elevation, lonlat, overture, utm
 from scans import SCAN_DIR, scan
 from terrain_maker.terrain.color_mapping import paint
-from terrain_maker.terrain.map_render import ViewImage, cut_out, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import cut_out, render_perspective, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.scanned_maps import (
     Shifts, contour_ink, fit_shift, follow_line, load_sheets, mapped_water, measure_shifts, paper_color, water_ink)
@@ -69,7 +69,7 @@ WATER = np.array([.56, .77, .84])             # multiplies the paper
 HEIGHTS_M = (0.0, 120.0, 350.0, 900.0)        # and so do these, at these heights
 TINTS = np.array([(.86, .95, .88), (.95, .98, .88), (1.0, .96, .86), (1.0, .87, .81)])
 ROAD_RGB, SHORE_RGB = np.array([92, 24, 26]) / 255, (.13, .10, .12)
-LIGHT_RGB, LIGHT_R = (255, 252, 240), 3.2
+LIGHT_RGB, LIGHT_M, GLOW = (1.0, .99, .94), 36.0, 2.0      # a point of light, and how much it gives off
 
 
 def main():
@@ -77,8 +77,7 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    save_print(compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json"))),
-               args.output_dir / "city_1904.png")
+    save_print(compose(Image.open(path)), args.output_dir / "city_1904.png")
 
 
 def render(path, args):
@@ -98,17 +97,28 @@ def render(path, args):
     print(f"Land made since 1904: {(made * (dem > TIDE_M)).sum() * args.cell ** 2 / 1e6:.1f} km2")
 
     layers = {"red": rgb[..., 0], "green": rgb[..., 1], "blue": rgb[..., 2], "made": made, "water": water,
-              "shore": shore_line(made, water, args.cell), "road": road}
+              "shore": shore_line(made, water, args.cell), "road": road, "light": shine(grid, [(*HERE, 1)])}
     terrain = terrain_from_grid(dem, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * dem.size))
     (x0, y0), (x1, y1) = utm(*VIEW[:2]), utm(*VIEW[2:])
     render_perspective(terrain, path, args.width, round(args.width * 0.8), look_at=((x0 + x1) / 2, (y0 + y1) / 2),
                        pitch=56, distance=2.35 * grid.shape[1] * grid.cell, focal_length=74, exaggeration=EXAGGERATION,
                        samples=args.samples, sun_elevation=36, sun_azimuth=305, sun_intensity=.10, sky_strength=.17,
-                       boundary_extension=True)
+                       glow=GLOW, boundary_extension=True)
 
 
-def colors(z, red, green, blue, made, water, shore, road):
-    """The printed map, tinted by height on land and blue on the water of 1904."""
+def shine(grid, lights):
+    """How bright each cell is, 0-1, from small points of light at (latitude, longitude, size)."""
+    x, y = grid.centers()
+    bright = np.zeros(grid.shape, np.float32)
+    for lat, lon, size in lights:
+        away = np.hypot(*(at - here for at, here in zip((x, y), utm(lat, lon)))) / (size * LIGHT_M)
+        halo = 0.75 * np.exp(-(away / 2.2) ** 2) + 0.32 * np.exp(-(away / 6) ** 2)
+        bright = np.maximum(bright, np.clip(np.maximum(halo, 2 * (1.5 - away)), 0, 1))
+    return bright.astype(np.float32)
+
+
+def colors(z, red, green, blue, made, water, shore, road, light):
+    """The printed map, tinted by height on land and blue on the water of 1904. Where alpha is low, it glows."""
     tint = np.stack([np.interp(z, HEIGHTS_M, band) for band in TINTS.T], axis=-1)
     dry = 1 - np.clip(np.maximum(water, made), 0, 1)
     wash = paint(np.ones((*z.shape, 3)), dry, tint)
@@ -116,7 +126,7 @@ def colors(z, red, green, blue, made, water, shore, road):
         wash = wash * paint(np.ones((*z.shape, 3)), wet, WATER)
     rgb = np.stack([red, green, blue], axis=-1) * wash
     rgb = paint(paint(rgb, shore, SHORE_RGB, 0.6), road, ROAD_RGB, 0.82)
-    return (255 * np.clip(rgb, 0, 1)).astype(np.uint8)
+    return (255 * np.clip(np.dstack([paint(rgb, light, LIGHT_RGB), 1 - light]), 0, 1)).astype(np.uint8)
 
 
 # Fitting the survey to the ground -----------------------------------------------------------------
@@ -283,18 +293,10 @@ def metres_from_road(rgb, grid):
     return grid.distance(grid.burn([line], all_touched=True))
 
 
-def compose(picture, view, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64,
-            lights=((*HERE, 0, 1),)):
-    """The page, with a small point of light at each (latitude, longitude, height in metres, size)."""
+def compose(picture, inches=(20, 16), year=1904, words="1904, pop. 17,700", credit=CREDIT, darkest=64,
+            view=VIEW):
     picture, corner = cut_out(picture, darkest)
-    page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner)
-    row, col = np.mgrid[:page.image.height, :page.image.width]
-    for lat, lon, height, size in lights:
-        x, y = view.lonlat(lon, lat, height * HEIGHT_UNIT) + page.origin
-        away = np.hypot(col - x, row - y) / (size * picture.width / 4200)
-        halo = 0.75 * np.exp(-(away / (2.2 * LIGHT_R)) ** 2) + 0.32 * np.exp(-(away / (6 * LIGHT_R)) ** 2)
-        light = np.clip(np.maximum(halo, LIGHT_R + 0.5 - away), 0, 1)
-        page.image.paste(LIGHT_RGB, mask=Image.fromarray((255 * light).astype(np.uint8)))
+    page = Page(inches, picture, "San Diego", SAN_DIEGO, year, words, corner=corner, rocks=rocks_of(view))
     return page.finish(credit)
 
 

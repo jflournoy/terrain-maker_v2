@@ -20,7 +20,7 @@ from PIL import Image
 from scipy import ndimage
 
 from coast_survey import RIVER_OPACITY, SURVEY_DIR, CoastSurvey, stream_cover
-from poster_style import Page, poster_parser, save_print
+from poster_style import Page, poster_parser, rocks_of, save_print
 from region import SAN_DIEGO, UTM, elevation, lonlat, overture, utm
 from scans import scan
 from seafloor import seafloor_on
@@ -72,7 +72,7 @@ def main():
     if not args.compose_only:
         render(path, args)
     picture, _ = cut_out(Image.open(path))
-    page = Page((24, 20), picture, "San Diego", SAN_DIEGO, 1769, "1769")
+    page = Page((24, 20), picture, "San Diego", SAN_DIEGO, 1769, "1769", rocks=rocks_of(VIEW))
     save_print(page.finish(CREDIT), args.output_dir / "coast_1769.png")
 
 
@@ -155,11 +155,7 @@ def without_dams(dem, lakes, grid):
         row, col = ndimage.center_of_mass(lake)
         lon, lat = lonlat(*(part.tf * (col, row)))
         contours, streams = survey_ink(part, lat, lon)
-        try:
-            valley = drain_lake(ground[rows, cols], lake, grid.cell, contours, streams)
-        except ValueError as error:
-            print(f"Left as it is: the lake at {lat:.3f}, {lon:.3f}. {error}")
-            continue
+        valley = drain_lake(ground[rows, cols], lake, grid.cell, contours, streams)
         ground[rows, cols] = valley.dem
         beds += [np.column_stack(part.tf * (bed[:, 1] + .5, bed[:, 0] + .5)) for bed in valley.beds if len(bed) > 3]
         print(f"Drained {lat:.3f}, {lon:.3f}: {valley.level - valley.foot:.0f} m deep, "

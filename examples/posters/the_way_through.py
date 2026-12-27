@@ -22,7 +22,7 @@ from scipy import ndimage
 from close_ups import (EXAGGERATION, NEW_RGB, NEW_WIDTH, OLD_EDGE_WIDTH, OLD_RGB, OLD_WIDTH, Stretch,
                        render_close_up)
 from mountain_roads import COLORS, ROAD_RGB
-from poster_style import INK, MUTED, TODAY, Sheet, poster_parser, save_print
+from poster_style import INK, MUTED, TODAY, Sheet, poster_parser, rocks_of, save_print
 from region import UTM, elevation, lonlat
 from road_lines import BBOX, FOLDER, RoadSystem
 from terrain_maker.terrain.color_mapping import paint, shoreline_colormap
@@ -155,7 +155,8 @@ def render_overview(system, routes, path, width, samples):
 def compose(folder):
     """One 24x36 panel, four close-ups to a row. The main map has the place of four at the top right."""
     south, west, north, east = BBOX
-    page = Sheet((24, 36), 250, "The Way Through", ((south + north) / 2, (west + east) / 2), (OLDEST, TODAY), str(OLDEST))
+    page = Sheet((24, 36), 250, "The Way Through", ((south + north) / 2, (west + east) / 2),
+                 (OLDEST, TODAY), str(OLDEST), rocks_of(BBOX))
     px, gap = page.px, page.px(13)
     wide = (page.image.width - 2 * page.margin - (COLUMNS - 1) * gap) // COLUMNS
     blocks = [fit(cut_out(Image.open(folder / f"{name}.png"))[0], wide) for name in STRETCHES]
@@ -166,7 +167,7 @@ def compose(folder):
     # The first two rows are half as long, beside the main map, and as tall as it needs
     caption, top = px(36), page.inch(page.TITLE_BASE + page.GAP)
     main_map = lay_overview(page, folder, 2 * wide + gap, top)
-    rest = (page.line - page.inch(page.GAP + page.KEY_ROOM) - main_map - caption) / (ROWS - 2)
+    rest = (page.floor - page.inch(page.GAP + page.KEY_ROOM) - main_map - caption) / (ROWS - 2)
     floors = [(top + main_map - caption) // 2, main_map, *(main_map + round(rest * (k + 1)) for k in range(ROWS - 2))]
     cells = [(row, col) for row in range(ROWS) for col in range(COLUMNS) if row > 1 or col < 2]
     for i, (block, stretch, (row, col)) in enumerate(zip(blocks, STRETCHES.values(), cells, strict=True), 1):

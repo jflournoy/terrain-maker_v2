@@ -17,7 +17,7 @@ from matplotlib.figure import Figure
 from PIL import Image
 from scipy import ndimage
 
-from poster_style import INK, PAPER, Page, poster_parser, save_print
+from poster_style import INK, PAPER, Page, poster_parser, rocks_of, save_print
 from runoff import VIEW, Runoff
 from terrain_maker.terrain.hydrology.drainage_tree import basin_divides
 
@@ -38,7 +38,8 @@ def main():
     rows, cols = runoff.view()
     picture = draw(runoff, *ridges(runoff), round(args.width * (1 - 2 * Page.MARGIN / PRINT[0])))
     south, west, north, east = VIEW
-    page = Page(PRINT, picture, "Ridgelines", ((south + north) / 2, (west + east) / 2), None, fill=True)
+    page = Page(PRINT, picture, "Ridgelines", ((south + north) / 2, (west + east) / 2), None, fill=True,
+                rocks=rocks_of((south, west, north, east)))
     per_cell = picture.width / (cols.stop - cols.start)
     for places, weight, halo in ((BASINS, 500, PAPER), (WATERS, 400, SEA)):
         for name, lat, lon in places:

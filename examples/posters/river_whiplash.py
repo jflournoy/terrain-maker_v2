@@ -26,8 +26,9 @@ from PIL import Image, ImageDraw, ImageFilter
 from rasterio import Affine
 from scipy import ndimage
 
-from poster_style import INK, MUTED, TODAY, Page, poster_parser, save_print
-from region import DATA, HEIGHT_UNIT, MAIN_ROADS, SAN_DIEGO, UTM, elevation, north_of_border, on_structure, overture, utm
+from poster_style import INK, MUTED, TODAY, Page, poster_parser, rocks_of, save_print
+from region import (
+    DATA, HEIGHT_UNIT, MAIN_ROADS, SAN_DIEGO, UTM, Grid, elevation, north_of_border, on_structure, overture, utm)
 from runoff import area_km2, storm_flow
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
@@ -51,8 +52,10 @@ TOWN_BUILDINGS = 8                        # in a square of 13 cells
 
 LOOK_AT, HEADING, PITCH = (32.772, -117.075), 50.0, 44.0
 DISTANCE_M, EXAGGERATION = 88_000.0, 4.0
+FAR_M = 21_500.0                          # the land ends this far beyond LOOK_AT, just inside the frame
 OPEN_SEA = (1300, 500)                    # cells of sea added west and south, to fill the frame
 NAVAL_BASE = (32.722, -117.225, 32.685, -117.165)   # its ships stand up as spikes: north, west, south, east
+HALOS_M, HALO, GLOW = (95.0, 360.0), 0.45, 1.0      # how far bright water shines on what is around it, and how much
 
 LAND = LinearSegmentedColormap.from_list("land", ["#2a2422", "#3d332d", "#6b5747", "#a88f74"])
 # Painted in this order: layer, color, opacity
@@ -232,20 +235,37 @@ def render(path, city, args):
     dem[base] = np.minimum(dem[base], 8)
     layers = {name: with_open_sea(layer, in_west=name == "sea", in_south=name in ("sea", "mexico"))
               for name, layer in city.layers().items()}
-    tf = city.grid.tf * Affine.translation(-OPEN_SEA[0], 0)
-
-    def colors(z, *covers):
-        cover = dict(zip(layers, covers))
-        rgb = LAND(np.clip(z / 1000, 0, 1) ** 0.7)[..., :3]
-        for name, color, opacity in PAINT:
-            rgb = paint(rgb, cover[name], color, opacity)
-        return (255 * rgb).astype(np.uint8)
-
-    terrain = terrain_from_grid(with_open_sea(dem, False, True), tf, UTM, colors, layers,
-                                target_vertices=args.target_vertices)
+    grid = Grid(city.grid.tf * Affine.translation(-OPEN_SEA[0], 0), layers["sea"].shape)
+    dem = with_open_sea(dem, False, True)
+    rgb = LAND(np.clip(dem / 1000, 0, 1) ** 0.7)[..., :3].astype(np.float32)
+    for name, color, opacity in PAINT:
+        rgb = paint(rgb, layers[name], color, opacity).astype(np.float32)
+    rgb, shine = shining(rgb, grid.cell)
+    shown = dict(zip(("red", "green", "blue"), np.moveaxis(rgb, 2, 0))) | {"shine": shine}
+    dem = np.where(beyond(grid) > FAR_M, np.nan, dem).astype(np.float32)
+    terrain = terrain_from_grid(dem, grid.tf, UTM, colors, shown, target_vertices=args.target_vertices)
     render_perspective(terrain, path, args.width, round(args.width * 0.7333), look_at=utm(*LOOK_AT), heading=HEADING,
                        pitch=PITCH, distance=DISTANCE_M, focal_length=70, exaggeration=EXAGGERATION, samples=args.samples,
-                       sun_elevation=30, sun_azimuth=330, sun_intensity=0.13, sky_strength=0.24)
+                       sun_elevation=30, sun_azimuth=330, sun_intensity=0.13, sky_strength=0.24, glow=GLOW)
+
+
+def colors(z, red, green, blue, shine):
+    """What shines has a low alpha."""
+    return (255 * np.clip(np.stack([red, green, blue, 1 - shine], axis=-1), 0, 1)).astype(np.uint8)
+
+
+def beyond(grid):
+    """How far each cell is beyond LOOK_AT, in metres along the way the camera looks."""
+    (x, y), (x0, y0), turn = grid.centers(), utm(*LOOK_AT), np.radians(HEADING)
+    return (x - x0) * np.sin(turn) + (y - y0) * np.cos(turn)
+
+
+def shining(rgb, cell):
+    """The ground with bright, saturated water spilling light on what is around it, and how much each cell shines."""
+    source = np.clip((rgb.max(axis=2) - rgb.min(axis=2) - 0.45) / 0.3, 0, 1)[..., None] * rgb
+    halo = sum(HALO * ndimage.gaussian_filter(source, (reach / cell, reach / cell, 0)) for reach in HALOS_M)
+    halo = np.clip(halo, 0, 1)
+    return 1 - (1 - rgb) * (1 - halo), halo.max(axis=2)
 
 
 def with_open_sea(grid, in_west, in_south):
@@ -263,33 +283,11 @@ def with_open_sea(grid, in_west, in_south):
 
 def compose(picture, view, counts):
     ground, corner = cut_out(picture)
-    ground = fade_top(shining(picture, corner, ground), picture.width)
-    page = Page((24, 20), ground, "River Whiplash", SAN_DIEGO, TODAY, below=0.95, corner=corner)
+    page = Page((24, 20), ground, "River Whiplash", SAN_DIEGO, TODAY, below=0.95, corner=corner,
+                rocks=rocks_of(BBOX))
     label(page, view, picture.width / 4200)
     legend(page, {name: int(float(f"{count:.2g}")) for name, count in counts.items()})
     return page.finish(CREDIT)
-
-
-def shining(picture, corner, ground):
-    """The cut-out ground, with bright, saturated water spilling light on what is around it."""
-    rgb = np.asarray(picture).astype(np.float32) / 255
-    bright = np.clip((rgb.max(2) - rgb.min(2) - 0.45) / 0.3, 0, 1)[..., None] * rgb
-    source = Image.fromarray((bright * 255).astype(np.uint8))
-    halo = sum(0.45 / 255 * np.asarray(source.filter(ImageFilter.GaussianBlur(r * picture.width / 4200))).astype(np.float32)
-               for r in (9, 34))
-    lit = Image.fromarray((255 * (1 - (1 - rgb) * (1 - np.clip(halo, 0, 1)))).astype(np.uint8))
-    lit = lit.crop((*corner, corner[0] + ground.width, corner[1] + ground.height))
-    lit.putalpha(ground.getchannel("A"))
-    return lit
-
-
-def fade_top(ground, width):
-    """The far mountains are cut off by the frame, so they fade into the paper."""
-    alpha = np.asarray(ground.getchannel("A")).astype(np.float32)
-    rows = round(330 * width / 4200)
-    alpha[:rows] *= (np.linspace(0, 1, rows) ** 1.2)[:, None]
-    ground.putalpha(Image.fromarray(alpha.astype(np.uint8)))
-    return ground
 
 
 def label(page, view, k):
@@ -322,7 +320,7 @@ def legend(page, counts):
              ((70, 150, 240), f"{counts['zone100']:,} buildings", "in the 100-year flood zone"),
              ((42, 92, 150), f"{counts['zone500']:,} more", "in the 500-year zone"),
              ((255, 122, 40), f"{counts['hidden']:,} more", "beside hidden storm channels")]
-    inch, y = page.inch, page.line - page.inch(1.05)
+    inch, y = page.inch, page.floor - page.inch(1.05)
     for i, (color, head, note) in enumerate(items):
         x = page.margin + i * (page.image.width - 2 * page.margin) // len(items)
         page.draw.rounded_rectangle([x, y, x + inch(0.7), y + inch(0.08)], inch(0.04), fill=color)

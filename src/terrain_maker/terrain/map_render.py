@@ -438,7 +438,8 @@ def render_overhead(terrain, path, width: int, *, exaggeration: float, distance:
 
     Args:
         terrain: Terrain made by terrain_from_grid. Where its heights are NaN there is no ground.
-        path: PNG to write. The OverheadImage is saved beside it as <name>.overhead.npz.
+        path: PNG to write. The OverheadImage is saved beside it as <name>.overhead.npz, and a ViewImage as
+            render_perspective saves it.
         width: Image width in pixels.
         exaggeration: How much taller than true to draw the heights.
         distance: From the camera to height 0, in lengths of the terrain's longer side. The nearer, the more
@@ -459,7 +460,6 @@ def render_overhead(terrain, path, width: int, *, exaggeration: float, distance:
     height = round(width * down / across)
     view = render_perspective(terrain, path, width, height, look_at=middle, pitch=STRAIGHT_DOWN, distance=away,
                               focal_length=SENSOR_MM / 2 / max(across, down), exaggeration=exaggeration, **options)
-    path.with_suffix(".view.json").unlink()
     known = ndimage.distance_transform_edt(np.isnan(dem), return_distances=False, return_indices=True)
     image = OverheadImage(view.matrix, view.crs, view.size, dem[tuple(known)], transform)
     image.save(path.with_suffix(".overhead.npz"))

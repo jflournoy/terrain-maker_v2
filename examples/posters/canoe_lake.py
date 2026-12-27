@@ -30,10 +30,11 @@ from scipy import ndimage
 from skimage.graph import route_through_array
 
 from lake_country import render_block, water
-from poster_style import TODAY, Page, poster_parser, save_print
+from poster_style import TODAY, Page, poster_parser, rocks_of, save_print
 from region import DATA, Grid, overture
 from terrain_maker.terrain.map_render import ViewImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
+from terrain_maker.terrain.rock_ages import NORTH_AMERICA
 from trips import BLACK, SIGN_RED, lay_sign, leg_lines, on_picture, read_trip, tent, way_cover
 
 LIDAR = "https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-2m/8_2-mosaic-2m-dtm.tif"
@@ -65,7 +66,8 @@ def main():
     if trip:
         lay_camps(image, trip, grid, ViewImage.load(path.with_suffix(".view.json")))
     picture, _ = cut_out(image)
-    page = Page((24, 20), picture, "Canoe Lake", CANOE_LAKE, TODAY, args.words)
+    page = Page((24, 20), picture, "Canoe Lake", CANOE_LAKE, TODAY, args.words,
+                rocks=rocks_of(DATA_BOX, source=NORTH_AMERICA))
     save_print(page.finish(CREDIT), args.output_dir / "canoe_lake.png")
 
 

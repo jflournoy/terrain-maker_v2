@@ -22,13 +22,13 @@ from PIL import Image
 from rasterio.transform import Affine
 from scipy import ndimage
 
-from city_1904 import HERE, PAPER, close_seams, compose, shore_line, todays_sea, view_ground, window_of
+from city_1904 import GLOW, HERE, PAPER, close_seams, compose, shine, shore_line, todays_sea, view_ground, window_of
 from city_1904 import colors as printed_map
 from poster_style import poster_parser, save_print
 from region import UTM, Grid, lonlat, utm
 from scans import scan
 from terrain_maker.terrain.color_mapping import paint
-from terrain_maker.terrain.map_render import ViewImage, render_perspective, terrain_from_grid
+from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid
 from terrain_maker.terrain.road_styling import grade_roads, resample_line, stylize_network
 from terrain_maker.terrain.scanned_maps import Sheet, load_sheets, split_tint
 
@@ -80,20 +80,8 @@ def main():
     path = args.output_dir / "render.png"
     if not args.compose_only:
         render(path, args)
-    dem, grid = view_ground(args.cell, OVERHEAD if args.overhead else VIEW, BBOX, "dem_1953")
-    lights = [(lat, lon, *height_at(lat, lon, dem, grid), size) for lat, lon, size in args.light]
-    page = compose(Image.open(path), ViewImage.load(path.with_suffix(".view.json")), (16, 20), 1953,
-                   "1953, pop. 334,400", CREDIT, darkest=24,
-                   lights=[(*HERE, 0, 1), *lights])
+    page = compose(Image.open(path), (16, 20), 1953, "1953, pop. 334,400", CREDIT, darkest=24, view=VIEW)
     save_print(page, args.output_dir / "city_1953.png")
-
-
-def height_at(lat, lon, dem, grid):
-    """Heights of the ground at places, in metres."""
-    rows, cols, inside = grid.locate(*utm(np.atleast_1d(lat), np.atleast_1d(lon)))
-    if not inside.all():
-        raise ValueError(f"{(~inside).sum()} of the places are not on the map")
-    return dem[rows, cols]
 
 
 def as_roads(routes, dem, grid):
@@ -105,9 +93,12 @@ def as_roads(routes, dem, grid):
 
 def colors(z, *layers):
     """The printed map with the routes on it. Their soft dark edge parts them from pale ground."""
-    *layers, edge, route = layers
-    rgb = printed_map(z, *layers) / 255
-    return (255 * paint(paint(rgb, edge, (.05, .05, .08), .4), route, ROUTE_RGB, ROUTE_OPACITY)).astype(np.uint8)
+    *layers, edge, route, light = layers
+    rgba = printed_map(z, *layers, light) / 255
+    dark = 1 - light
+    rgb = paint(rgba[..., :3], edge * dark, (.05, .05, .08), .4)
+    rgba[..., :3] = paint(rgb, route * dark, ROUTE_RGB, ROUTE_OPACITY)
+    return (255 * rgba).astype(np.uint8)
 
 
 def render(path, args):
@@ -140,7 +131,7 @@ def render(path, args):
         edge = ndimage.gaussian_filter(grid.lines(lines, 1.5 * ROUTE_M), 0.2 * ROUTE_M / grid.cell) * (1 - route)
     else:
         edge = route = np.zeros(dem.shape, np.float32)
-    layers |= {"edge": edge, "route": route}
+    layers |= {"edge": edge, "route": route, "light": shine(grid, [(*HERE, 1), *args.light])}
     layers = {name: layer.astype(np.float32) for name, layer in layers.items()}
     terrain = terrain_from_grid(dem, grid.tf, UTM, colors, layers, target_vertices=int(1.05 * dem.size))
     (x0, y0), (x1, y1) = utm(*view[:2]), utm(*view[2:])
@@ -149,7 +140,7 @@ def render(path, args):
               dict(pitch=69, distance=2.5 * tall, focal_length=74))
     render_perspective(terrain, path, args.width, round(args.width * 1.25), look_at=((x0 + x1) / 2, (y0 + y1) / 2),
                        samples=args.samples, sun_elevation=36, sun_azimuth=305, sun_intensity=.10, sky_strength=.17,
-                       exaggeration=EXAGGERATION, boundary_extension=True, **camera)
+                       exaggeration=EXAGGERATION, glow=GLOW, boundary_extension=True, **camera)
 
 
 def survey_on(grid):

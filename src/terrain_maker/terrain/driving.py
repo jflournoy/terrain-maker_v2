@@ -35,36 +35,62 @@ def drive_times(segments, start: Tuple[float, float], kmh: Mapping[str, float] =
     Raises:
         ValueError: If there are no roads of these classes.
     """
+    lines, hours, joints = _roads(segments, kmh)
+    names, node = np.unique(joints.name, return_inverse=True)
+    ends, times = _stretches(node, joints, hours)
+    lon, lat = np.zeros((2, len(names)))
+    lon[node], lat[node] = shapely.get_coordinates(
+        shapely.line_interpolate_point(lines[joints.road], joints.along, normalized=True)).T
+    network = coo_matrix((times, ends), (len(names),) * 2).tocsr()
+    return DriveTimes(lon, lat, dijkstra(network, directed=False, indices=_nearest(lon, lat, start)))
+
+
+class _Joints(NamedTuple):
+    """Where roads meet others: one row for each time a road passes a junction, in order along each road."""
+
+    name: np.ndarray      # of the junction
+    road: np.ndarray      # its row
+    along: np.ndarray     # how far along the road, 0-1
+
+
+def _roads(segments, kmh):
+    """The lines of the roads of these classes, the hours to drive each from end to end, and their joints."""
     kinds = segments["class"].to_numpy(zero_copy_only=False)
     drivable = np.nonzero(np.isin(kinds.astype(str), list(kmh)))[0]
     if not len(drivable):
         raise ValueError(f"No roads of the classes {', '.join(kmh)}")
-    segments, kinds = segments.take(drivable), kinds[drivable]
+    segments = segments.take(drivable)
     lines = shapely.from_wkb(segments["geometry"].to_numpy(zero_copy_only=False))
+    hours = _kilometres(lines) / np.array([kmh[kind] for kind in kinds[drivable]])
+
+    passed = segments["connectors"].combine_chunks()
+    road = np.repeat(np.arange(len(lines)), np.diff(passed.offsets.to_numpy()))
+    passed = passed.flatten()
+    name, along = (passed.field(part).to_numpy(zero_copy_only=False) for part in ("connector_id", "at"))
+    order = np.lexsort((along, road))
+    return lines, hours, _Joints(name[order], road[order], along[order])
+
+
+def _kilometres(lines):
+    """Lengths on the ground of lines in degrees."""
     points, owner = shapely.get_coordinates(lines, return_index=True)
     steps = Geod(ellps="WGS84").inv(*points[:-1].T, *points[1:].T)[2] / 1000
     steps[owner[1:] != owner[:-1]] = 0
-    km = np.bincount(owner[1:], steps, minlength=len(lines))
+    return np.bincount(owner[1:], steps, minlength=len(lines))
 
-    joints = segments["connectors"].combine_chunks()
-    counts = np.diff(joints.offsets.to_numpy())
-    joints = joints.flatten()
-    names, node = np.unique(joints.field("connector_id").to_numpy(zero_copy_only=False), return_inverse=True)
-    along = joints.field("at").to_numpy(zero_copy_only=False)
-    road = np.repeat(np.arange(len(lines)), counts)
-    order = np.lexsort((along, road))
-    node, along, road = node[order], along[order], road[order]
-    joined = road[1:] == road[:-1]
-    hours = (np.diff(along) * km[road[1:]] / np.array([kmh[kind] for kind in kinds])[road[1:]])[joined]
 
-    lon, lat = np.zeros((2, len(names)))
-    places = shapely.get_coordinates(shapely.line_interpolate_point(lines[road], along, normalized=True))
-    lon[node], lat[node] = places.T
-    here = cKDTree(np.stack([lon * np.cos(np.radians(start[0])), lat], axis=1)).query(
-        (start[1] * np.cos(np.radians(start[0])), start[0]))[1]
-    pairs = np.sort(np.stack([node[:-1][joined], node[1:][joined]]), axis=0)
-    order = np.lexsort((hours, *pairs))            # where two roads join the same junctions, keep the faster
-    pairs, hours = pairs[:, order], hours[order]
+def _stretches(node, joints, hours):
+    """The road between each two junctions next to each other: the pairs of nodes, and the hours it takes."""
+    same = joints.road[1:] == joints.road[:-1]
+    times = (np.diff(joints.along) * hours[joints.road[1:]])[same]
+    pairs = np.sort(np.stack([node[:-1][same], node[1:][same]]), axis=0)
+    order = np.lexsort((times, *pairs))            # where two roads join the same junctions, keep the faster
+    pairs, times = pairs[:, order], times[order]
     first = np.append(True, (np.diff(pairs) != 0).any(axis=0))
-    network = coo_matrix((np.maximum(hours[first], 1e-9), pairs[:, first]), (len(names),) * 2).tocsr()
-    return DriveTimes(lon, lat, dijkstra(network, directed=False, indices=here))
+    return pairs[:, first], np.maximum(times[first], 1e-9)      # 0 would mean no road
+
+
+def _nearest(lon, lat, place):
+    """The junction nearest to a (latitude, longitude)."""
+    narrow = np.cos(np.radians(place[0]))          # a degree of longitude, in degrees of latitude
+    return cKDTree(np.stack([lon * narrow, lat], axis=1)).query((place[1] * narrow, place[0]))[1]

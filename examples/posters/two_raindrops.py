@@ -16,9 +16,9 @@ from PIL import Image
 from rasterio.transform import Affine
 from scipy import ndimage
 
-from poster_style import TODAY, Page, poster_parser, save_print
+from poster_style import TODAY, Page, poster_parser, rocks_of, save_print
 from region import UTM, Grid, lonlat
-from runoff import Runoff
+from runoff import VIEW, Runoff
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 from terrain_maker.terrain.road_styling import grade_roads
@@ -132,7 +132,8 @@ def stream_paint(runoff, grid):
 
 
 def compose(picture, corner, routes, lengths, where):
-    page = Page((24, 20), picture, "Two Raindrops", where, TODAY, below=Page.KEY_ROOM, corner=corner)
+    page = Page((24, 20), picture, "Two Raindrops", where, TODAY, below=Page.KEY_ROOM, corner=corner,
+                rocks=rocks_of(VIEW))
     px, pen = page.px, page.draw
     # How far along each route its label stands, and the offset that keeps it clear of the line
     spots = ((0.40, (px(10), 0), "the Pacific"), (0.26, (0, -px(18)), "the Salton Sea"))

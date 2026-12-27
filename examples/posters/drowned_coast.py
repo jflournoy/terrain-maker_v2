@@ -28,15 +28,15 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 from climate import CO2_NOW, ICE_AGE_SEA_M, PLIOCENE, long_co2, long_sea_level, sea_level
-from poster_style import FONT_DIR, HAIRLINE, ICE_AGE, INK, PAPER, TODAY, Page, poster_parser, save_print, since
+from poster_style import (
+    FONT_DIR, HAIRLINE, ICE_AGE, INK, PAPER, TODAY, Page, poster_parser, rocks_of, save_print, since)
 from region import SAN_DIEGO, Grid, utm
-from seafloor import seafloor
+from seafloor import BBOX, seafloor
 from terrain_maker.terrain.color_mapping import paint
 from terrain_maker.terrain.hydrology.conditioning import detect_ocean_mask
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
 
 PRINT, CHARTS = (20, 30), 3.55      # inches: the print, and the height kept for the charts
-BACK = 3_300_000                    # years that the line of time goes back
 EVIDENCE = "#1f5c9e"
 EXAGGERATION = 4.77
 SOURCES = ("Pale curve: a model. Blue block: range of the evidence (IPCC). USGS CoNED, NOAA, Terrain Tiles; "
@@ -188,7 +188,7 @@ def compose(path, title, when, words, places=PLACES):
     """The page of a render of the coast, with its charts, still without its credit."""
     picture, corner = cut_out(Image.open(path), threshold=45)      # the sea is dark
     ground = OverheadImage.load(path.with_suffix(".overhead.npz"))
-    page = Page(PRINT, picture, title, SAN_DIEGO, when, words, below=CHARTS, corner=corner, back=BACK)
+    page = Page(PRINT, picture, title, SAN_DIEGO, when, words, below=CHARTS, corner=corner, rocks=rocks_of(BBOX))
     label_places(page, ground, places)
     scale_bar(page, ground)
     px = page.px
@@ -255,7 +255,7 @@ def charts(width, height, unit):
 
 def along(ka):
     """Where a time stands on the line of time, from 0 at its start to 1 today."""
-    return 1 - since(TODAY - 1000 * np.asarray(ka, dtype=float), BACK)
+    return 1 - since(TODAY - 1000 * np.asarray(ka, dtype=float))
 
 
 def pliocene(ax, low, high, words):
@@ -282,7 +282,7 @@ def chart_sea(ax, ink, line):
     x = along(ka)
     colors = ax.imshow(land_rgb(np.linspace(bottom, top, 400))[:, None], aspect="auto", extent=(0, 1, bottom, top),
                        origin="lower", interpolation="bilinear")
-    under = Polygon(np.column_stack([np.r_[x, 0, 1], np.r_[level, bottom, bottom]]), closed=True,
+    under = Polygon(np.column_stack([np.r_[x, x[-1], x[0]], np.r_[level, bottom, bottom]]), closed=True,
                     transform=ax.transData, facecolor="none", edgecolor="none")
     ax.add_patch(under)
     colors.set_clip_path(under)
