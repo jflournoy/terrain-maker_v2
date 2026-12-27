@@ -56,7 +56,7 @@ LOOKS = {"autumn": Look(ROCKET, (.25, .85), 1.0, mako(.88, .40), MAKO(.62)[:3], 
                          1.25, GOLD),
          "dusk": Look(MAGMA, (.22, .98), 0.75, mako(.88, .30), MAKO(.60)[:3], 1.2, NAVY)}
 DEEP_M = 15.0
-GENTLE, WIDE_M = .35, 1200.0            # the shade of the middle of a lake this wide whose depth is not known
+GENTLE, WIDE_M = .62, 800.0            # the shade of the middle of a lake this wide whose depth is not known
 WETLAND_OPACITY, WETLAND_BLUR_M = 0.55, 12.0
 RIVER_M, STREAM_M, STREAM_OPACITY = 45.0, 22.0, 0.4      # widths they are drawn at
 
