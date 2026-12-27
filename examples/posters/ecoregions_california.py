@@ -23,7 +23,7 @@ CREDIT = ("Lines: U.S. EPA, Levels III and IV. Colors: clusters of 1 km squares 
           "plants. Climate: PRISM 1991-2020. Soil: SoilGrids 2.0. Rock: USGS. Plants: ESA WorldCover. "
           "Heights: USGS 3DEP and others.")
 SCALES = {"wet coast ranges": ("mako", .25, .5), "northern forests and volcanoes": ("crest", .85, .12),
-          "granite mountains": ("cividis", .06, .42), "mild coast and hills": ("magma", .16, .45),
+          "granite mountains": ("cividis", .04, .36), "mild coast and hills": ("magma", .44, .66),
           "valley floor": ("crest", .22, 0), "desert": ("cividis", .55, 1), "low, hot desert": ("rocket", .84, .97)}
 FAMILIES = ("Wet coast\nranges", "Northern forests\nand volcanoes", "Granite\nmountains", "Mild coast\nand hills",
             "Valley floor", "Desert", "Low, hot\ndesert")

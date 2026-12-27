@@ -19,6 +19,7 @@ from terrain_maker.terrain.map_render import render_perspective, terrain_from_gr
 from terrain_maker.terrain.road_styling import grade_roads, resample_line
 
 EXAGGERATION = 3.6
+AWAY = 2.6      # from the camera to the middle of a block, in widths of the block; nearer, the front looms more
 WATER_RGB, OTHER_RGB = (.15, .55, .70), (.3, .3, .32)
 NEW_RGB, OLD_RGB = (255, 253, 248), (14, 12, 16)
 SHADE_RGB = (30, 12, 24)     # of the soft dark beside today's road
@@ -126,9 +127,11 @@ def render_close_up(stretch, system, path, width, samples, cells):
     # Aim at the middle of the block's surface rather than of its sea level
     middle = float(np.median(block.dem))
     lift, tilt = middle * EXAGGERATION, np.radians(stretch.pitch)
+    # As wide a lens as makes the near edge fill the same part of the picture from any distance
+    lens = 30.8 * (AWAY - block.depth / block.width * np.cos(tilt) / 2)
     render_perspective(terrain, path, width, round(width * stretch.aspect), pitch=stretch.pitch,
                        look_at=(block.width / 2, block.depth / 2 + lift / np.tan(tilt)),
-                       distance=2.6 * block.width + lift / np.sin(tilt), focal_length=74,
+                       distance=AWAY * block.width + lift / np.sin(tilt), focal_length=lens,
                        exaggeration=EXAGGERATION, samples=samples, sun_elevation=34, sun_azimuth=300,
                        sun_intensity=.10, sky_strength=.17, glow=GLOW, boundary_extension=True)
     path.with_suffix(".roads.json").write_text(json.dumps({"same_within_m": SAME_WIDTHS * block.road_m}))
