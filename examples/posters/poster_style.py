@@ -24,7 +24,9 @@ HAIRLINE = (190, 192, 200)
 TODAY, ICE_AGE = 2026, 20_000      # the year, and how many years ago the ice was largest
 BACK = 500_000_000                  # how many years the line of time goes back
 BOX_COX = 0.2                       # its scale: 0 is a logarithm, 1 is even
-ROCK_RGB = (172, 176, 190)
+# The kinds of rock from the bottom up, each much lighter or darker than the next, to tell apart without the hue
+ROCK_RGB = {"plutonic": (98, 110, 146), "metamorphic": (160, 164, 182), "volcanic": (92, 60, 72),
+            "sedimentary": (206, 196, 168)}
 
 FONT_DIR = Path(__file__).parent / "fonts"
 OUTPUT = Path(__file__).resolve().parents[2] / "output" / "posters"
@@ -47,7 +49,7 @@ class Sheet:
     time, from the ice age to today, with a mark at the time the map shows. All of it is measured in
     inches, so it is the same on every size of print: hang them with their bottoms level, and the
     line goes on from one to the next. On the line stands the rock of the place: how much of the land
-    is of each age, with all that is older than the line piled up at its start.
+    is of each age, with all that is older than the line piled up at its start, in the colors of its kinds.
     """
 
     MARGIN, TITLE_BASE, LINE = 0.62, 0.94, 1.15      # LINE is the height of the line above the bottom
@@ -64,7 +66,8 @@ class Sheet:
             words: What to write at the mark.
             rocks: The Rocks of the place, from rock_ages.
         """
-        self.inches, self.ppi, self.rocks = inches, ppi, rocks
+        self.inches, self.ppi = inches, ppi
+        self.kinds = []      # of rock, that are to be seen on the line and have no key yet
         self.margin = self.inch(self.MARGIN)
         self.image = Image.new("RGB", (self.inch(inches[0]), self.inch(inches[1])), PAPER)
         self.draw = ImageDraw.Draw(self.image)
@@ -95,17 +98,27 @@ class Sheet:
         return font(units * self.image.width / 1000, weight, italic)
 
     def _draw_rocks(self, rocks):
-        """The land by the age of its rock, as a shape that stands on the line of time."""
+        """The land by the age of its rock, as a shape that stands on the line of time, with a layer for each kind."""
         wide, tall = self.image.width - 2 * self.margin, self.inch(self.ROCK)
-        shares = share_by_age(rocks, lambda age: since(TODAY - 1e6 * age), wide)
-        shares[-1], older = 0, shares[-1]
-        shares = ndimage.gaussian_filter1d(shares, self.inch(0.1), mode="reflect")
-        pile = self.inch(0.3)
-        shares[-pile:] += older / pile
-        shares = ndimage.gaussian_filter1d(shares, self.inch(0.04), mode="nearest")[::-1]
+        layers = np.array([self._layer([rock for rock in rocks if rock.kind == kind], wide) for kind in ROCK_RGB])
+        layers *= tall / layers.sum(axis=0).max()
+        self.kinds = [kind for kind, layer in zip(ROCK_RGB, layers) if layer.max() > self.inch(0.01)]
         up = np.arange(tall)[::-1, None]
-        cover = np.clip(tall * shares / shares.max() - up, 0, 1)
-        self.image.paste(ROCK_RGB, (self.margin, self.line - tall), Image.fromarray((255 * cover).astype(np.uint8)))
+        # From the top layer down, each over the foot of the one above it
+        for color, top in reversed(list(zip(ROCK_RGB.values(), np.cumsum(layers, axis=0)))):
+            cover = Image.fromarray((255 * np.clip(top - up, 0, 1)).astype(np.uint8))
+            self.image.paste(color, (self.margin, self.line - tall), cover)
+
+    def _layer(self, rocks, wide):
+        """The area of some rocks at each place along the line, made smooth."""
+        if not rocks:
+            return np.zeros(wide)
+        area = sum(rock.km2 for rock in rocks) * share_by_age(rocks, lambda age: since(TODAY - 1e6 * age), wide)
+        area[-1], older = 0, area[-1]
+        area = ndimage.gaussian_filter1d(area, self.inch(0.1), mode="reflect")
+        pile = self.inch(0.3)
+        area[-pile:] += older / pile
+        return ndimage.gaussian_filter1d(area, self.inch(0.04), mode="nearest")[::-1]
 
     def _draw_time(self, when, words):
         pen, inch, right = self.draw, self.inch, self.image.width - self.margin
@@ -152,18 +165,42 @@ class Sheet:
         if x - self.inch(0.45) > self.image.width - self.margin:
             raise ValueError("The key is wider than the page")
 
+    def rock_key(self, x, base, size, down=0.0):
+        """Name the kinds of rock on the line of time beside their colors.
+
+        Args:
+            x, base: Where the first color starts, and the foot of its name, in pixels.
+            size: Of the type, in inches.
+            down: Inches from each kind to the next below it, or 0 for a row.
+
+        Returns:
+            Where the last one ends, in pixels.
+        """
+        face, wide = self.type(size), self.inch(1.5 * size)
+        for kind in self.kinds:
+            self.draw.rectangle([x, base - self.inch(0.55 * size), x + wide, base], fill=ROCK_RGB[kind])
+            self.draw.text((x + wide + self.inch(0.4 * size), base), kind, font=face, fill=MUTED, anchor="ls")
+            end = x + wide + self.inch(0.4 * size) + face.getlength(kind)
+            x, base = (x, base + self.inch(down)) if down else (end + self.inch(size), base)
+        self.kinds = []
+        return end
+
     def finish(self, credit):
-        """The sheet with its credit on one line, and what the rock means after it, or below it for want of room."""
-        face, room = self.type(self.CREDIT), self.image.width - 2 * self.margin
-        lines = [credit]
-        if self.rocks is not None:
-            note = "Gray: the land by the age of its rock (USGS)."
-            both = f"{credit} {note}"
-            lines = [both] if self.draw.textlength(both, font=face) <= room else [credit, note]
-        for i, line in enumerate(lines):
-            if self.draw.textlength(line, font=face) > room:
-                raise ValueError(f"The credit is wider than the page: {line}")
-            self.draw.text((self.margin, self.line + self.inch(0.62 + 0.21 * i)), line, font=face, fill=MUTED, anchor="ls")
+        """The sheet with its credit, and the key to its rock after it, or below it for want of room."""
+        face, right = self.type(self.CREDIT), self.image.width - self.margin
+        x, base = self.margin, self.line + self.inch(0.62)
+        self.draw.text((x, base), credit, font=face, fill=MUTED, anchor="ls")
+        end = x + face.getlength(credit)
+        if self.kinds:
+            note = "Land by the age of its rock (USGS):"
+            swatches = sum(face.getlength(kind) + self.inch(2.9 * self.CREDIT) for kind in self.kinds)
+            after = end + self.inch(0.12)
+            if after + face.getlength(note) + swatches > right:
+                after, base = x, base + self.inch(0.21)
+            self.draw.text((after, base), note, font=face, fill=MUTED, anchor="ls")
+            end = max(end, self.rock_key(after + face.getlength(note) + self.inch(0.12), base, self.CREDIT))
+        if end > right:
+            raise ValueError(f"The credit is wider than the page: {credit}")
         self.image.info["dpi"] = (self.image.width / self.inches[0],) * 2
         return self.image
 
@@ -212,7 +249,7 @@ def since(year):
 def rocks_of(box, **options):
     """The rock_ages of a (south, west, north, east) box, for a Sheet; kept in the data folder."""
     name = "_".join(f"{edge:g}" for edge in box)
-    return rock_ages(box, OUTPUT.parents[1] / "data" / "rocks" / f"{name}.json", **options)
+    return rock_ages(box, OUTPUT.parents[1] / "data" / "geology" / f"{name}.json", **options)
 
 
 def degrees(lat, lon):

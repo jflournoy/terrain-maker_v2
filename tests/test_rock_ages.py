@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from terrain_maker.terrain import rock_ages as module
-from terrain_maker.terrain.rock_ages import AGES, NORTH_AMERICA, Rock, age_span, rock_ages, share_by_age
+from terrain_maker.terrain.rock_ages import AGES, NORTH_AMERICA, Rock, age_span, rock_ages, rock_kind, share_by_age
 
 
 @pytest.mark.parametrize("name, span", [
@@ -37,32 +37,48 @@ def test_every_age_ends_after_it_begins_and_unknown_names_raise():
 
 
 def test_shares_follow_the_area_and_old_rock_piles_up_at_the_end():
-    rocks = [Rock(0, 10, 1), Rock(40, 50, 2), Rock(300, 900, 5)]
+    rocks = [Rock(*rock, "plutonic") for rock in ((0, 10, 1), (40, 50, 2), (300, 900, 5))]
     shares = share_by_age(rocks, lambda age: age / 100, 10)
     np.testing.assert_allclose(shares, [1 / 8, 0, 0, 0, 2 / 8, 0, 0, 0, 0, 5 / 8], atol=1e-12)
 
 
 def test_rock_that_reaches_past_the_scale_is_split():
-    np.testing.assert_allclose(share_by_age([Rock(50, 150, 1)], lambda age: age / 100, 2), [0, 1])
-    np.testing.assert_allclose(share_by_age([Rock(0, 200, 1)], lambda age: age / 100, 2), [.25, .75])
+    np.testing.assert_allclose(share_by_age([Rock(50, 150, 1, "volcanic")], lambda age: age / 100, 2), [0, 1])
+    np.testing.assert_allclose(share_by_age([Rock(0, 200, 1, "volcanic")], lambda age: age / 100, 2), [.25, .75])
 
 
-def square(west, east, young, old):
+@pytest.mark.parametrize("name, kind", [
+    ("Igneous, intrusive", "plutonic"), ("Igneous, volcanic", "volcanic"), ("Metamorphic, volcanic", "metamorphic"),
+    ("Igneous and Metamorphic, undifferentiated", "metamorphic"), ("Unconsolidated, undifferentiated", "sedimentary"),
+    ("Igneous and Sedimentary, undifferentiated", "volcanic"), ("Melange", "metamorphic"),
+    ("Metamorphic and undivided crystalline", "metamorphic"), ("Plutonic", "plutonic"), ("Volcanic", "volcanic"),
+    ("Sedimentary, carbonate", "sedimentary")])
+def test_names_of_both_maps_have_kinds(name, kind):
+    assert rock_kind(name) == kind
+
+
+def test_an_unknown_kind_raises():
+    with pytest.raises(ValueError, match="Cheese"):
+        rock_kind("Cheese")
+
+
+def square(west, east, young, old, kind="Sedimentary"):
     ring = [[west, 0], [east, 0], [east, 1], [west, 1], [west, 0]]
     return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
-            "properties": {"MIN_AGE": young, "MAX_AGE": old}}
+            "properties": {"MIN_AGE": young, "MAX_AGE": old, "ROCKTYPE": kind}}
 
 
 def test_areas_are_cut_to_the_box_and_water_is_left_out(tmp_path, monkeypatch):
-    units = [square(-1, 1, "Upper Cretaceous", "Jurassic"), square(1, 2, "Miocene", "Miocene"),
+    units = [square(-1, 1, "Upper Cretaceous", "Jurassic"), square(1, 2, "Miocene", "Miocene", "Volcanic"),
              square(2, 3, None, None), square(3, 3.5, "Age unknown", "Age unknown"),
-             square(3.5, 4, "Undetermined", "Undetermined")]
+             square(3.5, 3.8, "Undetermined", "Undetermined"), square(3.8, 4, "Holocene", "Holocene", "Ice")]
     monkeypatch.setattr(module, "query_arcgis_layer", lambda *a, **k: {"features": units})
     path = tmp_path / "rocks.json"
     rocks = rock_ages((0, 0, 1, 4), path, NORTH_AMERICA)
     by_age = {(rock.youngest, rock.oldest): rock.km2 for rock in rocks}
     assert set(by_age) == {(66, 201.4), (5.333, 23.03)}
     assert by_age[66, 201.4] == pytest.approx(by_age[5.333, 23.03], rel=1e-6) == pytest.approx(12309, rel=.01)
+    assert [rock.kind for rock in sorted(rocks)] == ["volcanic", "sedimentary"]
     assert len(json.loads(path.read_text())) == 2
     monkeypatch.setattr(module, "query_arcgis_layer", None)
     assert rock_ages((0, 0, 1, 4), path, NORTH_AMERICA) == rocks

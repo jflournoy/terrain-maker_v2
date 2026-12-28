@@ -1,4 +1,4 @@
-"""How old the rock of a place is, from the geologic maps of the U.S. Geological Survey."""
+"""How old the rock of a place is, and of what kind, from the geologic maps of the U.S. Geological Survey."""
 
 import json
 import logging
@@ -18,17 +18,18 @@ EQUAL_AREA = "EPSG:6933"
 
 
 class GeologicMap(NamedTuple):
-    """An ArcGIS layer of rock units, and its fields for the names of their youngest and oldest age."""
+    """An ArcGIS layer of rock units, and its fields for the names of their youngest and oldest age and their kind."""
 
     url: str
     youngest: str
     oldest: str
+    kind: str
 
 
 STATE_MAPS = GeologicMap(f"{_USGS}/SB_5888bf4fe4b05ccb964bab9d_USGS_SGMC_feature/FeatureServer/3",
-                         "AGE_MIN", "AGE_MAX")                                    # the 48 states, in detail
+                         "AGE_MIN", "AGE_MAX", "GENERALIZED_LITH")                # the 48 states, in detail
 NORTH_AMERICA = GeologicMap(f"{_USGS}/Geologic_Map_of_North_America/FeatureServer/27",
-                            "MIN_AGE", "MAX_AGE")                                 # coarser: 1 to 5 million
+                            "MIN_AGE", "MAX_AGE", "ROCKTYPE")                     # coarser: 1 to 5 million
 
 # When each age began, in millions of years, from the International Chronostratigraphic Chart of 2023.
 # Ages indented under another are its parts, youngest first: each ended when the one above it began.
@@ -237,12 +238,36 @@ AGES |= dict.fromkeys(("Middle-Cretaceous", "Mid-Cretaceous"), (AGES["Turonian"]
 AGES |= {f"Pre-{era}": (AGES[era][1], AGES["Precambrian"][1]) for era in ("Cenozoic", "Cretaceous", "Mesozoic")}
 
 
+# The kinds of rock, and how the names of each begin on the maps. The first that fits is the kind.
+_BEGINNINGS = {
+    "metamorphic": ("Metamorphic", "Igneous and Metamorphic", "Melange", "Tectonite"),
+    "volcanic": ("Volcanic", "Igneous, volcanic", "Igneous and Sedimentary"),      # lava between beds of sediment
+    "plutonic": ("Plutonic", "Igneous"),
+    "sedimentary": ("Sedimentary", "Unconsolidated"),
+}
+KINDS = tuple(_BEGINNINGS)
+_NOT_ROCK = ["Age unknown", "Undetermined", "Unknown", "Water", "Ice", "Dam"]
+
+
 class Rock(NamedTuple):
-    """An area of rock that formed at some time between two ages, in millions of years."""
+    """An area of rock of one of the KINDS that formed at some time between two ages, in millions of years."""
 
     youngest: float
     oldest: float
     km2: float
+    kind: str
+
+
+def rock_kind(name: str) -> str:
+    """Which of the KINDS a rock is, from its name on a geologic map, such as "Igneous, intrusive".
+
+    Raises:
+        ValueError: If the name is not known.
+    """
+    for kind, beginnings in _BEGINNINGS.items():
+        if name.startswith(beginnings):
+            return kind
+    raise ValueError(f"No kind of rock is known for {name!r}; add it to _BEGINNINGS")
 
 
 def age_span(name: str) -> Tuple[float, float]:
@@ -264,7 +289,7 @@ def age_span(name: str) -> Tuple[float, float]:
 def rock_ages(bbox: Tuple[float, float, float, float], path, source: GeologicMap = STATE_MAPS,
               where: str = "1=1") -> List[Rock]:
     """
-    The areas of rock of each age in a box, leaving out water and rock whose age the map does not give.
+    The areas of rock of each age and kind in a box, leaving out water, ice and rock the map does not know.
 
     A geologic map shows what is at the surface, but where glaciers left sand and clay on it, the maps of
     many places show the bedrock below.
@@ -276,21 +301,22 @@ def rock_ages(bbox: Tuple[float, float, float, float], path, source: GeologicMap
         where: SQL filter of the rock units.
 
     Raises:
-        ValueError: If there is no rock of a known age, or an age has a name that is not known.
+        ValueError: If there is no rock of a known age, or an age or a kind has a name that is not known.
     """
     path = Path(path)
     if path.exists():
         return [Rock(*row) for row in json.loads(path.read_text())]
     south, west, north, east = bbox
-    found = query_arcgis_layer(source.url, bbox, where, f"{source.youngest},{source.oldest}", page=300)
+    found = query_arcgis_layer(source.url, bbox, where, ",".join(source[1:]), page=300)
     units = gpd.GeoDataFrame.from_features(found["features"], crs=4326).dropna(subset="geometry")
     inside = units.geometry.make_valid().intersection(box(west, south, east, north))
     units["km2"] = inside.to_crs(EQUAL_AREA).area / 1e6
-    names = units[[source.youngest, source.oldest]].fillna("").replace(["Age unknown", "Undetermined"], "")
-    dated = (names != "").all(axis=1)
-    logger.info("%.0f of %.0f km2 is water or rock of no known age", units.km2[~dated].sum(), units.km2.sum())
-    areas = units[dated].groupby([source.youngest, source.oldest]).km2.sum()
-    rocks = [Rock(age_span(young)[0], age_span(old)[1], km2) for (young, old), km2 in areas.items()]
+    names = units[list(source[1:])].fillna("").replace(_NOT_ROCK, "")
+    known = (names != "").all(axis=1)
+    logger.info("%.0f of %.0f km2 is not rock of a known age", units.km2[~known].sum(), units.km2.sum())
+    areas = units[known].groupby(list(source[1:])).km2.sum()
+    rocks = [Rock(age_span(young)[0], age_span(old)[1], km2, rock_kind(name))
+             for (young, old, name), km2 in areas.items()]
     if not rocks:
         raise ValueError(f"The map has no rock of a known age in {bbox}")
     path.parent.mkdir(parents=True, exist_ok=True)

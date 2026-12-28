@@ -11,8 +11,8 @@ and the shape of the ground. Points of light glow in the mesh as well. Only word
 signs are added to the finished image.
 
 Every map is one more look at the same ground at another time. So every sheet has one line of time at
-its foot, from 500 million years ago to today, with a mark where that map belongs. The gray shape on it is
-the land by the age of its rock. The line is at the same height
+its foot, from 500 million years ago to today, with a mark where that map belongs. The shape on it is
+the land by the age of its rock, in one color for each kind of rock. The line is at the same height
 on every size: hang the prints with their bottoms level, and it goes on from one to the next.
 
 **New here? Start with [`place_to_print.py`](place_to_print.py)**, which takes any place on Earth from

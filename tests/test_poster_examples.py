@@ -39,15 +39,18 @@ def test_rock_stands_where_its_age_is_on_the_line_of_time():
     from poster_style import BACK, ROCK_RGB, TODAY, Sheet, since
     from terrain_maker.terrain.rock_ages import Rock
 
-    def height(sheet, millions):
-        """How tall the rock is at an age, in pixels."""
+    def height(sheet, millions, kind="volcanic"):
+        """How tall the rock of a kind is at an age, in pixels."""
         x = sheet.margin + (1 - since(TODAY - 1e6 * millions)) * (sheet.image.width - 2 * sheet.margin - 1)
         column = np.asarray(sheet.image)[:sheet.line, int(x)]
-        return (column == ROCK_RGB).all(axis=1).sum()
+        return (column == ROCK_RGB[kind]).all(axis=1).sum()
 
     assert BACK == 500e6
-    of_two_ages = Sheet((20, 16), 60, "Title", (0, 0), None, rocks=[Rock(38, 42, 1), Rock(1000, 1600, 1)])
-    assert height(of_two_ages, 40) > 20 and height(of_two_ages, 499) > 20
+    of_two_ages = Sheet((20, 16), 60, "Title", (0, 0), None, rocks=[Rock(38, 42, 1, "volcanic"),
+                                                                                 Rock(1000, 1600, 1, "plutonic")])
+    assert height(of_two_ages, 40) > 20 and height(of_two_ages, 499, "plutonic") > 20
+    assert height(of_two_ages, 499) == height(of_two_ages, 40, "plutonic") == 0
+    assert of_two_ages.kinds == ["plutonic", "volcanic"]
     assert height(of_two_ages, 5) == height(of_two_ages, 200) == 0
     assert height(Sheet((20, 16), 60, "Title", (0, 0), None), 40) == 0
 

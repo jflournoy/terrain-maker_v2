@@ -193,7 +193,12 @@ def compose(path, title, when, words, places=PLACES):
     scale_bar(page, ground)
     px = page.px
     drawn = charts(px(1000) - 2 * page.margin, page.inch(CHARTS - 0.45), px(1000) / 1000)
-    page.image.paste(drawn, (page.margin, page.bottom + page.inch(0.3)))
+    top = page.bottom + page.inch(0.3)
+    page.image.paste(drawn, (page.margin, top))
+    # The curves start late, which leaves room for the key to the rock
+    page.draw.text((page.margin, top + page.inch(0.3)), "Land by the age of its rock (USGS)", font=page.type(0.25),
+                   fill=INK, anchor="ls")
+    page.rock_key(page.margin, top + page.inch(0.68), 0.22, down=0.34)
     return page
 
 
