@@ -46,6 +46,7 @@ args = parser.parse_args()
 edges = south, west, north, east = args.south, args.west, args.north, args.east
 middle = (south + north) / 2, (west + east) / 2
 folder = OUTPUT / args.title.lower().replace(" ", "_")
+waters, lands = (folder / "_".join([kind, *(f"{edge:g}" for edge in edges)]) for kind in ("water", "land"))   # kept
 
 # The ground, in metres, on a grid with three cells to every four pixels of the render
 utm = f"EPSG:{query_utm_crs_info('WGS 84', AreaOfInterest(west, south, east, north))[0].code}"
@@ -56,9 +57,9 @@ grid = Grid(transform, dem.shape)
 path = folder / "render.png"
 if not args.compose_only:
     # Color the land by height, lay the lakes, rivers and wetlands on it, and look at it from the south
-    cover = water(grid, crs, edges, folder / "water") | {"wetlands": wetlands(grid, crs, edges, folder / "land")}
+    cover = water(grid, crs, edges, waters) | {"wetlands": wetlands(grid, crs, edges, lands)}
     if args.michigan_depths:
-        cover["depth"] = lake_depths(grid, crs, edges, folder, lake_shapes(crs, edges, folder / "water"))
+        cover["depth"] = lake_depths(grid, crs, edges, folder, lake_shapes(crs, edges, waters))
     if args.trip:
         cover |= way_cover(leg_lines(read_trip(args.trip), crs), grid, 0.7 * LINE_WIDTH)
     render_block(path, dem, grid, crs, cover, width=args.width, exaggeration=args.exaggeration, look=args.look)
