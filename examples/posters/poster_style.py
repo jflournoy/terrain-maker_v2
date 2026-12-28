@@ -23,6 +23,7 @@ FRENCH_GRAY = (128, 132, 150)      # lighter still, for the title and the lines 
 HAIRLINE = (190, 192, 200)
 TODAY, ICE_AGE = 2026, 20_000      # the year, and how many years ago the ice was largest
 BACK = 500_000_000                  # how many years the line of time goes back
+BOX_COX = 0.2                       # its scale: 0 is a logarithm, 1 is even
 ROCK_RGB = (172, 176, 190)
 
 FONT_DIR = Path(__file__).parent / "fonts"
@@ -199,9 +200,13 @@ class Page(Sheet):
 def since(year):
     """How far back a year is on the line of time: 0 today, 1 at its start, and more before that.
 
-    The scale is a logarithm that starts at 20 years.
+    The scale is a Box-Cox transform, between a logarithm and an even one: it gives the ages of rock room, and
+    still keeps apart the last few centuries.
     """
-    return np.log1p(np.maximum(TODAY - year, 0) / 20) / np.log1p(BACK / 20)
+    def stretched(ago):
+        return ((1 + ago / 20) ** BOX_COX - 1) / BOX_COX
+
+    return stretched(np.maximum(TODAY - year, 0)) / stretched(BACK)
 
 
 def rocks_of(box, **options):

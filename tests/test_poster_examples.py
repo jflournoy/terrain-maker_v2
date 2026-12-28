@@ -168,6 +168,8 @@ def test_years_and_places_in_words():
 
     assert since(TODAY) == since(TODAY + 1) == 0 and since(TODAY - BACK) == 1
     assert 0 < since(1904) < since(1769) < since(TODAY - ICE_AGE) < 1
+    # From logarithm to even, the start of the ice ages goes from .69 to .005 of the way back
+    assert since(TODAY - 2_600_000) == pytest.approx(.327, abs=.001)
     assert degrees(32.716, -117.161) == "32\N{DEGREE SIGN}43\N{PRIME} N   117\N{DEGREE SIGN}10\N{PRIME} W"
     assert degrees(-0.5, 59.9999).startswith("0\N{DEGREE SIGN}30\N{PRIME} S   60\N{DEGREE SIGN}00")
 
