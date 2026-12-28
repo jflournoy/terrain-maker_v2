@@ -2,7 +2,7 @@
 """
 Any place on Earth as a print: give a title, and the south, west, north and east edges in degrees.
 
-    python examples/posters/place_to_print.py "Grand Canyon" 35.96 -112.36 36.34 -111.82
+    python examples/posters/place_to_print.py "Grand Canyon" 35.95 -112.29 36.36 -111.7
     python examples/posters/place_to_print.py "Birch Shores" 46.091 -86.052 46.342 -85.668 \\
         --exaggeration 10 --look michigan --michigan-depths
 """

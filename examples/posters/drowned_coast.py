@@ -247,7 +247,7 @@ def charts(width, height, unit):
             ax.spines[:].set_visible(False)
             draw(ax, ink, line)
             ax.set(xlim=(0, 1), xticks=[], yticks=[])
-            ax.text(0, 1.0, name, transform=ax.transAxes, fontsize=13, color=ink, va="bottom")
+            ax.text(start() - 0.012, 0.6, name, transform=ax.transAxes, fontsize=13, color=ink, ha="right", va="center")
         out = io.BytesIO()
         fig.savefig(out, facecolor=paper)
     return Image.open(out).convert("RGB")
@@ -256,6 +256,11 @@ def charts(width, height, unit):
 def along(ka):
     """Where a time stands on the line of time, from 0 at its start to 1 today."""
     return 1 - since(TODAY - 1000 * np.asarray(ka, dtype=float))
+
+
+def start():
+    """Where the longer of the two records starts on the line of time."""
+    return along(long_sea_level()[0].max())
 
 
 def pliocene(ax, low, high, words):
@@ -267,7 +272,7 @@ def pliocene(ax, low, high, words):
 def chart_co2(ax, ink, line):
     now = CO2_NOW["ppm"]
     measured, modeled = long_co2(TODAY)
-    ax.axhline(now, color=line, lw=0.6, zorder=0)
+    ax.axhline(now, start(), color=line, lw=0.6, zorder=0)
     ax.plot(along(modeled[0]), modeled[1], color=ink, lw=0.8, alpha=0.45)
     ax.plot(along(measured[0]), measured[1], color=ink, lw=1.2)
     ax.text(1, now + 8, f"{now} ppm", ha="right", va="bottom", color=ink, fontsize=11)
@@ -286,9 +291,9 @@ def chart_sea(ax, ink, line):
                     transform=ax.transData, facecolor="none", edgecolor="none")
     ax.add_patch(under)
     colors.set_clip_path(under)
-    ax.axhline(0, color=line, lw=0.6, zorder=0)
+    ax.axhline(0, start(), color=line, lw=0.6, zorder=0)
     ax.plot(x, level, color=ink, lw=0.9)
-    ax.text(along(21), -60, f"−{-ICE_AGE_SEA_M:.0f} m", ha="center", va="center", color=ink, fontsize=11)
+    ax.text(along(27), -24, f"−{-ICE_AGE_SEA_M:.0f} m", ha="center", va="center", color=ink, fontsize=11)
     ax.text(1, 4, "today", ha="right", va="bottom", color=ink, fontsize=11)
     pliocene(ax, PLIOCENE["low"], PLIOCENE["high"], f"{PLIOCENE['low']:.0f}–{PLIOCENE['high']:.0f} m higher")
     ax.set_ylim(bottom, top)
