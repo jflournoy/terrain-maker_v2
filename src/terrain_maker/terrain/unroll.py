@@ -29,6 +29,16 @@ class Unrolled(NamedTuple):
     x: np.ndarray
     y: np.ndarray
 
+    def upright(self) -> "Unrolled":
+        """The strip turned to run from its start at the bottom up to its end; the walker's left is on the left.
+
+        The path runs up along x = 0, and y is the way walked.
+        """
+        cell, half_width, long = self.transform.a, self.transform.f, self.dem.shape[1] * self.transform.a
+        dem, x, y = (np.rot90(grid) for grid in (self.dem, self.x, self.y))
+        return Unrolled(dem, Affine(cell, 0, -half_width, 0, -cell, long),
+                        {name: np.rot90(layer) for name, layer in self.layers.items()}, x, y)
+
 
 def unroll_path(dem, transform: Affine, path, half_width: float, *, cell: Optional[float] = None,
                 smooth: float = 0.0, ease: float = 1.0, layers=None) -> Unrolled:

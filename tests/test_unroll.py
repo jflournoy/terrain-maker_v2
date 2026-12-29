@@ -67,6 +67,16 @@ def test_smoothing_undoes_the_wander_of_a_gps():
     assert np.abs(middle - 2000)[10:-10].max() < 6 < np.abs(recorded[:, 1] - 2000).max()
 
 
+def test_upright_strip_climbs_the_page_with_left_on_the_left():
+    dem = grid(lambda x, y: x + 2 * y)
+    strip = unroll_path(dem, TRANSFORM, [(1000, 2000), (3000, 2000)], 300, layers={"same": dem}).upright()
+    assert strip.dem.shape == (200, 60)
+    cols, rows = np.meshgrid(np.arange(60) + 0.5, np.arange(200) + 0.5)
+    right, up = strip.transform * (cols, rows)
+    np.testing.assert_allclose(strip.dem, (1000 + up) + 2 * (2000 - right), atol=0.01)      # going east, left is north
+    np.testing.assert_allclose(strip.layers["same"], strip.dem)
+
+
 def test_layers_come_along():
     dem = grid(lambda x, y: x)
     strip = unroll_path(dem, TRANSFORM, winding(), 200, layers={"twice": 2 * dem})
