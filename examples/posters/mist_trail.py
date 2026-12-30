@@ -4,7 +4,7 @@ The Mist Trail partly unrolled: from Happy Isles past Vernal and Nevada Falls to
 
 The long turn around Half Dome is taken out and the small bends stay. The land beside the trail comes along, so the
 walker's left is always on the left. It is cut out as a solid block, seen from a little to the right, and its wall
-shows how far the land stands above the valley floor.
+shows how far the land stands above the valley floor. A small map has the trail as it really runs.
 
     python examples/posters/mist_trail.py
     python examples/posters/mist_trail.py --width 900 --cell 12 --samples 12      # a draft
@@ -38,6 +38,10 @@ DISTANCE = 1.1                 # of the camera, in lengths of the strip
 TILT = 26.0                    # degrees the camera leans over to the right
 DEPTH_M = 120                  # of the block below its lowest ground
 INCHES = (10, 30)
+INSET_INCHES, INSET_PX = 2.7, 1100      # width of the small map
+INSET_ROOM = 1.25                        # inches kept free for it under the block
+AROUND_M = 650                           # of land around the trail on it
+INSET_WAY_M, INSET_EDGE_M = 60, 120
 GRANITE = LinearSegmentedColormap.from_list("granite", [
     "#1d1b4b", "#453781", "#8c4a86", "#cf6f72", "#f2ab74", "#fdeac0"])
 LOOK = Look(GRANITE, (0, 1), .9, mako(.60, .30), to_rgb("#1d1b4b"), 1.2, (255, 205, 30))
@@ -56,14 +60,16 @@ def main():
         strip = unroll_path(ground, grid.tf, way, HALF_WIDTH, smooth=SMOOTH, keep=args.keep,
                             layers=water(grid, UTM, BOX, FOLDER / "water")).upright()
         render(path, strip, args)
+        render_inset(path.with_name("inset.png"), ground, grid, way, args)
         np.save(path.with_suffix(".way.npy"), strip.path)
     picture, corner = cut_out(Image.open(path))
     page = Page(INCHES, picture, "The Mist Trail", STOPS["Happy Isles"], TODAY,
                 f"to Half Dome, {walked[-1] / 1609.344:.1f} miles, {'partly ' if args.keep else ''}unrolled",
-                corner=corner, rocks=rocks_of(BOX))
+                below=INSET_ROOM, corner=corner, rocks=rocks_of(BOX))
     view = OverheadImage.load(path.with_suffix(".overhead.npz"))
     along = view.xy(*np.load(path.with_suffix(".way.npy")).T) + page.origin
     name_places(page, along, way, walked / walked[-1])
+    lay_inset(page, path.with_name("inset.png"))
     save_print(page.finish(CREDIT), args.output_dir / "mist_trail.png")
 
 
@@ -95,21 +101,47 @@ def name_places(page, along, way, walked):
         page.draw.text((x, y), name, font=face, fill=PALE if dark else NIGHT, anchor="rm", align="right")
 
 
+def lay_inset(page, path):
+    """The small map, in the corner under the block."""
+    picture, _ = cut_out(Image.open(path))
+    wide = page.inch(INSET_INCHES)
+    picture = picture.resize((wide, round(wide * picture.height / picture.width)), Image.LANCZOS)
+    page.image.paste(picture, (page.margin, page.line - page.inch(.8) - picture.height), picture)
+
+
 def render(path, strip, args):
     dem, transform, wet = solid_block(strip.dem, strip.transform, strip.layers, depth=DEPTH_M)
-    wall, grid = wet.pop("wall"), Grid(transform, dem.shape)
-    cover = {name: layer * (1 - wall) for name, layer in wet.items()}
-    cover |= {name: grid.lines([strip.path], wide) * (1 - wall) for name, wide in (("edge", EDGE_M), ("way", WAY_M))}
+    dry = 1 - wet.pop("wall")
+    lines = trail_cover(Grid(transform, dem.shape), strip.path, WAY_M, EDGE_M)
+    terrain = land(dem, transform, *({name: layer * dry for name, layer in part.items()} for part in (wet, lines)))
+    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, tilt=TILT,
+                    samples=args.samples, sun_intensity=.12)
 
+
+def render_inset(path, ground, grid, way, args):
+    """The land that the trail runs through, north up."""
+    row, col, _ = grid.locate(*way.T)
+    around = round(AROUND_M / grid.cell)
+    rows, cols = (slice(at.min() - around, at.max() + around) for at in (row, col))
+    grid = grid.window(rows, cols)
+    terrain = land(ground[rows, cols], grid.tf, water(grid, UTM, BOX, FOLDER / "water"),
+                   trail_cover(grid, way, INSET_WAY_M, INSET_EDGE_M))
+    render_overhead(terrain, path, INSET_PX, exaggeration=EXAGGERATION, samples=args.samples, sun_intensity=.12)
+
+
+def trail_cover(grid, way, wide, edge):
+    """How much of each cell the trail and its dark edge cover."""
+    return {"edge": grid.lines([way], edge), "way": grid.lines([way], wide)}
+
+
+def land(dem, transform, wet, lines):
+    """The terrain, colored by height, with its water and the trail on it."""
     def painted(z, *layers):
         *water, edge, way = layers
         rgb = paint(colors(LOOK, z, **dict(zip(wet, water))) / 255, .85 * edge, EDGE)
         return (255 * paint(rgb, way, np.array(LOOK.way) / 255)).astype(np.uint8)
 
-    terrain = terrain_from_grid(dem, transform, UTM, painted, cover,
-                                target_vertices=int(1.05 * dem.size))
-    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, tilt=TILT,
-                    samples=args.samples, sun_intensity=.12)
+    return terrain_from_grid(dem, transform, UTM, painted, wet | lines, target_vertices=int(1.05 * dem.size))
 
 
 if __name__ == "__main__":
