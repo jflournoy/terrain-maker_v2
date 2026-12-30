@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from rasterio import Affine
+from scipy import ndimage
 
 from terrain_maker.terrain.unroll import _folded, unroll_path
 
@@ -75,6 +76,37 @@ def test_upright_strip_climbs_the_page_with_left_on_the_left():
     right, up = strip.transform * (cols, rows)
     np.testing.assert_allclose(strip.dem, (1000 + up) + 2 * (2000 - right), atol=0.01)      # going east, left is north
     np.testing.assert_allclose(strip.layers["same"], strip.dem)
+
+
+def hilly():
+    return grid(lambda x, y: 40 * np.sin(x / 300) + y / 20)
+
+
+def test_keep_takes_out_the_long_turn_and_leaves_the_small_bends():
+    turn = np.linspace(np.pi, 0, 1500)
+    out = 1200 + 40 * np.sin(14 * turn)                       # wanders 40 m to each side of a half circle
+    arch = np.column_stack([2000 + out * np.cos(turn), 1200 + out * np.sin(turn)])
+    strip = unroll_path(hilly(), TRANSFORM, arch, 200, smooth=20, keep=600)
+    ahead, aside = strip.path.T
+    assert abs(aside[-1] - aside[0]) < 1
+    assert ahead[-1] == pytest.approx(1200 * np.pi, rel=0.05)
+    middle = aside[len(aside) // 4:-len(aside) // 4]
+    assert 60 < np.ptp(middle) < 160                          # the circle alone would be hundreds
+    col, row = ~strip.transform * strip.path[5:-5].T
+    at = [ndimage.map_coordinates(np.nan_to_num(part), [row - 0.5, col - 0.5], order=1) for part in (strip.x, strip.y)]
+    off = np.abs(np.hypot(at[0] - 2000, at[1] - 1200) - 1200)
+    assert off.max() < 45                                     # the path on the strip is the path on the ground
+
+
+def test_keeping_every_bend_gives_the_land_as_it_lies():
+    strip = unroll_path(hilly(), TRANSFORM, winding(), 300, smooth=30, keep=np.inf)
+    inside = np.isfinite(strip.dem)
+    row, col = np.nonzero(inside)
+    laid = np.column_stack(strip.transform * (col + 0.5, row + 0.5))
+    ground = np.column_stack([strip.x[inside], strip.y[inside]])
+    some, others = np.random.default_rng(0).choice(len(row), (2, 500))
+    apart = [np.hypot(*(points[some] - points[others]).T) for points in (laid, ground)]
+    np.testing.assert_allclose(*apart, atol=15)
 
 
 def test_layers_come_along():
