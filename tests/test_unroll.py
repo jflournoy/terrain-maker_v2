@@ -109,6 +109,31 @@ def test_keeping_every_bend_gives_the_land_as_it_lies():
     np.testing.assert_allclose(*apart, atol=15)
 
 
+def test_land_beyond_the_ends_goes_straight_on():
+    dem, path = grid(lambda x, y: x + 2 * y), [(500, 2000), (3000, 2000)]
+    strip = unroll_path(dem, TRANSFORM, path, 300, beyond=200)
+    assert strip.dem.shape == (60, 250 + 2 * 20)
+    cols, rows = np.meshgrid(np.arange(290) + 0.5, np.arange(60) + 0.5)
+    along, across = strip.transform * (cols, rows)
+    np.testing.assert_allclose(strip.dem, (500 + along) + 2 * (2000 + across), atol=0.01)
+    np.testing.assert_allclose(strip.path[[0, -1]], [(5, 0), (2495, 0)], atol=0.01)
+
+
+def test_path_keeps_its_place_on_the_land_with_more_beyond_its_ends():
+    dem, path = hilly(), winding()
+    strip = unroll_path(dem, TRANSFORM, path, 400, keep=1500, beyond=300)
+    col, row = np.floor(~strip.transform * strip.path.T).astype(int)
+    away = np.hypot(strip.x[row, col] - np.interp(np.arange(len(col)) + .5, *_steps(path, 0)),
+                    strip.y[row, col] - np.interp(np.arange(len(col)) + .5, *_steps(path, 1)))
+    assert away.max() < 3 * CELL
+    assert np.isfinite(strip.dem[row, col]).all()
+
+
+def _steps(path, axis):
+    """The cells walked at each point of a path, and its x or y."""
+    return np.r_[0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))] / CELL, path[:, axis]
+
+
 def test_layers_come_along():
     dem = grid(lambda x, y: x)
     strip = unroll_path(dem, TRANSFORM, winding(), 200, layers={"twice": 2 * dem})

@@ -47,6 +47,7 @@ WALKS = {"nevada-fall": Walk(("Happy Isles", "Vernal Fall", "Nevada Fall"), 620,
          "half-dome": Walk(("Happy Isles", "Vernal Fall", "Half Dome"), 1_150, 900, 650, (10, 30))}
 FOLDER = DATA / "mist_trail"
 SMOOTH = 60.0                  # metres over which the trail's small wiggles are ignored
+BEYOND_M = 250                 # metres of land past each end of the trail
 WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
@@ -76,7 +77,7 @@ def main():
     walked = np.append(0, np.hypot(*np.diff(way, axis=0).T).cumsum())
     if not args.compose_only:
         ground, grid = elevation(BOX, args.cell, FOLDER / f"ground_{args.cell:g}m.tif")
-        strip = unroll_path(ground, grid.tf, way, walk.half_width, smooth=SMOOTH, keep=keep,
+        strip = unroll_path(ground, grid.tf, way, walk.half_width, smooth=SMOOTH, keep=keep, beyond=BEYOND_M,
                             layers=water(grid, UTM, BOX, FOLDER / "water")).upright()
         render(path, strip, args)
         render_inset(path.with_suffix(".inset.png"), ground, grid, way, walk.around, args)

@@ -48,7 +48,8 @@ class Unrolled(NamedTuple):
 
 
 def unroll_path(dem, transform: Affine, path, half_width: float, *, cell: Optional[float] = None,
-                smooth: float = 0.0, ease: float = 1.0, keep: float = 0.0, layers=None) -> Unrolled:
+                smooth: float = 0.0, ease: float = 1.0, keep: float = 0.0, beyond: float = 0.0,
+                layers=None) -> Unrolled:
     """Unroll the land along a path, ready for terrain_from_grid.
 
     Each cell is taken straight out from the path. Straight out from every small bend, the land beyond would be
@@ -69,26 +70,30 @@ def unroll_path(dem, transform: Affine, path, half_width: float, *, cell: Option
             is folded, which is logged.
         keep: Turns over up to about this distance are kept, in the CRS's units: 0 for a straight strip, and
             infinity for the land as it lies. The path's end is then straight ahead of its start.
+        beyond: How much land to show past each end, in the CRS's units, straight on from the path.
         layers: {name: array on dem's grid} to unroll as well, such as water.
 
     Returns:
         Unrolled. Pass its dem, transform and layers to terrain_from_grid, with the CRS of dem for its units.
 
     Raises:
-        ValueError: If the path has no length, leaves the elevation, half_width is not at least a cell, or keep is
-            negative.
+        ValueError: If the path has no length, leaves the elevation, half_width is not at least a cell, or keep or
+            beyond is negative.
     """
     cell = cell or abs(transform.a)
     if half_width < cell:
         raise ValueError(f"half_width {half_width} is less than a cell of {cell}")
     if keep < 0:
         raise ValueError(f"keep {keep} is negative")
-    course = _even_steps(np.asarray(path, float), cell)
+    if beyond < 0:
+        raise ValueError(f"beyond {beyond} is negative")
+    more = round(beyond / cell)
+    course = _straight_on(_even_steps(np.asarray(path, float), cell), more)
     across = half_width - cell * (np.arange(round(2 * half_width / cell)) + 0.5)
     spread = np.maximum(ease * np.abs(across), smooth) / cell
     x, y = _straight_out(course, across, spread)
-    laid = Affine(cell, 0, 0, 0, -cell, half_width)
-    on_strip = np.column_stack([cell * (np.arange(len(course)) + 0.5), np.zeros(len(course))])
+    laid = Affine(cell, 0, -more * cell, 0, -cell, half_width)
+    on_strip = np.column_stack([cell * (np.arange(len(course)) - more + 0.5), np.zeros(len(course))])
     if keep:
         on_strip = _one_way(_middle(course, smooth / cell), keep / cell)
         x, y, laid = _onto_grid(*_straight_out(on_strip, across, spread), x, y, cell, max(1, int(smooth / cell / 2)))
@@ -103,7 +108,7 @@ def unroll_path(dem, transform: Affine, path, half_width: float, *, cell: Option
     if np.isnan(taken(dem, *_middle(course, smooth / cell).T)).any():
         raise ValueError("The path goes where dem has no elevation")
     layers = {name: taken(layer, x, y) for name, layer in (layers or {}).items()}
-    return Unrolled(taken(dem, x, y), laid, layers, x, y, on_strip)
+    return Unrolled(taken(dem, x, y), laid, layers, x, y, on_strip[more:len(on_strip) - more])
 
 
 def _even_steps(path, step):
@@ -115,6 +120,16 @@ def _even_steps(path, step):
         raise ValueError(f"The path is {way[-1]:g} long, less than two cells")
     at = np.arange(step / 2, way[-1], step)
     return np.column_stack([np.interp(at, way, path[:, axis]) for axis in (0, 1)])
+
+
+def _straight_on(course, more):
+    """The course with so many steps more at each end, in the way that it goes over as many steps there."""
+    if not more:
+        return course
+    span, steps = min(more, len(course) - 1), np.arange(1, more + 1)[:, None]
+    before, after = (course[0] - course[span]) / span, (course[-1] - course[-1 - span]) / span
+    before, after = (way / np.linalg.norm(way) * np.linalg.norm(course[1] - course[0]) for way in (before, after))
+    return np.vstack([course[0] + before * steps[::-1], course, course[-1] + after * steps])
 
 
 def _straight_out(course, across, spread):
