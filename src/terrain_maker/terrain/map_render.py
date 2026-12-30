@@ -332,7 +332,8 @@ def terrain_from_grid(dem, transform, crs: str, color_func, layers=None, *, targ
     return terrain
 
 
-def solid_block(dem, transform, layers=None, *, depth: float, wall_cells: int = 9):
+def solid_block(dem, transform, layers=None, *, depth: float, wall_cells: int = 9,
+                smooth_cells: float = 2.5):
     """The ground as the top of a solid block: walls go down from its edge to one level base.
 
     The walls are part of the ground, a few cells wide, so they take its colors and light.
@@ -342,15 +343,17 @@ def solid_block(dem, transform, layers=None, *, depth: float, wall_cells: int = 
         depth: From the lowest ground to the base, in the heights' units.
         layers: {name: array on dem's grid}, carried along; a wall continues the layer at its top.
         wall_cells: Width of a wall seen from above. The rim is slightly rounded, for a clean edge.
+        smooth_cells: How far the outline is smoothed. More takes the ripples of the grid out of a wall that
+            runs almost along it, and rounds the corners.
 
     Returns:
         (dem, transform, layers) with room for the walls. The added layer "wall" is 1 on them and 0 on the ground.
     """
-    pad = wall_cells + 4
+    pad = wall_cells + 4 + round(smooth_cells)
     dem = np.pad(np.asarray(dem, dtype=float), pad, constant_values=np.nan)
     ground = np.isfinite(dem)
     beyond = ndimage.distance_transform_edt(~ground) - ndimage.distance_transform_edt(ground)
-    beyond = ndimage.gaussian_filter(beyond, 2.5)
+    beyond = ndimage.gaussian_filter(beyond, smooth_cells)
     nearest = tuple(ndimage.distance_transform_edt(~ground, return_distances=False, return_indices=True))
     top, base = dem[nearest], np.nanmin(dem) - depth
     down = np.clip(beyond / wall_cells, 0, 1) ** 2
