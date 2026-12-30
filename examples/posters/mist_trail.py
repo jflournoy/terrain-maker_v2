@@ -23,15 +23,19 @@ import numpy as np
 import shapely
 from matplotlib.colors import LinearSegmentedColormap, to_rgb
 from PIL import Image
+from rasterio import Affine
 from scipy.spatial import cKDTree
 
 from lake_country import Look, colors, mako, paint, water
 from poster_style import TODAY, Page, poster_parser, rocks_of, save_print
-from region import DATA, UTM, elevation, overture, utm
+from region import DATA, UTM, Grid, overture, utm
+from terrain_maker.terrain.elevation_tiles import raster_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, solid_block, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.unroll import unroll_path
 
+LIDAR = [f"https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_YosemiteNP_2019_D19/TIFF/"
+         f"USGS_1M_11_{square}_CA_YosemiteNP_2019_D19.tif" for square in ("x27y418", "x27y419")]
 BOX = (37.69, -119.60, 37.785, -119.48)
 PLACES = {"Happy Isles": (37.7325, -119.5580), "Vernal Fall": (37.7275, -119.5436),
           "Nevada Fall": (37.7248, -119.5325), "Little Yosemite\nValley": (37.7318, -119.5155),
@@ -69,11 +73,11 @@ GRANITE = LinearSegmentedColormap.from_list("granite", [
 LOOK = Look(GRANITE, (0, 1), .9, mako(.60, .30), to_rgb("#1d1b4b"), 1.2, (255, 205, 30))
 EDGE = to_rgb("#120f2e")
 PALE, NIGHT = "#fdf6e6", "#2a2450"        # names on dark land and on light
-CREDIT = "Terrain Tiles, Overture Maps."
+CREDIT = "Heights: USGS lidar, 2019. Overture Maps."
 
 
 def main():
-    parser = poster_parser(__doc__, __file__, width=3300, cell=4.0, samples=48)
+    parser = poster_parser(__doc__, __file__, width=3300, cell=1.25, samples=48)
     parser.add_argument("--to", choices=WALKS, default="half-dome")
     parser.add_argument("--keep", type=float, help="bends shorter than this many metres stay; 0 for quite straight")
     args = parser.parse_args()
@@ -83,7 +87,8 @@ def main():
     way = trail_through([PLACES[stop] for stop in walk.stops])
     walked = np.append(0, np.hypot(*np.diff(way, axis=0).T).cumsum())
     if not args.compose_only:
-        ground, grid = elevation(BOX, args.cell, FOLDER / f"ground_{args.cell:g}m.tif")
+        grid = grid_around(way, walk.half_width + BEYOND_M + 300, args.cell)
+        ground = raster_dem(LIDAR, *grid, UTM, path=FOLDER / f"lidar_{args.to}_{args.cell:g}m.tif").data
         course = river_beside(walk.river, way) if walk.river else way
         layers = water(grid, UTM, BOX, FOLDER / "water") | trail_cover(grid, way, WAY_M, EDGE_M)
         strip = unroll_path(ground, grid.tf, course, walk.half_width, smooth=SMOOTH, keep=keep, beyond=BEYOND_M,
@@ -100,6 +105,12 @@ def main():
     name_places(page, along, way)
     lay_inset(page, path.with_suffix(".inset.png"))
     save_print(page.finish(CREDIT), args.output_dir / f"mist_trail_{args.to}.png")
+
+
+def grid_around(way, margin, cell):
+    """The grid of the land within margin metres of a way, east, west, north and south."""
+    (left, bottom), (right, top) = way.min(axis=0) - margin, way.max(axis=0) + margin
+    return Grid(Affine(cell, 0, left, 0, -cell, top), (round((top - bottom) / cell), round((right - left) / cell)))
 
 
 def trail_through(stops):

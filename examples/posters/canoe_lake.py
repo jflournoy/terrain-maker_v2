@@ -15,7 +15,6 @@ The map is then framed around it, with a campsite sign at each night's camp.
 """
 
 import itertools
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -24,14 +23,13 @@ import shapely
 from PIL import Image
 from pyproj import Transformer
 from rasterio import Affine
-from rasterio.vrt import WarpedVRT
-from rasterio.warp import Resampling
 from scipy import ndimage
 from skimage.graph import route_through_array
 
 from lake_country import render_block, water
 from poster_style import TODAY, Page, poster_parser, rocks_of, save_print
 from region import DATA, Grid, overture
+from terrain_maker.terrain.elevation_tiles import raster_dem
 from terrain_maker.terrain.map_render import ViewImage, cut_out
 from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.rock_ages import NORTH_AMERICA
@@ -126,33 +124,7 @@ def portages():
 def lidar_ground(grid):
     """Heights of the bare ground in metres."""
     path = FOLDER / "ground_{0.c:.0f}_{0.f:.0f}_{0.a:g}m_{1[1]}x{1[0]}.tif".format(*grid)
-    if not path.exists():
-        ground = read_lidar(*grid)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with rasterio.open(path, "w", driver="GTiff", height=ground.shape[0], width=ground.shape[1], count=1,
-                           dtype="float32", crs=UTM, transform=grid.tf, compress="deflate") as dst:
-            dst.write(ground, 1)
-    with rasterio.open(path) as src:
-        return src.read(1)
-
-
-def read_lidar(tf, shape, side=500):
-    """The lidar on a UTM grid, read in squares of so many cells, many at a time."""
-    ground = np.empty(shape, np.float32)
-
-    def read(corner):
-        row, col = corner
-        part = ground[row:row + side, col:col + side]
-        with rasterio.open(f"/vsicurl/{LIDAR}") as src, WarpedVRT(
-                src, crs=UTM, transform=tf * Affine.translation(col, row), width=part.shape[1], height=part.shape[0],
-                resampling=Resampling.average, nodata=np.nan, dtype="float32") as warped:
-            part[:] = warped.read(1)
-
-    with ThreadPoolExecutor(16) as pool:
-        list(pool.map(read, itertools.product(range(0, shape[0], side), range(0, shape[1], side))))
-    if np.isnan(ground).any():
-        raise RuntimeError(f"The lidar has gaps here: {np.isnan(ground).mean():.1%} of the ground")
-    return ground
+    return raster_dem([LIDAR], *grid, UTM, path=path).data
 
 
 if __name__ == "__main__":
