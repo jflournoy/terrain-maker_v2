@@ -57,7 +57,8 @@ WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
 TILT = 26.0                    # degrees the camera leans over to the right
-LIGHT = dict(sun_elevation=60, sun_intensity=.062)      # high, so that no cliff shades the trail
+# A high sun keeps the cliffs' shadows short; a weak sky keeps them clear of haze.
+LIGHT = dict(sun_elevation=58, sun_intensity=.32, sky_strength=.10, material="matte")
 DEPTH_M = 120                  # of the block below its lowest ground
 INSET_INCHES, INSET_PX = 2.7, 1100      # width of the small map
 INSET_ROOM = 1.25                        # inches kept free for it under the block
@@ -183,7 +184,7 @@ def render_inset(path, ground, grid, way, around, args):
     grid = grid.window(rows, cols)
     terrain = land(ground[rows, cols], grid.tf, water(grid, UTM, BOX, FOLDER / "water"),
                    trail_cover(grid, way, INSET_WAY_M, INSET_EDGE_M))
-    render_overhead(terrain, path, INSET_PX, exaggeration=EXAGGERATION, samples=args.samples, sun_intensity=.12)
+    render_overhead(terrain, path, INSET_PX, exaggeration=EXAGGERATION, samples=args.samples, **LIGHT)
 
 
 def trail_cover(grid, way, wide, edge):
