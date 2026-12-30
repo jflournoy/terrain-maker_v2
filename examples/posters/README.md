@@ -36,6 +36,11 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 
 ![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
 
+[`mist_trail.py`](mist_trail.py) unrolls a walk, from Happy Isles to the top of Half Dome. `--keep` sets how much
+the trail still wanders: only its long, slow turns are taken out.
+
+![The Mist Trail](../../docs/images/posters/mist_trail.jpg)
+
 [`ecoregions.py`](ecoregions.py) lays the ecoregions that scientists drew, in white, over kinds of place that
 clustering found on its own: 186 of them in California, from 27 measures of climate, soil, terrain, plants and rock.
 The colors are all from the viridis family, one stretch of a scale for each family of places. `--state 1` makes the
