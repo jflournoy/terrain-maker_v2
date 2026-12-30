@@ -57,6 +57,7 @@ WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
 TILT = 26.0                    # degrees the camera leans over to the right
+LIGHT = dict(sun_elevation=60, sun_intensity=.062)      # high, so that no cliff shades the trail
 DEPTH_M = 120                  # of the block below its lowest ground
 INSET_INCHES, INSET_PX = 2.7, 1100      # width of the small map
 INSET_ROOM = 1.25                        # inches kept free for it under the block
@@ -171,7 +172,7 @@ def render(path, strip, args):
     lines = {name: wet.pop(name) for name in ("edge", "way")}
     terrain = land(dem, transform, *({name: layer * dry for name, layer in part.items()} for part in (wet, lines)))
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, tilt=TILT,
-                    samples=args.samples, sun_intensity=.12)
+                    samples=args.samples, **LIGHT)
 
 
 def render_inset(path, ground, grid, way, around, args):
