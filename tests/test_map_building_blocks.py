@@ -284,6 +284,49 @@ def test_render_overhead_fits_the_frame_and_follows_the_ground(tmp_path):
     assert np.allclose(again.xy(x, y), view.xy(x, y))
 
 
+@pytest.mark.parametrize("tilt", [30.0, -30.0])
+def test_a_tilted_overhead_view_shows_the_wall_on_its_side_with_north_up(tmp_path, tilt):
+    from terrain_maker.terrain.map_render import render_overhead, solid_block, terrain_from_grid
+
+    dem, tf, layers = solid_block(np.full((60, 40), 900.0), Affine(100, 0, 5e5, 0, -100, 3.6e6), {}, depth=2000.0)
+
+    def painted(z, wall):
+        return np.where(np.nan_to_num(wall)[..., None] > .5, [255, 0, 0], [0, 0, 255]).astype(np.uint8)
+
+    terrain = terrain_from_grid(dem, tf, "EPSG:32611", painted, layers, target_vertices=2 * dem.size)
+    path = tmp_path / "tilted.png"
+    view = render_overhead(terrain, path, 200, exaggeration=1.0, samples=4, tilt=tilt)
+
+    x, y = tf * (dem.shape[1] / 2, dem.shape[0] / 2)
+    rgb = np.asarray(Image.open(path).convert("RGB")).astype(int)
+    center, north, east = view.xy(x, y), view.xy(x, y + 1000), view.xy(x + 1000, y)
+    assert north[1] < center[1] - 5 and abs(north[0] - center[0]) < 1
+    assert east[0] > center[0] + 5 and abs(east[1] - center[1]) < 1
+    red = rgb[..., 0] > rgb[..., 2] + 30
+    wall = np.nonzero(red[round(center[1])])[0]
+    near_side = (wall - center[0]) * tilt > 0
+    assert near_side.sum() > 30
+    assert (~near_side).sum() <= 5      # only the rounded rim
+
+
+def test_a_solid_block_stands_on_a_level_base_and_leaves_the_ground_alone():
+    from terrain_maker.terrain.map_render import solid_block
+
+    ground = np.add.outer(np.arange(40.0), np.arange(30.0)) + 100
+    ground[:10, :10] = np.nan
+    tf = Affine(10, 0, 0, 0, -10, 0)
+    dem, moved, layers = solid_block(ground, tf, {"river": ground}, depth=50.0)
+
+    col, row = (round(v) for v in ~moved * (tf * (20, 25)))
+    inner = np.s_[row - 8:row + 8, col - 5:col + 5]
+    np.testing.assert_allclose(dem[inner], ground[17:33, 15:25])
+    np.testing.assert_allclose(layers["river"][inner], ground[17:33, 15:25])
+    assert layers["wall"][inner].max() == 0
+    assert np.nanmin(dem) == pytest.approx(np.nanmin(ground) - 50)
+    foot = np.isfinite(dem) & (np.pad(np.isnan(dem), 1, constant_values=True)[2:, 1:-1])
+    np.testing.assert_allclose(dem[foot], np.nanmin(dem))
+
+
 def test_clear_parts_of_a_terrain_glow_in_the_dark(tmp_path):
     from PIL import Image
 

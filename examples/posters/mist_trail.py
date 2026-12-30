@@ -3,7 +3,8 @@
 The Mist Trail partly unrolled: from Happy Isles past Vernal and Nevada Falls to the top of Half Dome, up the page.
 
 The long turn around Half Dome is taken out and the small bends stay. The land beside the trail comes along, so the
-walker's left is always on the left.
+walker's left is always on the left. It is cut out as a solid block, seen from a little to the right, and its wall
+shows how far the land stands above the valley floor.
 
     python examples/posters/mist_trail.py
     python examples/posters/mist_trail.py --width 900 --cell 12 --samples 12      # a draft
@@ -21,7 +22,7 @@ from PIL import Image
 from lake_country import Look, colors, mako, paint, water
 from poster_style import TODAY, Page, poster_parser, rocks_of, save_print
 from region import DATA, UTM, Grid, elevation, overture, utm
-from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, terrain_from_grid
+from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, solid_block, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.unroll import unroll_path
 
@@ -34,6 +35,8 @@ SMOOTH = 60.0                  # metres over which the trail's small wiggles are
 WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
+TILT = 26.0                    # degrees the camera leans over to the right
+DEPTH_M = 120                  # of the block below its lowest ground
 INCHES = (10, 30)
 GRANITE = LinearSegmentedColormap.from_list("granite", [
     "#1d1b4b", "#453781", "#8c4a86", "#cf6f72", "#f2ab74", "#fdeac0"])
@@ -93,18 +96,20 @@ def name_places(page, along, way, walked):
 
 
 def render(path, strip, args):
-    grid = Grid(strip.transform, strip.dem.shape)
-    cover = strip.layers | {"edge": grid.lines([strip.path], EDGE_M), "way": grid.lines([strip.path], WAY_M)}
+    dem, transform, wet = solid_block(strip.dem, strip.transform, strip.layers, depth=DEPTH_M)
+    wall, grid = wet.pop("wall"), Grid(transform, dem.shape)
+    cover = {name: layer * (1 - wall) for name, layer in wet.items()}
+    cover |= {name: grid.lines([strip.path], wide) * (1 - wall) for name, wide in (("edge", EDGE_M), ("way", WAY_M))}
 
     def painted(z, *layers):
-        *wet, edge, way = layers
-        rgb = paint(colors(LOOK, z, **dict(zip(strip.layers, wet))) / 255, .85 * edge, EDGE)
+        *water, edge, way = layers
+        rgb = paint(colors(LOOK, z, **dict(zip(wet, water))) / 255, .85 * edge, EDGE)
         return (255 * paint(rgb, way, np.array(LOOK.way) / 255)).astype(np.uint8)
 
-    terrain = terrain_from_grid(strip.dem, strip.transform, UTM, painted, cover,
-                                target_vertices=int(1.05 * strip.dem.size))
-    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, samples=args.samples,
-                    sun_intensity=.12)
+    terrain = terrain_from_grid(dem, transform, UTM, painted, cover,
+                                target_vertices=int(1.05 * dem.size))
+    render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, tilt=TILT,
+                    samples=args.samples, sun_intensity=.12)
 
 
 if __name__ == "__main__":

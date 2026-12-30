@@ -16,6 +16,7 @@ from typing import Optional
 import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Quaternion
 from PIL import Image
 from pyproj import Transformer
 from rasterio import Affine
@@ -331,6 +332,33 @@ def terrain_from_grid(dem, transform, crs: str, color_func, layers=None, *, targ
     return terrain
 
 
+def solid_block(dem, transform, layers=None, *, depth: float, wall_cells: int = 9):
+    """The ground as the top of a solid block: walls go down from its edge to one level base.
+
+    The walls are part of the ground, a few cells wide, so they take its colors and light.
+
+    Args:
+        dem: Heights, NaN where there is no ground.
+        depth: From the lowest ground to the base, in the heights' units.
+        layers: {name: array on dem's grid}, carried along; a wall continues the layer at its top.
+        wall_cells: Width of a wall seen from above. The rim is slightly rounded, for a clean edge.
+
+    Returns:
+        (dem, transform, layers) with room for the walls. The added layer "wall" is 1 on them and 0 on the ground.
+    """
+    pad = wall_cells + 4
+    dem = np.pad(np.asarray(dem, dtype=float), pad, constant_values=np.nan)
+    ground = np.isfinite(dem)
+    beyond = ndimage.distance_transform_edt(~ground) - ndimage.distance_transform_edt(ground)
+    beyond = ndimage.gaussian_filter(beyond, 2.5)
+    nearest = tuple(ndimage.distance_transform_edt(~ground, return_distances=False, return_indices=True))
+    top, base = dem[nearest], np.nanmin(dem) - depth
+    down = np.clip(beyond / wall_cells, 0, 1) ** 2
+    solid = np.where(beyond <= wall_cells + 1, top + (base - top) * down, np.nan)
+    layers = {name: np.pad(layer, pad)[nearest] for name, layer in (layers or {}).items()}
+    return solid, transform * Affine.translation(-pad, -pad), layers | {"wall": np.clip(beyond, 0, 1)}
+
+
 def _height_scale(terrain, exaggeration, scale_factor):
     """The height_scale that draws heights exaggeration times as large as distances."""
     elevation_scale = getattr(terrain, "elevation_scale", None)
@@ -381,7 +409,7 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
 
 
 def render_perspective(terrain, path, width: int, height: int, *, look_at, heading: float = 0.0,
-                       pitch: float = 35.0, distance: float, focal_length: float = 50.0,
+                       pitch: float = 35.0, roll: float = 0.0, distance: float, focal_length: float = 50.0,
                        scale_factor: float = 100.0, height_scale: float = 10.0,
                        exaggeration: Optional[float] = None,
                        sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
@@ -397,6 +425,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
         look_at: (x, y) in the terrain's CRS, at height 0, that lands in the image center.
         heading: Compass direction the camera faces, in degrees (90 looks east).
         pitch: Degrees the camera looks below the horizon.
+        roll: Degrees the camera is turned clockwise about its line of sight.
         distance: From the camera to look_at, in CRS units (usually metres).
         Other arguments are as in render_map.
 
@@ -417,7 +446,8 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     scale = np.linalg.norm(facing)
     facing = facing / scale * np.cos(p) - np.array([0, 0, np.sin(p)])
     eye = target - facing * distance * scale
-    camera = setup_camera(look_rotation(eye, target).to_euler(), eye, 1.0, focal_length=focal_length)
+    turn = Quaternion((0, 0, 1), -np.radians(roll))
+    camera = setup_camera((look_rotation(eye, target) @ turn).to_euler(), eye, 1.0, focal_length=focal_length)
     _light_and_render(path, width, height, samples, use_gpu, sun_elevation, sun_azimuth,
                       sun_intensity, sky_strength)
     bpy.context.view_layer.update()
@@ -430,7 +460,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
 
 
 def render_overhead(terrain, path, width: int, *, exaggeration: float, distance: float = 1.5,
-                    padding: float = 1.01, **options) -> OverheadImage:
+                    tilt: float = 0.0, padding: float = 1.01, **options) -> OverheadImage:
     """Render a terrain from a camera straight above its middle, so that high ground leans outward.
 
     The image is as tall as the terrain needs, with what leans past its edges. Nothing is drawn behind the
@@ -444,6 +474,8 @@ def render_overhead(terrain, path, width: int, *, exaggeration: float, distance:
         exaggeration: How much taller than true to draw the heights.
         distance: From the camera to height 0, in lengths of the terrain's longer side. The nearer, the more
             the heights lean.
+        tilt: Degrees the camera leans over to the right of the terrain, or to the left if negative, with north
+            still up the page. A solid_block then shows the wall on that side.
         padding: Frame size relative to the terrain.
         options: Others of render_perspective, such as samples and the light.
     """
@@ -451,14 +483,20 @@ def render_overhead(terrain, path, width: int, *, exaggeration: float, distance:
     dem, transform = (terrain.data_layers["dem"][f"transformed_{part}"] for part in ("data", "transform"))
     rows, cols = np.nonzero(np.isfinite(dem))
     x, y = transform * (cols + 0.5, rows + 0.5)
-    middle = (x.min() + x.max()) / 2, (y.min() + y.max()) / 2
+    z = dem[rows, cols] * exaggeration / terrain.elevation_scale
+    lean = np.radians(tilt)
+    # The point at height 0 behind the middle of the terrain
+    look_at = (x.min() + x.max() - np.tan(lean) * (z.min() + z.max())) / 2, (y.min() + y.max()) / 2
+    x, y = x - look_at[0], y - look_at[1]
     away = distance * max(np.ptp(x), np.ptp(y))
-    ahead = away - dem[rows, cols] * exaggeration / terrain.elevation_scale
+    ahead = away - x * np.sin(lean) - z * np.cos(lean)
     if ahead.min() <= 0:
         raise ValueError(f"The camera, {away:.0f} up, is not above the highest ground; use more distance")
-    across, down = (padding * np.max(np.abs(at - center) / ahead) for at, center in zip((x, y), middle))
+    across, down = (padding * np.max(np.abs(at) / ahead) for at in (x * np.cos(lean) - z * np.sin(lean), y))
     height = round(width * down / across)
-    view = render_perspective(terrain, path, width, height, look_at=middle, pitch=STRAIGHT_DOWN, distance=away,
+    side = np.sign(tilt)
+    view = render_perspective(terrain, path, width, height, look_at=look_at, heading=-90 * side, roll=90 * side,
+                              pitch=min(90 - abs(tilt), STRAIGHT_DOWN), distance=away,
                               focal_length=SENSOR_MM / 2 / max(across, down), exaggeration=exaggeration, **options)
     known = ndimage.distance_transform_edt(np.isnan(dem), return_distances=False, return_indices=True)
     image = OverheadImage(view.matrix, view.crs, view.size, dem[tuple(known)], transform)
