@@ -56,46 +56,55 @@ CENTER = .2                                  # where "least" is on a spoke, so t
 
 def make(args):
     path = args.output_dir / "ecoregions_san_diego_render.png"
-    grid, rows, cols = window(CELL)
     coarse, *_ = window(COARSE)
     groups, regions, dry = coarse_map()
     colors = shades(FAMILIES, SCALES)
     if not args.compose_only:
-        numbers = list(colors)
-        around = filled(np.where(dry, groups, np.nan).astype(float), np.ones(dry.shape, bool))
-        x, y = grid.centers()
-        at = np.stack([(coarse.tf.f - y) / COARSE - .5, (x - coarse.tf.c) / COARSE - .5]).astype(np.float32)
-        everywhere = np.s_[:, :]
-        found = soft_majority(((everywhere, ndimage.map_coordinates(
-            ndimage.gaussian_filter((around == group).astype(np.float32), .8), at, order=1, mode="nearest"))
-            for group in numbers), grid.shape)
-        rgb = np.array([colors[group] for group in numbers])[found]
-        sea, lakes = (grid.burn(shapes) for shapes in waters())
-        rgb[(ecoregions(grid, UTM)[0] == 0) & ~sea & ~north_of_border(x, y)] = ABROAD
-        floor, floor_tf, _ = seafloor(BBOX, CELL, FOLDER / "seafloor" / f"{CELL:g}m.tif")
-        if not floor_tf.translation(cols.start, rows.start).almost_equals(~floor_tf * grid.tf):
-            raise RuntimeError("The seafloor lies on another grid than the map")
-        floor = np.minimum(floor[rows, cols], 0)
-        middle = toward_middle(lakes, WIDE_LAKE_M / CELL)[lakes]
-        rgb[lakes] = colormaps["mako"](np.interp(middle, (0, 1), LAKE_MAKO))[:, :3]
-        rgb[sea] = colormaps["mako"](np.interp(-floor[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
-        to_map = Transformer.from_crs(CRS, UTM, always_xy=True).transform
-        box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
-        lines = [shapely.transform(shapely.intersection(shape, box), lambda xy: np.column_stack(to_map(*xy.T)))
-                 for shape in borders()]
-        rgb = lay_borders(rgb, grid, lines, BOLDER * grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN))
-        heights = elevation(BBOX, CELL, FOLDER / f"dem_{CELL:g}m.tif", zoom=12)[0][rows, cols]
-        relief = np.where(sea, sea_relief(floor), np.maximum(flat(heights, lakes), 0))
-        render(path, relief, grid.tf, UTM, rgb, args.width, args.samples,
-               exaggeration=EXAGGERATION, sun_elevation=42, sun_intensity=.10, sky_strength=.19)
+        render_map(path, groups, dry, coarse, colors, args)
     page, view = lay_map(path)
     table = describe(groups, regions, dry, coarse)
     y = page.bottom + page.inch(.42)
     mark_regions(page, view, coarse, table)
     draw_regions(page, y, table, colors)
     draw_charts(page, page.left + page.inch(10.95), y, colors)
-    draw_squares(page, groups, dry, coarse, colors)
+    kept, tf = kept_groups()
+    places, squares = likeness("san_diego")
+    rows, cols = (at[squares] for at in np.nonzero(kept >= 0))
+    at = Transformer.from_crs(CRS, UTM, always_xy=True).transform(*(tf * (cols + .5, rows + .5)))
+    draw_squares(page, places, at, groups, dry, coarse, colors, "Every square kilometer,\nnear those most like it")
     save_print(page.finish(CREDIT), args.output_dir / "ecoregions_san_diego.png")
+
+
+def render_map(path, groups, dry, coarse, colors, args):
+    """The land in the colors of its groups, which lie on the coarse grid, with the water and the borders."""
+    grid, rows, cols = window(CELL)
+    numbers = list(colors)
+    around = filled(np.where(dry, groups, np.nan).astype(float), np.ones(dry.shape, bool))
+    x, y = grid.centers()
+    at = np.stack([(coarse.tf.f - y) / coarse.cell - .5, (x - coarse.tf.c) / coarse.cell - .5]).astype(np.float32)
+    everywhere = np.s_[:, :]
+    found = soft_majority(((everywhere, ndimage.map_coordinates(
+        ndimage.gaussian_filter((around == group).astype(np.float32), .8), at, order=1, mode="nearest"))
+        for group in numbers), grid.shape)
+    rgb = np.array([colors[group] for group in numbers])[found]
+    sea, lakes = (grid.burn(shapes) for shapes in waters())
+    rgb[(ecoregions(grid, UTM)[0] == 0) & ~sea & ~north_of_border(x, y)] = ABROAD
+    floor, floor_tf, _ = seafloor(BBOX, CELL, FOLDER / "seafloor" / f"{CELL:g}m.tif")
+    if not floor_tf.translation(cols.start, rows.start).almost_equals(~floor_tf * grid.tf):
+        raise RuntimeError("The seafloor lies on another grid than the map")
+    floor = np.minimum(floor[rows, cols], 0)
+    middle = toward_middle(lakes, WIDE_LAKE_M / CELL)[lakes]
+    rgb[lakes] = colormaps["mako"](np.interp(middle, (0, 1), LAKE_MAKO))[:, :3]
+    rgb[sea] = colormaps["mako"](np.interp(-floor[sea], SEA_DEPTHS_M, SEA_MAKO))[:, :3]
+    to_map = Transformer.from_crs(CRS, UTM, always_xy=True).transform
+    box = shapely.box(130000, -640000, 420000, -440000)              # around VIEW, in CRS
+    lines = [shapely.transform(shapely.intersection(shape, box), lambda xy: np.column_stack(to_map(*xy.T)))
+             for shape in borders()]
+    rgb = lay_borders(rgb, grid, lines, BOLDER * grid.shape[1] * grid.cell / (INCHES[0] - 2 * Page.MARGIN))
+    heights = elevation(BBOX, CELL, FOLDER / f"dem_{CELL:g}m.tif", zoom=12)[0][rows, cols]
+    relief = np.where(sea, sea_relief(floor), np.maximum(flat(heights, lakes), 0))
+    render(path, relief, grid.tf, UTM, rgb, args.width, args.samples,
+           exaggeration=EXAGGERATION, sun_elevation=42, sun_intensity=.10, sky_strength=.19)
 
 
 def sea_relief(floor):
@@ -235,12 +244,11 @@ def lay_map(path):
     return Page(INCHES, picture, "Ecoregions", SAN_DIEGO, None, below=below, corner=corner, rocks=rocks_of(VIEW)), view
 
 
-def draw_squares(page, groups, dry, grid, colors):
-    """The square kilometres of the map as dots, like ones together, on a corner cut out of the ocean."""
-    kept, tf = kept_groups()
-    places, squares = likeness("san_diego")
-    rows, cols = (at[squares] for at in np.nonzero(kept >= 0))
-    at = Transformer.from_crs(CRS, UTM, always_xy=True).transform(*(tf * (cols + .5, rows + .5)))
+def draw_squares(page, places, at, groups, dry, grid, colors, words):
+    """The square kilometres of the map as dots, like ones together, on a corner cut out of the ocean.
+
+    places is where each dot goes, at the UTM x and y of the square it stands for, and words the heading.
+    """
     down, across, inside = grid.locate(*at)
     if not inside.all() or not dry[down, across].all():
         raise ValueError("The squares that UMAP laid out are not those of the map; see kinds_of_place.py")
@@ -248,7 +256,7 @@ def draw_squares(page, groups, dry, grid, colors):
     wide, tall, inch = *CORNER, page.inch
     x, y = page.left, page.bottom - inch(tall)
     page.draw.rectangle([x, y, x + inch(wide), page.bottom], fill=PAPER)
-    heading(page, x, y + inch(.16), "Every square kilometer,\nnear those most like it", .22)
+    heading(page, x, y + inch(.16), words, .22)
     draw_likeness(page, x, page.bottom - inch(wide - .12), wide - .12, places, inks, .017)
 
 

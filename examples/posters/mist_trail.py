@@ -1,17 +1,20 @@
 #!/usr/bin/env python
 """
-The Mist Trail partly unrolled: from Happy Isles past Vernal and Nevada Falls to the top of Half Dome, up the page.
+The Mist Trail partly unrolled, up the page: from Happy Isles past Vernal Fall to the top of Nevada Fall, or on to the
+top of Half Dome.
 
-The long turn around Half Dome is taken out and the small bends stay. The land beside the trail comes along, so the
-walker's left is always on the left. It is cut out as a solid block, seen from a little to the right, and its wall
-shows how far the land stands above the valley floor. A small map has the trail as it really runs.
+The long turns, such as the one around Half Dome, are taken out and the small bends stay. The land beside the trail
+comes along, so the walker's left is always on the left. It is cut out as a solid block, seen from a little to the
+right, and its wall shows how far the land stands above the valley floor. A small map has the trail as it really runs.
 
     python examples/posters/mist_trail.py
+    python examples/posters/mist_trail.py --to nevada-fall
     python examples/posters/mist_trail.py --width 900 --cell 12 --samples 12      # a draft
     python examples/posters/mist_trail.py --keep 0                               # quite straight
 """
 
 from itertools import pairwise
+from typing import NamedTuple
 
 import networkx as nx
 import numpy as np
@@ -27,21 +30,32 @@ from terrain_maker.terrain.overture import project_shapes
 from terrain_maker.terrain.unroll import unroll_path
 
 BOX = (37.69, -119.60, 37.785, -119.48)
-STOPS = {"Happy Isles": (37.7325, -119.5580), "Vernal Fall": (37.7275, -119.5436), "Half Dome": (37.7461, -119.5331)}
-NAMES = STOPS | {"Nevada Fall": (37.7248, -119.5325), "Little Yosemite\nValley": (37.7318, -119.5155)}
+PLACES = {"Happy Isles": (37.7325, -119.5580), "Vernal Fall": (37.7275, -119.5436),
+          "Nevada Fall": (37.7248, -119.5325), "Little Yosemite\nValley": (37.7318, -119.5155),
+          "Half Dome": (37.7461, -119.5331)}
+
+
+class Walk(NamedTuple):
+    stops: tuple
+    half_width: float        # metres of land on each side
+    keep: float              # as in unroll_path
+    around: float            # metres of land around the trail on the small map
+    inches: tuple
+
+
+WALKS = {"nevada-fall": Walk(("Happy Isles", "Vernal Fall", "Nevada Fall"), 620, 700, 500, (12, 24)),
+         "half-dome": Walk(("Happy Isles", "Vernal Fall", "Half Dome"), 1_150, 900, 650, (10, 30))}
 FOLDER = DATA / "mist_trail"
-HALF_WIDTH = 1_150             # metres of land on each side
 SMOOTH = 60.0                  # metres over which the trail's small wiggles are ignored
 WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
 TILT = 26.0                    # degrees the camera leans over to the right
 DEPTH_M = 120                  # of the block below its lowest ground
-INCHES = (10, 30)
 INSET_INCHES, INSET_PX = 2.7, 1100      # width of the small map
 INSET_ROOM = 1.25                        # inches kept free for it under the block
-AROUND_M = 650                           # of land around the trail on it
 INSET_WAY_M, INSET_EDGE_M = 60, 120
+BESIDE_M = 300                 # places farther than this from the trail get no name
 GRANITE = LinearSegmentedColormap.from_list("granite", [
     "#1d1b4b", "#453781", "#8c4a86", "#cf6f72", "#f2ab74", "#fdeac0"])
 LOOK = Look(GRANITE, (0, 1), .9, mako(.60, .30), to_rgb("#1d1b4b"), 1.2, (255, 205, 30))
@@ -51,26 +65,31 @@ CREDIT = "Terrain Tiles, Overture Maps."
 
 
 def main():
-    args = poster_parser(__doc__, __file__, width=3300, cell=4.0, samples=48, keep=900.0).parse_args()
-    path = args.output_dir / "render.png"
-    way = trail_through(STOPS.values())
+    parser = poster_parser(__doc__, __file__, width=3300, cell=4.0, samples=48)
+    parser.add_argument("--to", choices=WALKS, default="half-dome")
+    parser.add_argument("--keep", type=float, help="bends shorter than this many metres stay; 0 for quite straight")
+    args = parser.parse_args()
+    walk = WALKS[args.to]
+    keep = walk.keep if args.keep is None else args.keep
+    path = args.output_dir / f"{args.to}.png"
+    way = trail_through([PLACES[stop] for stop in walk.stops])
     walked = np.append(0, np.hypot(*np.diff(way, axis=0).T).cumsum())
     if not args.compose_only:
         ground, grid = elevation(BOX, args.cell, FOLDER / f"ground_{args.cell:g}m.tif")
-        strip = unroll_path(ground, grid.tf, way, HALF_WIDTH, smooth=SMOOTH, keep=args.keep,
+        strip = unroll_path(ground, grid.tf, way, walk.half_width, smooth=SMOOTH, keep=keep,
                             layers=water(grid, UTM, BOX, FOLDER / "water")).upright()
         render(path, strip, args)
-        render_inset(path.with_name("inset.png"), ground, grid, way, args)
+        render_inset(path.with_suffix(".inset.png"), ground, grid, way, walk.around, args)
         np.save(path.with_suffix(".way.npy"), strip.path)
     picture, corner = cut_out(Image.open(path))
-    page = Page(INCHES, picture, "The Mist Trail", STOPS["Happy Isles"], TODAY,
-                f"to Half Dome, {walked[-1] / 1609.344:.1f} miles, {'partly ' if args.keep else ''}unrolled",
+    page = Page(walk.inches, picture, "The Mist Trail", PLACES["Happy Isles"], TODAY,
+                f"to {walk.stops[-1]}, {walked[-1] / 1609.344:.1f} miles, {'partly ' if keep else ''}unrolled",
                 below=INSET_ROOM, corner=corner, rocks=rocks_of(BOX))
     view = OverheadImage.load(path.with_suffix(".overhead.npz"))
     along = view.xy(*np.load(path.with_suffix(".way.npy")).T) + page.origin
     name_places(page, along, way, walked / walked[-1])
-    lay_inset(page, path.with_name("inset.png"))
-    save_print(page.finish(CREDIT), args.output_dir / "mist_trail.png")
+    lay_inset(page, path.with_suffix(".inset.png"))
+    save_print(page.finish(CREDIT), args.output_dir / f"mist_trail_{args.to}.png")
 
 
 def trail_through(stops):
@@ -88,13 +107,16 @@ def trail_through(stops):
 
 
 def name_places(page, along, way, walked):
-    """The name of each place on the land, just left of where the trail comes nearest to it.
+    """The name of each place that the trail passes, just left of where the trail comes nearest to it.
 
     along is the trail in pixels of the page, in even steps, and walked the share of it before each point of way.
     """
     face, gap = page.type(.15), page.inch(.16)
-    for name, place in NAMES.items():
-        share = walked[np.argmin(np.hypot(*(way - utm(*place)).T))]
+    for name, place in PLACES.items():
+        away = np.hypot(*(way - utm(*place)).T)
+        if away.min() > BESIDE_M:
+            continue
+        share = walked[away.argmin()]
         x, y = along[round(max(share, .015) * (len(along) - 1))] - (gap, 0)
         box = [round(v) for v in page.draw.textbbox((x, y), name, font=face, anchor="rm", align="right")]
         dark = np.asarray(page.image.crop(box).convert("L")).mean() < 150
@@ -118,10 +140,10 @@ def render(path, strip, args):
                     samples=args.samples, sun_intensity=.12)
 
 
-def render_inset(path, ground, grid, way, args):
+def render_inset(path, ground, grid, way, around, args):
     """The land that the trail runs through, north up."""
     row, col, _ = grid.locate(*way.T)
-    around = round(AROUND_M / grid.cell)
+    around = round(around / grid.cell)
     rows, cols = (slice(at.min() - around, at.max() + around) for at in (row, col))
     grid = grid.window(rows, cols)
     terrain = land(ground[rows, cols], grid.tf, water(grid, UTM, BOX, FOLDER / "water"),

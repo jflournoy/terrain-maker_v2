@@ -36,9 +36,9 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 
 ![The Warm Coast](../../docs/images/posters/warm_coast.jpg)
 
-[`mist_trail.py`](mist_trail.py) unrolls a walk, from Happy Isles to the top of Half Dome. `--keep` sets how much
-the trail still wanders: only its long, slow turns are taken out. The land is cut out as a solid block and
-seen from a little to the right, so that its wall shows the height.
+[`mist_trail.py`](mist_trail.py) unrolls a walk, from Happy Isles to the top of Half Dome, or to Nevada Fall with
+`--to nevada-fall`. `--keep` sets how much the trail still wanders: only its long, slow turns are taken out. The land
+is cut out as a solid block and seen from a little to the right, so that its wall shows the height.
 
 ![The Mist Trail](../../docs/images/posters/mist_trail.jpg)
 
