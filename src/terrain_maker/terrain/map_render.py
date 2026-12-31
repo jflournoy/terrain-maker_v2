@@ -468,9 +468,10 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     Args:
         terrain: Terrain with its transforms applied and color mapping set.
         path: PNG to write. The ViewImage is saved beside it as <name>.view.json.
-        look_at: (x, y) in the terrain's CRS, at height 0, that lands in the image center.
+        look_at: (x, y) in the terrain's CRS, at height 0, that lands in the image center. Or (x, y, height), with
+            the height as drawn: exaggerated, and in CRS units.
         heading: Compass direction the camera faces, in degrees (90 looks east).
-        pitch: Degrees the camera looks below the horizon.
+        pitch: Degrees the camera looks below the horizon; negative to look up at a height.
         roll: Degrees the camera is turned clockwise about its line of sight.
         distance: From the camera to look_at, in CRS units (usually metres).
         water: Clear water to lay over the ground, from fill_river; for terrains made by terrain_from_grid.
@@ -490,11 +491,12 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     world = _world_from_map(terrain, mesh)
     if water is not None:
         lay_water(water, world, terrain.elevation_scale)
-    target = (world @ [*look_at, 0, 1])[:3]
+    x, y, *drawn_height = look_at
     h, p = np.radians([heading, pitch])
     facing = world[:3, :2] @ [np.sin(h), np.cos(h)]
     scale = np.linalg.norm(facing)
     facing = facing / scale * np.cos(p) - np.array([0, 0, np.sin(p)])
+    target = (world @ [x, y, 0, 1])[:3] + [0, 0, sum(drawn_height) * scale]
     eye = target - facing * distance * scale
     turn = Quaternion((0, 0, 1), -np.radians(roll))
     camera = setup_camera((look_rotation(eye, target) @ turn).to_euler(), eye, 1.0, focal_length=focal_length)

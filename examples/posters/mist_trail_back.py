@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 """
-The Mist Trail seen along its length: from over the top of Nevada Fall, down past Vernal Fall to Happy Isles and Yosemite Valley.
+The Mist Trail seen along its length: from over Nevada Fall down to Yosemite Valley, or up from the valley floor.
 
 The ground that hides the trail is see-through there. Or the trail is partly unrolled, to run straight down the picture.
 
     python examples/posters/mist_trail_back.py
     python examples/posters/mist_trail_back.py --unrolled --solid
-    python examples/posters/mist_trail_back.py --unrolled --solid --up            # from Happy Isles instead
+    python examples/posters/mist_trail_back.py --unrolled --up                    # from Happy Isles instead
     python examples/posters/mist_trail_back.py --measure heart.csv                # as in mist_trail.py
     python examples/posters/mist_trail_back.py --width 1000 --cell 8 --samples 8  # a draft
 """
@@ -51,7 +51,7 @@ class View(NamedTuple):
 
 ACROSS = View(1100, 620, "Vernal Fall", 26, 1.05, 128)
 UNROLLED = View(1300, 1700, "Happy Isles", 24, 1.1, 128)
-UP = View(2100, 1500, "Vernal Fall", 25, 1.1, 150)                 # along the unrolled trail from its start
+UP = View(1300, 350, "Nevada Fall", 22, 1.1, 150)                  # along the unrolled trail from its start
 
 
 class Camera(NamedTuple):
@@ -145,11 +145,8 @@ def height_at(ground, grid, point):
 def camera_from(eye, aim):
     """The camera at one point that faces another; both are x, y and height as drawn."""
     ahead = np.subtract(aim, eye)
-    flat = np.hypot(*ahead[:2])
-    pitch = np.arctan2(-ahead[2], flat)
-    reach = eye[2] / np.sin(pitch)                     # along the line of sight to height 0
-    look_at = np.add(eye[:2], ahead[:2] / flat * reach * np.cos(pitch))
-    return Camera(tuple(look_at), np.degrees(np.arctan2(ahead[0], ahead[1])), np.degrees(pitch), reach)
+    heading, distance = np.degrees(np.arctan2(ahead[0], ahead[1])), np.linalg.norm(ahead)
+    return Camera(tuple(aim), heading, -np.degrees(np.arcsin(ahead[2] / distance)), distance)
 
 
 def render(path, scene, args):

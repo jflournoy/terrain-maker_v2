@@ -352,6 +352,17 @@ def test_clear_parts_of_a_terrain_glow_in_the_dark(tmp_path):
     assert on_line > beside + 80
 
 
+def test_the_camera_can_look_up_at_a_height(tmp_path):
+    from terrain_maker.terrain.map_render import render_perspective, terrain_from_grid
+
+    tf, dem = Affine(10, 0, 480000, 0, -10, 3650000), np.zeros((80, 80), np.float32)
+    dem[20:24] = 200
+    terrain = terrain_from_grid(dem, tf, UTM, lambda z: np.full((*z.shape, 3), 200, np.uint8), target_vertices=dem.size)
+    view = render_perspective(terrain, tmp_path / "up.png", 320, 240, look_at=(480400, 3649780, 400), heading=0,
+                              pitch=-10, distance=900, exaggeration=2.0, samples=1)
+    np.testing.assert_allclose(view.xyz(480400, 3649780, 200 * terrain.elevation_scale), (160, 120), atol=.5)
+
+
 def test_only_the_ridge_before_a_hidden_line_is_see_through(tmp_path):
     from terrain_maker.terrain.map_render import in_front_of, render_perspective, terrain_from_grid
 
