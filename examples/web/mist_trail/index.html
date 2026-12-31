@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Mist Trail in 3D</title>
+<meta name="claude:search" content="An interactive 3D relief map of the Mist Trail in Yosemite, from Happy Isles past Vernal Fall to the top of Nevada Fall, on a pale ground. Drag to move, scroll to zoom, right-drag to turn. A strip along the bottom shows the climb: drag along it, or press Walk, to fly up the trail. The trail can be colored by a measure such as heart rate. Also a hiking trail flythrough, a WebGL terrain viewer or a topographic model.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light;--paper:#fcfbf6;--ink:#5d6276;--mute:#747990;--line:#d9d8d6}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:17px/1.35 "EB Garamond",Georgia,serif;overflow:hidden}
+#view{flex:1;position:relative;overflow:hidden;touch-action:none;min-height:0}
+canvas{display:block;position:absolute;inset:0}
+header{padding:12px max(20px,3vw) 8px;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px}
+h1{font-size:clamp(28px,4vw,42px);line-height:1.05;font-weight:400;margin:0}
+header p{margin:0;color:var(--mute)}
+footer{padding:10px max(20px,3vw) 10px;background:var(--paper);display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:2px 10px;align-items:center}
+#here{grid-column:1/-1;margin:0;min-height:1.35em;display:flex;flex-wrap:wrap;gap:0 18px;font-variant-numeric:lining-nums tabular-nums}
+#here span:last-child{margin-left:auto;color:var(--mute)}
+#climb{display:block;width:100%;height:84px;touch-action:none;cursor:ew-resize;outline:none}
+#climb:focus-visible{outline:2px solid #6379b8}
+#climb text{font:15px "EB Garamond",Georgia,serif;fill:var(--ink)}
+button{font:500 17px "EB Garamond",Georgia,serif;color:var(--ink);background:var(--paper);border:1px solid var(--line);height:44px;min-width:76px;border-radius:22px;cursor:pointer}
+button:hover{border-color:var(--ink)}
+:focus-visible{outline:2px solid #6379b8;outline-offset:2px}
+nav{position:absolute;z-index:1;right:max(12px,2vw);top:12px;display:grid;gap:6px}
+nav button{min-width:0;width:44px;border-radius:50%;font-size:22px;line-height:1;padding:0}
+#north svg{display:block;margin:auto}
+#credit{grid-column:1/-1;margin:0;color:var(--mute);font-size:14px}
+.place{position:absolute;left:0;top:0;pointer-events:none;color:#fdf6e6;text-shadow:0 0 4px #1d1b4b,0 0 9px #1d1b4b;white-space:nowrap}
+#wait{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+@media(max-width:600px){#climb{height:68px;grid-column:1/-1}#here{font-size:16px}#credit{font-size:13px}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header><h1>The Mist Trail</h1><p id="to">to Nevada Fall</p></header>
+<main id="view">
+<div id="wait">Loading the land…&nbsp;<span id="got"></span></div>
+<nav>
+  <button id="in" type="button" aria-label="Zoom in">+</button>
+  <button id="out" type="button" aria-label="Zoom out">−</button>
+  <button id="north" type="button" aria-label="Turn north up"><svg width="22" height="30" viewBox="-11 -17 22 30" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M0 12V-2M-4 3L0-3L4 3"/><text y="-6" text-anchor="middle" font-size="11" fill="currentColor" stroke="none">N</text></svg></button>
+  <button id="whole" type="button" aria-label="See the whole trail"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.4" style="display:block;margin:auto"><path d="M3 8V3h5M14 3h5v5M19 14v5h-5M8 19H3v-5"/></svg></button>
+</nav>
+</main>
+<footer>
+  <p id="here"></p>
+  <button id="walk" type="button">Walk</button>
+  <button id="back" type="button">Look back</button>
+  <svg id="climb" tabindex="0" role="slider" aria-label="Place along the trail" aria-valuemin="0" aria-valuemax="100"></svg>
+  <p id="credit"></p>
+</footer>
+
+<script type="module">
+import * as THREE from "three";
+import {MapControls} from "three/addons/controls/MapControls.js";
+
+// One unit is a kilometre: x east, y up, z south, from the middle of the land.
+const KM = 1000, FEET = 3.28084, MILE = 1609.344;
+const VERTICES = matchMedia("(pointer: coarse)").matches ? 5e5 : 1.4e6;
+const WALK_SECONDS = 75, STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const $ = id => document.getElementById(id), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const up = new THREE.Vector3(0, 1, 0);
+
+// ---------- what the exporter wrote ----------
+const got = {};
+async function load(name) {
+  const answer = await fetch(name);
+  if (!answer.ok) throw new Error(`${name}: ${answer.status}`);
+  const reader = answer.body.getReader(), parts = [];
+  for (let part; !(part = await reader.read()).done;) {
+    parts.push(part.value);
+    got[name] = (got[name] ?? 0) + part.value.length;
+    $("got").textContent = (Object.values(got).reduce((a, b) => a + b) / 1e6).toFixed(1) + " MB";
+  }
+  return new Blob(parts);
+}
+const picture = async name => createImageBitmap(await load(name), {colorSpaceConversion: "none", premultiplyAlpha: "none"});
+
+/** Heights in metres from a terrarium picture. */
+async function heightsOf(name) {
+  const image = await picture(name), canvas = document.createElement("canvas");
+  [canvas.width, canvas.height] = [image.width, image.height];
+  const pen = canvas.getContext("2d", {willReadFrequently: true});
+  pen.drawImage(image, 0, 0);
+  const rgba = pen.getImageData(0, 0, image.width, image.height).data, metres = new Float32Array(rgba.length / 4);
+  for (let i = 0; i < metres.length; i++) metres[i] = rgba[4 * i] * 256 + rgba[4 * i + 1] + rgba[4 * i + 2] / 256 - 32768;
+  return {metres, wide: image.width, deep: image.height};
+}
+
+/** The height at a fraction of a cell. */
+function between(grid, x, y) {
+  x = clamp(x, 0, grid.wide - 1.001); y = clamp(y, 0, grid.deep - 1.001);
+  const i = Math.floor(x), j = Math.floor(y), k = j * grid.wide + i, z = grid.metres;
+  return (z[k] * (1 - x + i) + z[k + 1] * (x - i)) * (1 - y + j) + (z[k + grid.wide] * (1 - x + i) + z[k + grid.wide + 1] * (x - i)) * (y - j);
+}
+
+// ---------- the land and the water, as meshes ----------
+/** A block of land: its top, and walls down to a level foot. */
+function landMesh(grid, cell, colors) {
+  const step = Math.max(1, Math.sqrt(grid.metres.length / VERTICES));
+  const cols = Math.floor(grid.wide / step), rows = Math.floor(grid.deep / step), foot = lowest(grid) - 60;
+  const at = (i, j) => [i / (cols - 1) * (grid.wide - 1), j / (rows - 1) * (grid.deep - 1)];
+  const place = [], uv = [], faces = [];
+  const add = (x, y, height) => {
+    place.push((x + .5 - grid.wide / 2) * cell / KM, height / KM, (y + .5 - grid.deep / 2) * cell / KM);
+    uv.push((x + .5) / grid.wide, (y + .5) / grid.deep);
+  };
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) { const [x, y] = at(i, j); add(x, y, between(grid, x, y)); }
+  for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+    const a = j * cols + i, b = a + 1, c = a + cols, d = c + 1;
+    faces.push(a, c, b, b, c, d);
+  }
+  const top = new THREE.BufferGeometry();
+  top.setAttribute("position", new THREE.Float32BufferAttribute(place, 3));
+  top.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  top.setIndex(faces);
+  top.computeVertexNormals();
+  const land = new THREE.Mesh(top, new THREE.MeshStandardMaterial({
+    map: texture(colors, THREE.SRGBColorSpace), roughness: 1,
+    normalMap: slopes(grid, cell), normalMapType: THREE.ObjectSpaceNormalMap}));
+  land.castShadow = land.receiveShadow = true;
+
+  const rim = [], wall = [], sides = [];
+  for (let i = 0; i < cols; i++) rim.push([i, rows - 1]);
+  for (let j = rows - 2; j >= 0; j--) rim.push([cols - 1, j]);
+  for (let i = cols - 2; i >= 0; i--) rim.push([i, 0]);
+  for (let j = 1; j < rows; j++) rim.push([0, j]);
+  rim.forEach(([i, j], k) => {
+    const v = 3 * (j * cols + i);
+    wall.push(place[v], place[v + 1], place[v + 2], place[v], foot / KM, place[v + 2]);
+    if (k) sides.push(2 * k - 2, 2 * k - 1, 2 * k, 2 * k, 2 * k - 1, 2 * k + 1);
+  });
+  const skirt = new THREE.BufferGeometry();
+  skirt.setAttribute("position", new THREE.Float32BufferAttribute(wall, 3));
+  skirt.setIndex(sides);
+  land.add(new THREE.Mesh(skirt, new THREE.MeshBasicMaterial({color: "#2a2450", side: THREE.DoubleSide})));
+  return land;
+}
+const lowest = grid => grid.metres.reduce((a, b) => Math.min(a, b));
+
+/** The river: a smooth sheet of its own over its bed. It covers every cell of the picture that is not zero. */
+function waterMesh(grid, cell) {
+  const place = [], faces = [], number = new Int32Array(grid.metres.length).fill(-1);
+  grid.metres.forEach((height, k) => {
+    if (height <= 0) return;
+    number[k] = place.length / 3;
+    place.push((k % grid.wide + .5 - grid.wide / 2) * cell / KM, height / KM, (Math.floor(k / grid.wide) + .5 - grid.deep / 2) * cell / KM);
+  });
+  number.forEach((a, k) => {
+    const [b, c, d] = [number[k + 1], number[k + grid.wide], number[k + grid.wide + 1]];
+    if (k % grid.wide < grid.wide - 1 && a >= 0 && b >= 0 && c >= 0 && d >= 0) faces.push(a, c, b, b, c, d);
+  });
+  const sheet = new THREE.BufferGeometry();
+  sheet.setAttribute("position", new THREE.Float32BufferAttribute(place, 3));
+  sheet.setIndex(faces);
+  sheet.computeVertexNormals();
+  const water = new THREE.Mesh(sheet, new THREE.MeshStandardMaterial({color: "#2a7fae", transparent: true, opacity: .72, roughness: 1}));
+  water.receiveShadow = true;
+  return water;
+}
+
+function texture(image, space) {
+  const made = new THREE.Texture(image);
+  Object.assign(made, {flipY: false, colorSpace: space, anisotropy: pen.capabilities.getMaxAnisotropy(), needsUpdate: true});
+  return made;
+}
+
+/** Which way each cell of the land faces, so that light finds detail finer than the mesh. */
+function slopes(grid, cell) {
+  const {metres: z, wide, deep} = grid, rgba = new Uint8Array(4 * z.length);
+  for (let j = 0, k = 0; j < deep; j++) for (let i = 0; i < wide; i++, k++) {
+    const west = Math.max(i - 1, 0), east = Math.min(i + 1, wide - 1), north = Math.max(j - 1, 0), south = Math.min(j + 1, deep - 1);
+    const x = (z[k - i + west] - z[k - i + east]) / ((east - west) * cell);
+    const s = (z[north * wide + i] - z[south * wide + i]) / ((south - north) * cell), n = 127.5 / Math.hypot(x, 1, s);
+    rgba.set([x * n + 127.5, n + 127.5, s * n + 127.5, 255], 4 * k);
+  }
+  const made = new THREE.DataTexture(rgba, wide, deep);
+  Object.assign(made, {magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true,
+                       anisotropy: pen.capabilities.getMaxAnisotropy(), needsUpdate: true});
+  return made;
+}
+
+// ---------- the scene ----------
+const pen = new THREE.WebGLRenderer({antialias: true, alpha: true});
+pen.setPixelRatio(Math.min(devicePixelRatio, 2));
+pen.shadowMap.enabled = true;
+pen.shadowMap.autoUpdate = false;
+pen.shadowMap.type = THREE.PCFSoftShadowMap;
+$("view").append(pen.domElement);
+const scene = new THREE.Scene(), eye = new THREE.PerspectiveCamera(38, 1, .01, 60);
+const hand = new MapControls(eye, pen.domElement);
+Object.assign(hand, {enableDamping: !STILL, dampingFactor: .08, zoomToCursor: true, minDistance: .12, maxDistance: 12, maxPolarAngle: 1.5});
+
+/** Morning sun over the walker's shoulder, and a weak sky, so that the cliffs stay clear of haze. */
+function light(size) {
+  const sun = new THREE.DirectionalLight("#fff3e2", 3.1);
+  sun.position.set(.62, 1.05, .5).multiplyScalar(size);
+  sun.castShadow = true;
+  sun.shadow.mapSize.setScalar(Math.min(4096, pen.capabilities.maxTextureSize));
+  Object.assign(sun.shadow.camera, {left: -size * .62, right: size * .62, top: size * .62, bottom: -size * .62, near: .1, far: size * 3});
+  sun.shadow.bias = -.0006;
+  sun.shadow.normalBias = .004;
+  scene.add(sun, new THREE.HemisphereLight("#dfe6ff", "#8a6a78", 1.25));
+}
+
+async function begin() {
+  const [known, land, river, colors] = await Promise.all([
+    load("trail.json").then(blob => blob.text()).then(JSON.parse), heightsOf("heights.png"), heightsOf("water.png"), picture("colors.jpg")]);
+  const {cell, step, measure} = known;
+  const points = known.trail.map(([x, z, height]) => new THREE.Vector3(x, height, z).divideScalar(KM));
+  const middle = points.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(points.length);
+  const groundAt = p => between(land, p.x * KM / cell + land.wide / 2 - .5, p.z * KM / cell + land.deep / 2 - .5) / KM;
+  light(Math.hypot(land.wide, land.deep) * cell / KM);
+  scene.add(landMesh(land, cell, colors), waterMesh(river, cell));
+  pen.shadowMap.needsUpdate = true;
+
+  const bead = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({color: "#fffdf2"}));
+  scene.add(bead);
+  const names = known.places.map(({name, at: [x, z]}) => {
+    const label = document.createElement("div"), spot = new THREE.Vector3(x / KM, 0, z / KM);
+    spot.y = groundAt(spot) + .03;
+    label.className = "place"; label.textContent = name;
+    $("view").append(label);
+    return {label, spot};
+  });
+  const last = points.length - 1, miles = last * step / MILE;
+  $("to").textContent = `to ${known.to}, ${miles.toFixed(1)} miles`;
+  $("credit").textContent = known.credit;
+
+  /** Whether no ground stands between the eye and a place. */
+  function open(spot) {
+    for (let part = .02; part < .98; part += .02) {
+      const p = eye.position.clone().lerp(spot, part);
+      if (groundAt(p) > p.y) return false;
+    }
+    return true;
+  }
+
+  // ---------- the walk ----------
+  let here = 0, walking = false, dirty = true;
+  const on = at => points[Math.floor(at)].clone().lerp(points[Math.min(last, Math.floor(at) + 1)], at % 1);
+  const mean = (at, reach) => {                            // the trail without its small bends
+    const sum = new THREE.Vector3();
+    for (let k = -reach; k <= reach; k += reach / 8) sum.add(on(clamp(at + k, 0, last)));
+    return sum.divideScalar(17);
+  };
+  /** Behind the walker and over the walker's head, looking up the trail. */
+  function follow(ease) {
+    const at = mean(here, 12), ahead = mean(Math.min(here + 45, last), 25).sub(mean(Math.max(here - 45, 0), 25)).setY(0).normalize();
+    const stand = at.clone().addScaledVector(ahead, -.62).addScaledVector(up, .42);
+    stand.y = Math.max(stand.y, groundAt(stand) + .12);
+    eye.position.lerp(stand, ease);
+    hand.target.lerp(at.addScaledVector(ahead, .12), ease);
+    hand.update();
+  }
+  function goTo(at) {
+    here = clamp(at, 0, last);
+    const spot = on(here), value = measure?.values[Math.round(here)];
+    bead.position.copy(spot).addScaledVector(up, .008);
+    $("mark").setAttribute("transform", `translate(${markAt(here)})`);
+    $("here").replaceChildren(...[`${(here * step / MILE).toFixed(1)} miles`, `${Math.round(spot.y * KM * FEET / 10) * 10} feet`,
+      measure && `${Math.round(measure.low + value * (measure.high - measure.low))} ${measure.name}`]
+      .filter(Boolean).map(text => Object.assign(document.createElement("span"), {textContent: text})));
+    $("climb").setAttribute("aria-valuenow", Math.round(100 * here / last));
+    dirty = true;
+  }
+  function stride(yes) {
+    walking = yes;
+    $("walk").textContent = yes ? "Stop" : "Walk";
+  }
+
+  // ---------- the climb, in the colors of the trail ----------
+  const ramp = measure?.ramp.map(hex => new THREE.Color(hex));
+  const colorAt = value => {
+    const at = value * (ramp.length - 1), k = Math.min(Math.floor(at), ramp.length - 2);
+    return "#" + ramp[k].clone().lerpColors(ramp[k], ramp[k + 1], at - k).getHexString();
+  };
+  let markAt = () => "0,0";
+  function drawClimb() {
+    const svg = $("climb"), wide = svg.clientWidth, tall = svg.clientHeight, high = points.map(p => p.y);
+    const low = Math.min(...high), most = Math.max(...high), x = k => 6 + k / last * (wide - 12), y = h => tall - 8 - (h - low) / (most - low) * (tall - 34);
+    markAt = at => `${x(at).toFixed(1)},${y(on(at).y).toFixed(1)}`;
+    const part = 3, line = [];
+    for (let k = 0; k < last; k += part) {
+      const end = Math.min(k + part, last);
+      line.push(`<path d="M${x(k)} ${y(high[k])}L${x(end)} ${y(high[end])}" stroke="${measure ? colorAt(measure.values[k]) : "#e3b53a"}"/>`);
+    }
+    const all = high.map((h, k) => `${x(k).toFixed(1)} ${y(h).toFixed(1)}`).join("L");
+    svg.innerHTML = `<path d="M${all}" fill="none" stroke="#2a2450" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
+      <g fill="none" stroke-width="4.5" stroke-linecap="round">${line.join("")}</g>
+      <g id="names"></g><circle id="mark" r="7" fill="#fffdf2" stroke="#2a2450" stroke-width="2"/>`;
+    known.places.forEach(({name, at}, i) => {
+      const near = points.reduce((best, p, k) => Math.hypot(p.x * KM - at[0], p.z * KM - at[1]) < best[0] ? [Math.hypot(p.x * KM - at[0], p.z * KM - at[1]), k] : best, [1e9, 0])[1];
+      const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      text.textContent = name;
+      text.setAttribute("x", i ? x(near) - 8 : x(near)); text.setAttribute("y", y(high[near]) - 13);
+      text.setAttribute("text-anchor", i ? "end" : "start");
+      $("names").append(text);
+    });
+    goTo(here);
+  }
+
+  // ---------- controls ----------
+  function whole() {                                        // the whole trail, from behind its start
+    stride(false);
+    const ahead = points[last].clone().sub(points[0]).setY(0).normalize(), far = eye.aspect < 1 ? 6 : 4.3;
+    hand.target.copy(middle);
+    eye.position.copy(middle).addScaledVector(ahead, -far * .72).addScaledVector(up, far * .7);
+    hand.update(); dirty = true;
+  }
+  function back() {                                         // from over the end of the trail, down to its start
+    stride(false);
+    goTo(last);
+    const ahead = points[last].clone().sub(points[0]).setY(0).normalize();
+    eye.position.copy(points[last]).addScaledVector(ahead, .25).addScaledVector(up, .75);
+    hand.target.copy(points[Math.round(last * .55)]);
+    hand.update(); dirty = true;
+  }
+  const zoom = k => { eye.position.sub(hand.target).multiplyScalar(k).add(hand.target); hand.update(); dirty = true; };
+  $("in").onclick = () => zoom(.7);
+  $("out").onclick = () => zoom(1 / .7);
+  $("whole").onclick = whole;
+  $("back").onclick = back;
+  $("north").onclick = () => {
+    const away = eye.position.clone().sub(hand.target), flat = Math.hypot(away.x, away.z);
+    eye.position.set(hand.target.x, eye.position.y, hand.target.z + Math.max(flat, .01)); hand.update(); dirty = true;
+  };
+  $("walk").onclick = () => {
+    if (STILL) { goTo(here >= last ? 0 : here + last / 12); follow(1); return; }
+    if (!walking && here >= last - 1) goTo(0);
+    stride(!walking);
+  };
+  const slide = e => { stride(false); goTo((e.offsetX - 6) / ($("climb").clientWidth - 12) * last); follow(1); };
+  $("climb").addEventListener("pointerdown", e => { $("climb").setPointerCapture(e.pointerId); slide(e); });
+  $("climb").addEventListener("pointermove", e => { if (e.buttons) slide(e); });
+  $("climb").addEventListener("keydown", e => {
+    const move = {ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5, Home: -last, End: last}[e.key];
+    if (move) { e.preventDefault(); stride(false); goTo(here + move); follow(1); }
+  });
+  pen.domElement.addEventListener("pointerdown", () => stride(false));
+  hand.addEventListener("change", () => { dirty = true; });
+
+  function resize() {
+    const {clientWidth: wide, clientHeight: tall} = $("view");
+    pen.setSize(wide, tall);
+    eye.aspect = wide / tall;
+    eye.updateProjectionMatrix();
+    drawClimb();
+  }
+  addEventListener("resize", resize);
+
+  let before = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const seconds = Math.min(.1, (now - before) / 1000);
+    before = now;
+    if (walking) {
+      goTo(here + last * seconds / WALK_SECONDS);
+      follow(1 - Math.exp(-2.5 * seconds));
+      if (here >= last) stride(false);
+    } else hand.update();
+    if (!dirty) return;
+    dirty = false;
+    eye.position.y = Math.max(eye.position.y, groundAt(eye.position) + .02);
+    bead.scale.setScalar(clamp(.009 * eye.position.distanceTo(bead.position), .004, .03));
+    pen.render(scene, eye);
+    for (const {label, spot} of names) {
+      const seen = spot.clone().project(eye), tall = pen.domElement.clientHeight;
+      label.style.display = seen.z < 1 && Math.abs(seen.x) < .95 && Math.abs(seen.y) < .95 && open(spot) ? "" : "none";
+      label.style.transform = `translate(${(seen.x + 1) / 2 * innerWidth}px,${(1 - seen.y) / 2 * tall}px) translate(-50%,-140%)`;
+    }
+  }
+  resize();
+  whole();
+  $("wait").remove();
+  requestAnimationFrame(frame);
+}
+begin().catch(error => { $("wait").textContent = `The land did not load: ${error.message}`; });
+</script>
+</body>
+</html>

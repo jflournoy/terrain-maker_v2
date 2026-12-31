@@ -40,6 +40,9 @@ reconstructed from the seabed rocks of that time and the rise of the land since.
 `--to nevada-fall`. `--keep` sets how much the trail still wanders: only its long, slow turns are taken out. The land
 is cut out as a solid block and seen from a little to the right, so that its wall shows the height.
 
+[`mist_trail_back.py`](mist_trail_back.py) looks back down it from over Nevada Fall, and
+[`mist_trail_web.py`](mist_trail_web.py) writes the data of a [3D page](../web/mist_trail) of it.
+
 ![The Mist Trail](../../docs/images/posters/mist_trail.jpg)
 
 [`ecoregions.py`](ecoregions.py) lays the ecoregions that scientists drew, in white, over kinds of place that

@@ -163,6 +163,9 @@ examples/web/drowned_coast/meta.json
 data/san_diego_topobathy
 data/san_diego_roads
 examples/web/drowned_coast/heightmap*
+examples/web/mist_trail/*.png
+examples/web/mist_trail/*.jpg
+examples/web/mist_trail/*.json
 data/san_diego_drowned_coast/
 data/san_diego_river_whiplash/
 data/san_diego_the_way_through/

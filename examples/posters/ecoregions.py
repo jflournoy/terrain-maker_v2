@@ -30,6 +30,7 @@ STRAYS = .2                                                   # percent of the d
 CASING = (.12, .11, .14)
 FINE_INCHES, BROAD_INCHES = (.0195, .0095), (.044, .028)      # widths of the dark edge and of the white line
 FINE_OPACITY, BROAD_OPACITY = (.30, .88), (.42, .96)
+BANDS = ("red", "green", "blue", "dark")          # what each cell is painted
 
 
 def main():
@@ -136,14 +137,15 @@ def soft_majority(masks, shape):
 
 
 def render(path, heights, tf, crs, rgb, width, samples, **light):
-    layers = {band: rgb[..., i].astype(np.float32) for i, band in enumerate(("red", "green", "blue"))}
+    """rgb may have a fourth band, 0 where the ground gives off light and 1 elsewhere; then pass glow too."""
+    layers = {band: rgb[..., i].astype(np.float32) for i, band in zip(range(rgb.shape[2]), BANDS)}
     terrain = terrain_from_grid(heights.astype(np.float32), tf, crs, _colors, layers,
                                 target_vertices=int(1.05 * heights.size))
     render_overhead(terrain, path, width, samples=samples, sun_azimuth=315, **light)
 
 
-def _colors(z, red, green, blue):
-    return (255 * np.clip(np.stack([red, green, blue], axis=-1), 0, 1)).astype(np.uint8)
+def _colors(z, *bands):
+    return (255 * np.clip(np.stack(bands, axis=-1), 0, 1)).astype(np.uint8)
 
 
 def rain_and_august(grid, crs):

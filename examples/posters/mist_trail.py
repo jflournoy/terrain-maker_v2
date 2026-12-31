@@ -39,7 +39,7 @@ from terrain_maker.terrain.water_bodies import query_arcgis_layer
 from terrain_maker.terrain.unroll import unroll_path
 
 LIDAR = [f"https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_YosemiteNP_2019_D19/TIFF/"
-         f"USGS_1M_11_{square}_CA_YosemiteNP_2019_D19.tif" for square in ("x27y418", "x27y419")]
+         f"USGS_1M_11_{square}_CA_YosemiteNP_2019_D19.tif" for square in ("x26y418", "x26y419", "x27y418", "x27y419")]
 BOX = (37.69, -119.60, 37.785, -119.48)
 PLACES = {"Happy Isles": (37.7325, -119.5580), "Vernal Fall": (37.7275, -119.5436),
           "Nevada Fall": (37.7248, -119.5325), "Little Yosemite\nValley": (37.7318, -119.5155),
@@ -200,9 +200,10 @@ def name_places(page, along, way):
         page.draw.text(at, name, font=face, fill=PALE if dark else NIGHT, anchor=anchor, align=align)
 
 
-def key_to(page, words):
-    """The colors of the measure from its lowest to its highest, beside the arrow to the north."""
-    left, wide, tall, middle = page.margin + page.inch(.75), page.inch(1.5), page.inch(.09), page.bottom - page.inch(.3)
+def key_to(page, words, left=.75, above=.3):
+    """The colors of the measure from its lowest to its highest, at inches from the margin and over the page's bottom."""
+    left, middle = page.margin + page.inch(left), page.bottom - page.inch(above)
+    wide, tall = page.inch(1.5), page.inch(.09)
     low, _, high, *name = words.split(maxsplit=3)
     face, base = page.type(.15), round(middle + tall / 2)
     page.draw.text((left, base), low, font=face, fill=MUTED, anchor="ls")
@@ -312,14 +313,15 @@ def trail_cover(grid, way, wide, edge):
 
 def land(dem, transform, wet, lines):
     """The terrain, colored by height, with its water and the trail on it."""
-    def painted(z, *layers):
-        river, streams, edge, way, *measure = layers
-        rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, WASHED * np.clip(2 * river - 1, 0, 1), BED)
-        rgb = paint(rgb, .85 * edge, EDGE)
-        color = MEASURE(measure[0])[..., :3] if measure else np.array(LOOK.way) / 255
-        return (255 * paint(rgb, way, color)).astype(np.uint8)
-
     return terrain_from_grid(dem, transform, UTM, painted, wet | lines, target_vertices=int(1.05 * dem.size))
+
+
+def painted(z, river, streams, edge, way, measure=None):
+    """The colors of ground at heights z, given how much of each cell the water and the trail cover."""
+    rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, WASHED * np.clip(2 * river - 1, 0, 1), BED)
+    rgb = paint(rgb, .85 * edge, EDGE)
+    color = np.array(LOOK.way) / 255 if measure is None else MEASURE(measure)[..., :3]
+    return (255 * paint(rgb, way, color)).astype(np.uint8)
 
 
 if __name__ == "__main__":
