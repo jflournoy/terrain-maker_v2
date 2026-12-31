@@ -184,7 +184,7 @@ def name_places(page, along, way):
 
     along is the points of way in pixels of the page.
     """
-    face, gap, clear = page.type(.15), page.inch(.45), page.inch(.1)
+    face, gap, clear = page.type(.15), page.inch(.55), page.inch(.1)
     for name, place in PLACES.items():
         away = np.hypot(*(way - utm(*place)).T)
         if away.min() > BESIDE_M:
