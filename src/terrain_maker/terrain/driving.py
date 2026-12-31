@@ -1,9 +1,10 @@
 """Driving times from one place to everywhere else, on a road network from Overture Maps."""
 
-from typing import Mapping, NamedTuple, Tuple
+from typing import List, Mapping, NamedTuple, Sequence, Tuple
 
 import numpy as np
 import shapely
+import shapely.ops
 from pyproj import Geod
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
@@ -36,13 +37,68 @@ def drive_times(segments, start: Tuple[float, float], kmh: Mapping[str, float] =
         ValueError: If there are no roads of these classes.
     """
     lines, hours, joints = _roads(segments, kmh)
+    network, _, _, lon, lat = _network(lines, hours, joints)
+    return DriveTimes(lon, lat, dijkstra(network, directed=False, indices=_nearest(lon, lat, start)))
+
+
+class Drive(NamedTuple):
+    """The fastest way to a place: a line in degrees from the start, and the hours it takes."""
+
+    line: shapely.LineString
+    hours: float
+
+
+def drive_routes(segments, start: Tuple[float, float], places: Sequence[Tuple[float, float]],
+                 kmh: Mapping[str, float] = KMH) -> List[Drive]:
+    """
+    The fastest way to drive from one place to each of others, on the terms of drive_times.
+
+    Args:
+        places: (latitude, longitude) of each. The drive ends on the road nearest to it.
+
+    Raises:
+        ValueError: If there are no roads of these classes, or none leads to one of the places.
+    """
+    lines, hours, joints = _roads(segments, kmh)
+    network, node, stretch, lon, lat = _network(lines, hours, joints)
+    reached, before = dijkstra(network, directed=False, indices=_nearest(lon, lat, start), return_predecessors=True)
+    narrow = np.cos(np.radians(start[0]))
+    on_page = shapely.STRtree(shapely.transform(lines, lambda points: points * [narrow, 1]))
+
+    drives = []
+    for place in places:
+        spot = shapely.Point(place[1] * narrow, place[0])
+        road = on_page.nearest(spot)
+        along = shapely.line_locate_point(on_page.geometries[road], spot, normalized=True)
+        here = np.flatnonzero(joints.road == road)
+        arrivals = reached[node[here]] + np.abs(joints.along[here] - along) * hours[road]
+        last = here[arrivals.argmin()]
+        if not np.isfinite(arrivals.min()):
+            raise ValueError(f"No road leads to {place}")
+        parts, at = [_part(lines[road], joints.along[last], along)], node[last]
+        while before[at] >= 0:
+            row = stretch[tuple(sorted((before[at], at)))]
+            part = _part(lines[joints.road[row]], joints.along[row], joints.along[row + 1])
+            parts.append(part if node[row] == before[at] else part[::-1])
+            at = before[at]
+        drives.append(Drive(shapely.LineString(np.concatenate(parts[::-1])), float(arrivals.min())))
+    return drives
+
+
+def _part(line, start, end):
+    """The points of a line from one share of its length to another, which may lie before it."""
+    return shapely.get_coordinates(shapely.ops.substring(line, start, end, normalized=True))
+
+
+def _network(lines, hours, joints):
+    """The network of junctions, the junction of each joint, the joint where each stretch starts, and the places."""
     names, node = np.unique(joints.name, return_inverse=True)
-    ends, times = _stretches(node, joints, hours)
+    ends, times, rows = _stretches(node, joints, hours)
     lon, lat = np.zeros((2, len(names)))
     lon[node], lat[node] = shapely.get_coordinates(
         shapely.line_interpolate_point(lines[joints.road], joints.along, normalized=True)).T
-    network = coo_matrix((times, ends), (len(names),) * 2).tocsr()
-    return DriveTimes(lon, lat, dijkstra(network, directed=False, indices=_nearest(lon, lat, start)))
+    stretch = dict(zip(zip(*ends.tolist()), rows))
+    return coo_matrix((times, ends), (len(names),) * 2).tocsr(), node, stretch, lon, lat
 
 
 class _Joints(NamedTuple):
@@ -80,14 +136,15 @@ def _kilometres(lines):
 
 
 def _stretches(node, joints, hours):
-    """The road between each two junctions next to each other: the pairs of nodes, and the hours it takes."""
+    """The road between each two junctions next to each other: the pairs of nodes, the hours, and the first joint."""
     same = joints.road[1:] == joints.road[:-1]
+    rows = np.flatnonzero(same)
     times = (np.diff(joints.along) * hours[joints.road[1:]])[same]
     pairs = np.sort(np.stack([node[:-1][same], node[1:][same]]), axis=0)
     order = np.lexsort((times, *pairs))            # where two roads join the same junctions, keep the faster
-    pairs, times = pairs[:, order], times[order]
+    pairs, times, rows = pairs[:, order], times[order], rows[order]
     first = np.append(True, (np.diff(pairs) != 0).any(axis=0))
-    return pairs[:, first], np.maximum(times[first], 1e-9)      # 0 would mean no road
+    return pairs[:, first], np.maximum(times[first], 1e-9), rows[first]      # 0 would mean no road
 
 
 def _nearest(lon, lat, place):

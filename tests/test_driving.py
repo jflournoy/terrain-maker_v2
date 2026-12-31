@@ -5,7 +5,7 @@ import pyarrow as pa
 import pytest
 import shapely
 
-from terrain_maker.terrain.driving import drive_times
+from terrain_maker.terrain.driving import drive_routes, drive_times
 
 
 def table(*roads):
@@ -42,3 +42,17 @@ def test_the_faster_of_two_roads_between_the_same_junctions_counts():
 def test_no_roads_of_a_class_raise():
     with pytest.raises(ValueError, match="No roads"):
         drive_times(table(ROADS[2]), (0, 0))
+
+
+def test_a_route_follows_the_roads_and_ends_on_the_one_beside_the_place():
+    kmh = {"motorway": 111.32, "primary": 55.3}
+    up, east = drive_routes(table(*ROADS), (0, 0), [(.5, 1.1), (0, 1.5)], kmh)
+    assert shapely.get_coordinates(up.line)[[0, -1]] == pytest.approx(np.array([[0, 0], [1, .5]]), abs=.01)
+    assert up.line.distance(shapely.Point(1, 0)) < 1e-9
+    assert up.hours == pytest.approx(2, abs=.02)
+    assert east.hours == pytest.approx(1.5, abs=.02)
+
+
+def test_a_place_that_no_road_leads_to_raises():
+    with pytest.raises(ValueError, match="No road leads"):
+        drive_routes(table(*ROADS), (0, 0), [(5, 5.5)], {"motorway": 111.32, "primary": 55.3})

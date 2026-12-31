@@ -22,6 +22,7 @@ from pyproj import Transformer
 from rasterio import Affine
 from scipy import ndimage
 
+from terrain_maker.terrain.clear_water import ClearWater, lay_water
 from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation
 from terrain_maker.terrain.materials import apply_colormap_material
 from terrain_maker.terrain.rendering import render_scene_to_file, setup_render_settings
@@ -417,7 +418,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
                        exaggeration: Optional[float] = None,
                        sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
                        sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell", glow: float = 0.0,
-                       use_gpu: bool = False, **mesh_options) -> ViewImage:
+                       use_gpu: bool = False, water: Optional[ClearWater] = None, **mesh_options) -> ViewImage:
     """Render a perspective view across a terrain, replacing whatever is in the Blender scene.
 
     Nothing is drawn behind the terrain, so the background is black.
@@ -430,6 +431,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
         pitch: Degrees the camera looks below the horizon.
         roll: Degrees the camera is turned clockwise about its line of sight.
         distance: From the camera to look_at, in CRS units (usually metres).
+        water: Clear water to lay over the ground, from fill_river; for terrains made by terrain_from_grid.
         Other arguments are as in render_map.
 
     Returns:
@@ -443,6 +445,8 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
                                **{"boundary_extension": False, **mesh_options})
     apply_colormap_material(mesh.data.materials[0], terrain_material=material, glow=glow)
     world = _world_from_map(terrain, mesh)
+    if water is not None:
+        lay_water(water, world, terrain.elevation_scale)
     target = (world @ [*look_at, 0, 1])[:3]
     h, p = np.radians([heading, pitch])
     facing = world[:3, :2] @ [np.sin(h), np.cos(h)]

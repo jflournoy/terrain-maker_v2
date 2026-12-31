@@ -397,6 +397,45 @@ def apply_colormap_material(
         raise
 
 
+def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.03, 0.36, 0.48),
+                      foam=(0.93, 0.97, 0.98), roughness: float = 0.08) -> None:
+    """Make a material clear water, which takes more of the light the deeper it is, under foam.
+
+    Light passes straight through to the bed: bending that light too would need caustics, which take very many
+    samples. The mesh's attribute "foam" is 1 where foam hides the water.
+
+    Args:
+        sight: Depth, in the scene's units, at which the light is tinted by color.
+    """
+    material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    output, water, clear, white = (nodes.new("ShaderNode" + kind) for kind in (
+        "OutputMaterial", "BsdfPrincipled", "BsdfTransparent", "BsdfDiffuse"))
+    lit, covered = nodes.new("ShaderNodeMixShader"), nodes.new("ShaderNodeMixShader")
+    water.inputs["Base Color"].default_value = (1, 1, 1, 1)
+    water.inputs["Transmission Weight"].default_value = 1.0
+    water.inputs["Roughness"].default_value = roughness
+    water.inputs["IOR"].default_value = 1.33
+    white.inputs["Color"].default_value = (*foam, 1)
+    path, either = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMath")
+    either.operation = "MAXIMUM"
+    links.new(path.outputs["Is Shadow Ray"], either.inputs[0])
+    links.new(path.outputs["Is Diffuse Ray"], either.inputs[1])
+    for shader, inputs in ((lit, (either, water, clear)), (covered, (None, lit, white))):
+        for socket, node in zip(shader.inputs, inputs):
+            if node:
+                links.new(node.outputs[0], socket)
+    amount = nodes.new("ShaderNodeAttribute")
+    amount.attribute_name = "foam"
+    links.new(amount.outputs["Fac"], covered.inputs[0])
+    links.new(covered.outputs[0], output.inputs["Surface"])
+    taken = nodes.new("ShaderNodeVolumeAbsorption")
+    taken.inputs["Color"].default_value = (*(1 + np.log(color) / -np.log(min(color))), 1)
+    taken.inputs["Density"].default_value = -np.log(min(color)) / sight
+    links.new(taken.outputs[0], output.inputs["Volume"])
+
+
 def apply_water_shader(
     material: bpy.types.Material,
     water_color: Tuple[float, float, float] = (0.0, 0.153, 0.298),

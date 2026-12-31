@@ -10,11 +10,13 @@ trail as it really runs.
 
     python examples/posters/mist_trail.py
     python examples/posters/mist_trail.py --to nevada-fall
+    python examples/posters/mist_trail.py --to nevada-fall --measure heart.csv   # metres along the trail and a measure
     python examples/posters/mist_trail.py --width 900 --cell 12 --samples 12      # a draft
     python examples/posters/mist_trail.py --keep 0                               # quite straight
 """
 
 from itertools import pairwise
+from pathlib import Path
 from typing import NamedTuple
 
 import networkx as nx
@@ -23,11 +25,13 @@ import shapely
 from matplotlib.colors import LinearSegmentedColormap, to_rgb
 from PIL import Image
 from rasterio import Affine
+from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from lake_country import Look, colors, mako, paint, water
+from lake_country import Look, colors, mako, paint
 from poster_style import MUTED, TODAY, Page, poster_parser, rocks_of, save_print
 from region import DATA, UTM, Grid, overture, utm
+from terrain_maker.terrain.clear_water import fill_river
 from terrain_maker.terrain.elevation_tiles import raster_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, solid_block, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
@@ -39,6 +43,12 @@ BOX = (37.69, -119.60, 37.785, -119.48)
 PLACES = {"Happy Isles": (37.7325, -119.5580), "Vernal Fall": (37.7275, -119.5436),
           "Nevada Fall": (37.7248, -119.5325), "Little Yosemite\nValley": (37.7318, -119.5155),
           "Half Dome": (37.7461, -119.5331)}
+
+
+class Measure(NamedTuple):
+    words: str
+    along: np.ndarray
+    values: np.ndarray
 
 
 class Walk(NamedTuple):
@@ -72,6 +82,11 @@ GRANITE = LinearSegmentedColormap.from_list("granite", [
     "#1d1b4b", "#453781", "#8c4a86", "#cf6f72", "#f2ab74", "#fdeac0"])
 LOOK = Look(GRANITE, (0, 1), .9, mako(.60, .30), to_rgb("#1d1b4b"), 1.2, (255, 205, 30))
 EDGE = to_rgb("#120f2e")
+MEASURE = LinearSegmentedColormap.from_list("measure", ["#6379b8", "#a7adb6", "#e3cc74", "#fff12b"])
+STONE_M = 0.4                             # height of the stones made up for the bed, which no survey shows
+BED = np.array(to_rgb("#d8d3bd"))                   # the ground under the river
+RIVER_M, BANK_M = 12, 2                   # width of a river mapped only as a line; and added to each bank of the others
+STREAM_M, STREAM = 7, .5
 PALE, NIGHT = "#fdf6e6", "#2a2450"        # names on dark land and on light
 CREDIT = "Heights: USGS lidar, 2019. Overture Maps."
 
@@ -79,6 +94,8 @@ CREDIT = "Heights: USGS lidar, 2019. Overture Maps."
 def main():
     parser = poster_parser(__doc__, __file__, width=3300, cell=1.25, samples=48)
     parser.add_argument("--to", choices=WALKS, default="half-dome")
+    parser.add_argument("--measure", type=Path,
+                        help="color the trail by a CSV of metres along it and a measure, such as heart rate")
     parser.add_argument("--keep", type=float, help="bends shorter than this many metres stay; 0 for quite straight")
     args = parser.parse_args()
     walk = WALKS[args.to]
@@ -90,9 +107,11 @@ def main():
         grid = grid_around(way, walk.half_width + BEYOND_M + 300, args.cell)
         ground = raster_dem(LIDAR, *grid, UTM, path=FOLDER / f"lidar_{args.to}_{args.cell:g}m.tif").data
         course = way if walk.unrolled else line_through(way)
-        layers = water(grid, UTM, BOX, FOLDER / "water") | trail_cover(grid, way, WAY_M, EDGE_M)
+        lines = trail_cover(grid, way, WAY_M, EDGE_M)
+        if args.measure:
+            lines["measure"] = beside(grid, way, walked, *read_measure(args.measure)[1:])
         strip = unroll_path(ground, grid.tf, course, walk.half_width, smooth=SMOOTH, keep=keep, beyond=BEYOND_M,
-                            layers=layers).upright()
+                            layers=waters(grid, lines["edge"]) | lines).upright()
         render(path, strip, args)
         if walk.unrolled:
             render_inset(path.with_suffix(".inset.png"), ground, grid, way, walk.around, args)
@@ -109,6 +128,8 @@ def main():
         lay_inset(page, path.with_suffix(".inset.png"))
     else:
         point_north(page, way[-1] - way[0])
+    if args.measure:
+        key_to(page, read_measure(args.measure).words)
     save_print(page.finish(CREDIT), args.output_dir / f"mist_trail_{args.to}.png")
 
 
@@ -176,6 +197,18 @@ def name_places(page, along, way):
         page.draw.text(at, name, font=face, fill=PALE if dark else NIGHT, anchor=anchor, align=align)
 
 
+def key_to(page, words):
+    """The colors of the measure from its lowest to its highest, beside the arrow to the north."""
+    left, wide, tall, middle = page.margin + page.inch(.75), page.inch(1.5), page.inch(.09), page.bottom - page.inch(.3)
+    low, _, high, *name = words.split(maxsplit=3)
+    face, base = page.type(.15), round(middle + tall / 2)
+    page.draw.text((left, base), low, font=face, fill=MUTED, anchor="ls")
+    left = round(left + face.getlength(low) + page.inch(.08))
+    ramp = (255 * MEASURE(np.linspace(0, 1, wide))[None, :, :3]).astype(np.uint8)
+    page.image.paste(Image.fromarray(np.repeat(ramp, tall, axis=0)), (left, base - tall))
+    page.draw.text((left + wide + page.inch(.08), base), " ".join([high, *name]), font=face, fill=MUTED, anchor="ls")
+
+
 def point_north(page, up):
     """A small arrow to the north, under the land, on a page whose top lies in the direction up."""
     long, face = page.inch(.3), page.type(.17)
@@ -199,12 +232,14 @@ def lay_inset(page, path):
 
 
 def render(path, strip, args):
-    dem, transform, wet = solid_block(strip.dem, strip.transform, strip.layers, depth=DEPTH_M)
+    bed, water = fill_river(strip.dem, strip.layers["river"] > .5, strip.transform)
+    strip.layers["stones"] = stones(bed.shape, strip.transform.a)
+    dem, transform, wet = solid_block(bed + STONE_M * strip.layers["stones"] * (strip.layers["river"] > .5), strip.transform, strip.layers, depth=DEPTH_M)
     dry = 1 - wet.pop("wall")
-    lines = {name: wet.pop(name) for name in ("edge", "way")}
+    lines = {name: wet.pop(name) for name in ("edge", "way", "stones", "measure") if name in wet}
     terrain = land(dem, transform, *({name: layer * dry for name, layer in part.items()} for part in (wet, lines)))
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, tilt=TILT,
-                    samples=args.samples, **LIGHT)
+                    samples=args.samples, water=water, **LIGHT)
 
 
 def render_inset(path, ground, grid, way, around, args):
@@ -213,9 +248,51 @@ def render_inset(path, ground, grid, way, around, args):
     around = round(around / grid.cell)
     rows, cols = (slice(at.min() - around, at.max() + around) for at in (row, col))
     grid = grid.window(rows, cols)
-    terrain = land(ground[rows, cols], grid.tf, water(grid, UTM, BOX, FOLDER / "water"),
-                   trail_cover(grid, way, INSET_WAY_M, INSET_EDGE_M))
-    render_overhead(terrain, path, INSET_PX, exaggeration=EXAGGERATION, samples=args.samples, **LIGHT)
+    lines = trail_cover(grid, way, INSET_WAY_M, INSET_EDGE_M)
+    wet = waters(grid, lines["edge"])
+    bed, water = fill_river(ground[rows, cols], wet["river"] > .5, grid.tf)
+    lines["stones"] = stones(bed.shape, grid.cell)
+    render_overhead(land(bed, grid.tf, wet, lines), path, INSET_PX, exaggeration=EXAGGERATION, samples=args.samples,
+                    water=water, **LIGHT)
+
+
+def waters(grid, trail):
+    """How much of each cell is river or lake, as wide as it is, and how much is stream; none under the trail."""
+    shapes, rivers, streams = [], [], []
+    for row in overture(BOX, "base", "water", ["geometry", "subtype"], FOLDER / "water").to_pylist():
+        shape = project_shapes(row["geometry"], UTM)
+        if "Polygon" in shape.geom_type and row["subtype"] != "human_made":
+            shapes.append(shape.buffer(BANK_M))
+        elif "Line" in shape.geom_type:
+            (rivers if row["subtype"] == "river" else streams).append(shapely.get_coordinates(shape))
+    river = np.maximum(grid.burn(shapes), grid.lines(rivers, RIVER_M))
+    return {"river": river * (trail < .5), "streams": STREAM * grid.lines(streams, STREAM_M)}
+
+
+def stones(shape, cell):
+    """Boulders and gravel for a river's bed, as heights around 0 from noise of a few sizes in metres."""
+    noise = np.random.default_rng(3).normal(size=shape)
+    sizes = [ndimage.gaussian_filter(noise, size / cell) for size in (1.2, 3)]
+    return np.clip(sum(layer / layer.std() for layer in sizes) / 3, -1, 1)
+
+
+def read_measure(path):
+    """A measure along the trail: its range and name, metres from the start, and values from 0, the lowest, to 1."""
+    with open(path) as file:
+        name = file.readline().strip().split(",")[1]
+        along, values = np.loadtxt(file, delimiter=",").T
+    low, high = values.min(), values.max()
+    return Measure(f"{low:.0f} to {high:.0f} {name}", along, (values - low) / (high - low))
+
+
+def beside(grid, way, walked, along, values):
+    """On each cell near the trail, the measure of the nearest point of it."""
+    x, y = grid.centers()
+    line = shapely.LineString(way)
+    near = grid.lines([way], 3 * EDGE_M) > 0
+    layer = np.zeros(grid.shape, np.float32)
+    layer[near] = np.interp(shapely.line_locate_point(line, shapely.points(x[near], y[near])), along, values)
+    return layer
 
 
 def trail_cover(grid, way, wide, edge):
@@ -226,9 +303,12 @@ def trail_cover(grid, way, wide, edge):
 def land(dem, transform, wet, lines):
     """The terrain, colored by height, with its water and the trail on it."""
     def painted(z, *layers):
-        *water, edge, way = layers
-        rgb = paint(colors(LOOK, z, **dict(zip(wet, water))) / 255, .85 * edge, EDGE)
-        return (255 * paint(rgb, way, np.array(LOOK.way) / 255)).astype(np.uint8)
+        river, streams, edge, way, stone, *measure = layers
+        bed = BED * (.92 + .16 * stone)[..., None]
+        rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, np.clip(2 * river - 1, 0, 1), bed)
+        rgb = paint(rgb, .85 * edge, EDGE)
+        color = MEASURE(measure[0])[..., :3] if measure else np.array(LOOK.way) / 255
+        return (255 * paint(rgb, way, color)).astype(np.uint8)
 
     return terrain_from_grid(dem, transform, UTM, painted, wet | lines, target_vertices=int(1.05 * dem.size))
 
