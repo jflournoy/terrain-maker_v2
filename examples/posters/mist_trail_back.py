@@ -78,5 +78,46 @@ def name_places(page, view, ground, grid, stops):
                        stroke_fill=mist.NIGHT)
 
 
+def grid_back(way, cell):
+    """North up, the land that the picture can show."""
+    ahead = (way[0] - way[-1]) / np.hypot(*(way[0] - way[-1]))
+    aside = np.array([-ahead[1], ahead[0]])
+    corners = np.array([way[-1] - BEHIND_M * ahead + side * ASIDE_M * aside for side in (-1, 1)]
+                       + [way[0] + AHEAD_M * ahead + side * ASIDE_M * aside for side in (-1, 1)])
+    (left, bottom), (right, top) = corners.min(axis=0), corners.max(axis=0)
+    return Grid(Affine(cell, 0, left, 0, -cell, top), (round((top - bottom) / cell), round((right - left) / cell)))
+
+
+def height_at(ground, grid, point):
+    row, col, _ = grid.locate(*np.atleast_2d(point).T)
+    return float(ground[row[0], col[0]])
+
+
+def camera_from(eye, aim):
+    """The camera at one point that faces another; both are x, y and height as drawn."""
+    ahead = np.subtract(aim, eye)
+    flat = np.hypot(*ahead[:2])
+    pitch = np.arctan2(-ahead[2], flat)
+    reach = eye[2] / np.sin(pitch)                     # along the line of sight to height 0
+    look_at = np.add(eye[:2], ahead[:2] / flat * reach * np.cos(pitch))
+    return Camera(tuple(look_at), np.degrees(np.arctan2(ahead[0], ahead[1])), np.degrees(pitch), reach)
+
+
+def render(path, ground, grid, way, args):
+    lines = mist.trail_cover(grid, way, WAY_M, EDGE_M)
+    if args.measure:
+        walked = np.append(0, np.hypot(*np.diff(way, axis=0).T).cumsum())
+        lines["measure"] = mist.beside(grid, way, walked, *mist.read_measure(args.measure)[1:])
+    wet = mist.waters(grid, lines["edge"])
+    bed, water = fill_river(ground, wet["river"] > .5, grid.tf)
+    top, aim = way[-1], utm(*mist.PLACES[AIM])
+    eye = top + BACK_M * (top - way[0]) / np.hypot(*(top - way[0]))
+    camera = camera_from((*eye, EXAGGERATION * (height_at(ground, grid, top) + UP_M)),
+                         (*aim, EXAGGERATION * height_at(ground, grid, aim)))
+    render_perspective(mist.land(bed, grid.tf, wet, lines), path, args.width, round(SHAPE * args.width),
+                       **camera._asdict(), focal_length=LENS_MM, exaggeration=EXAGGERATION, samples=args.samples,
+                       water=water, **LIGHT)
+
+
 if __name__ == "__main__":
     main()
