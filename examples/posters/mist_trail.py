@@ -16,6 +16,7 @@ trail as it really runs.
 """
 
 from itertools import pairwise
+import json
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,6 +35,7 @@ from terrain_maker.terrain.clear_water import fill_river
 from terrain_maker.terrain.elevation_tiles import raster_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, solid_block, terrain_from_grid
 from terrain_maker.terrain.overture import project_shapes
+from terrain_maker.terrain.water_bodies import query_arcgis_layer
 from terrain_maker.terrain.unroll import unroll_path
 
 LIDAR = [f"https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_YosemiteNP_2019_D19/TIFF/"
@@ -82,11 +84,14 @@ GRANITE = LinearSegmentedColormap.from_list("granite", [
 LOOK = Look(GRANITE, (0, 1), .9, mako(.60, .30), to_rgb("#1d1b4b"), 1.2, (255, 205, 30))
 EDGE = to_rgb("#120f2e")
 MEASURE = LinearSegmentedColormap.from_list("measure", ["#6379b8", "#a7adb6", "#e3cc74", "#fff12b"])
+WASHED = .5                               # how much of the ground under the river takes the color of its bed
 BED = to_rgb("#cfd8c8")                   # the ground under the river
-RIVER_M, BANK_M = 18, 5                   # width of a river mapped only as a line; and added to each bank of the others
+NHD_AREAS = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/9"
+RIVER_M, REACH_M = 8, 60                  # width of a creek without surveyed banks; and how far banks lie from a line
 STREAM_M, STREAM = 7, .5
+SHORT_M = 150                             # scraps of stream shorter than this are left out
 PALE, NIGHT = "#fdf6e6", "#2a2450"        # names on dark land and on light
-CREDIT = "Heights: USGS lidar, 2019. Overture Maps."
+CREDIT = "Heights: USGS lidar, 2019. Trail and river: Overture Maps, USGS."
 
 
 def main():
@@ -253,16 +258,32 @@ def render_inset(path, ground, grid, way, around, args):
 
 
 def waters(grid, trail):
-    """How much of each cell is river or lake, as wide as it is, and how much is stream; none under the trail."""
+    """How much of each cell is river or lake, as wide as surveyed, and how much is stream; none under the trail."""
     shapes, rivers, streams = [], [], []
     for row in overture(BOX, "base", "water", ["geometry", "subtype"], FOLDER / "water").to_pylist():
         shape = project_shapes(row["geometry"], UTM)
         if "Polygon" in shape.geom_type and row["subtype"] != "human_made":
-            shapes.append(shape.buffer(BANK_M))
-        elif "Line" in shape.geom_type:
-            (rivers if row["subtype"] == "river" else streams).append(shapely.get_coordinates(shape))
-    river = np.maximum(grid.burn(shapes), grid.lines(rivers, RIVER_M))
-    return {"river": river * (trail < .5), "streams": STREAM * grid.lines(streams, STREAM_M)}
+            shapes.append(shape)
+        elif "Line" in shape.geom_type and shape.length > SHORT_M:
+            (rivers if row["subtype"] == "river" else streams).append(shape)
+    banks = shapely.union_all(surveyed_banks())
+    shapes = shapely.union_all(shapes)
+    for river in rivers:                               # where Overture has a line alone, the banks are the USGS's
+        for part in shapely.get_parts(river.difference(shapes)):
+            shapes = shapes.union(banks.intersection(part.buffer(REACH_M, cap_style="flat")))
+    creeks = [part for river in rivers for part in shapely.get_parts(river.difference(shapes)) if part.length > 0]
+    creeks, streams = (grid.lines([shapely.get_coordinates(line) for line in lines], wide)
+                       for lines, wide in ((creeks, RIVER_M), (streams, STREAM_M)))
+    return {"river": np.maximum(grid.burn([shapes]), creeks) * (trail < .5), "streams": STREAM * streams}
+
+
+def surveyed_banks():
+    """The rivers of the USGS as areas between their banks."""
+    path = FOLDER / "nhd_rivers.json"
+    if not path.exists():
+        path.write_text(json.dumps(query_arcgis_layer(NHD_AREAS, BOX, "FTYPE=460")))      # 460 is a river
+    features = json.loads(path.read_text())["features"]
+    return [shapely.make_valid(project_shapes(shapely.geometry.shape(f["geometry"]), UTM)) for f in features]
 
 
 def read_measure(path):
@@ -293,7 +314,7 @@ def land(dem, transform, wet, lines):
     """The terrain, colored by height, with its water and the trail on it."""
     def painted(z, *layers):
         river, streams, edge, way, *measure = layers
-        rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, np.clip(2 * river - 1, 0, 1), BED)
+        rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, WASHED * np.clip(2 * river - 1, 0, 1), BED)
         rgb = paint(rgb, .85 * edge, EDGE)
         color = MEASURE(measure[0])[..., :3] if measure else np.array(LOOK.way) / 255
         return (255 * paint(rgb, way, color)).astype(np.uint8)

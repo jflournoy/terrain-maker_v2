@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 from rasterio import Affine
 
-from terrain_maker.terrain.clear_water import SUNK_M, fill_river
+from terrain_maker.terrain.clear_water import fill_river
 from terrain_maker.terrain.map_render import render_overhead, terrain_from_grid
 
 TF = Affine(2.0, 0, 500_000, 0, -2.0, 4_000_000)
@@ -17,33 +17,23 @@ def valley(steep=0.0):
     return 100 - steep * 2.0 * rows + 0.01 * np.abs(cols - 45), np.abs(cols - 45) < 10
 
 
-def test_the_bed_slopes_down_from_the_banks_to_the_deepest():
-    ground, wet = valley()
-    bed, water = fill_river(ground, wet, TF, deepest=3.0)
-    assert np.array_equal(bed[~wet], ground[~wet])
-    dug = (ground - bed)[40]
-    assert dug.max() == pytest.approx(3.0, abs=.01) and dug[45] == pytest.approx(3.0, abs=.02)
-    assert 0 < dug[36] < dug[38] < 3.0
-    assert np.nanmax(np.abs(water.surface - (ground - SUNK_M))[wet]) < 0.1
-    assert np.isnan(water.surface[:, :30]).all()
+def test_the_river_is_smooth_and_as_wide_as_the_mask():
+    ground, wet = valley(steep=0.2)
+    rough = ground + np.where(wet, np.random.default_rng(1).normal(0, 0.3, ground.shape), 0)
+    bed, water = fill_river(rough, wet, TF, depth=2.0)
+    assert np.array_equal(bed[~wet], rough[~wet])
+    assert (bed[wet] <= water.surface[wet] - 2.0 + 1e-9).all()
+    middle = water.surface[20:60, 36:55]
+    assert np.abs(middle - ground[20:60, 36:55]).max() < 0.4
+    assert np.abs(np.diff(middle, axis=1)).max() < 0.1                # flat from bank to bank
+    assert np.isfinite(water.surface).any(axis=0).sum() == wet.any(axis=0).sum() + 2      # its edges lie in the banks
 
 
-def test_steep_water_is_white_and_shallow():
-    pool, wet = valley()
-    fall, _ = valley(steep=1.0)
-    still, white = (fill_river(ground, wet, TF, deepest=3.0) for ground in (pool, fall))
-    foam = white[1].foam[20:60, 36:55]
-    assert still[1].foam.max() == 0 and foam.mean() > 0.8
-    along, across = (np.abs(np.diff(foam, axis=axis)).mean() for axis in (0, 1))
-    assert along < 0.5 * across                        # streaks run down the river
-    assert (fall - white[0])[40, 45] < (pool - still[0])[40, 45]
-
-
-def test_rocks_stand_out_of_the_water():
+def test_rocks_do_not_stand_out_of_the_water():
     ground, wet = valley()
     ground[40, 45] += 4
-    bed, water = fill_river(ground, wet, TF)
-    assert bed[40, 45] == ground[40, 45] > water.surface[40, 45] + 2
+    bed, water = fill_river(ground, wet, TF, depth=2.0)
+    assert bed[40, 45] == pytest.approx(water.surface[40, 45] - 2)
 
 
 def test_no_water_raises():
@@ -55,14 +45,14 @@ def test_no_water_raises():
 def test_the_bed_shows_through_and_deep_water_takes_red_out(tmp_path):
     ground, wet = valley()
     seen = {}
-    for deepest in (0.3, 6.0):
-        bed, water = fill_river(ground, wet, TF, deepest=deepest)
+    for depth in (0.3, 6.0):
+        bed, water = fill_river(ground, wet, TF, depth=depth)
         terrain = terrain_from_grid(bed, TF, "EPSG:32611",
                                     lambda z: np.full((*z.shape, 3), 230, np.uint8), target_vertices=8000)
-        path = tmp_path / f"{deepest}.png"
+        path = tmp_path / f"{depth}.png"
         render_overhead(terrain, path, 160, exaggeration=1.0, samples=8, water=water)
         rgb = np.asarray(Image.open(path).convert("RGB")).astype(float)
-        seen[deepest] = rgb[rgb.shape[0] // 2, 74:86].mean(axis=0)
+        seen[depth] = rgb[rgb.shape[0] // 2, 74:86].mean(axis=0)
     shallow, deep = seen[0.3], seen[6.0]
     assert deep[0] < 0.5 * shallow[0]
     assert deep[2] > 1.5 * deep[0]
