@@ -26,19 +26,29 @@ from terrain_maker.terrain.map_render import ViewImage, cut_out, in_front_of, re
 from terrain_maker.terrain.unroll import unroll_path
 
 INCHES = (16, 20)
-SHAPE = 1.05                   # height of the picture over its width
 ELEVATION_SCALE = 1e-4         # heights in the mesh, as terrain_from_grid makes it
 EXAGGERATION = 1.5
-BACK_M, UP_M = 1100, 620       # the eye: behind the top of Nevada Fall, and over it
 CLEAR_M = 25                   # metres that the ground may hide of a place that is named
-AIM = "Vernal Fall"            # what lies in the middle of the picture
-LENS_MM = 26
 BEHIND_M, AHEAD_M, ASIDE_M = 1000, 4100, 2300      # land behind the end of the trail, past its start, aside
-KEEP_M, STRIP_M = 700, 1700    # unrolled: the bends that stay, and the land to each side
+KEEP_M, STRIP_M = 350, 2300    # unrolled: the bends that stay, and the land to each side
 DOWN_VALLEY = (37.7385, -119.6030), (37.7435, -119.5895), (37.7405, -119.5750)      # the strip goes on along the river
 WAY_M, EDGE_M = 20, 42
 WINDOW, CLEAREST, OVER_M = .022, .8, 8             # of see-through ground: radians to each side, and how clear
 LIGHT = dict(sun_elevation=50, sun_azimuth=128, sun_intensity=.25, sky_strength=.12, material="matte")
+
+
+class View(NamedTuple):
+    """The eye, behind the top of Nevada Fall and over it, and the place that lies in the middle of the picture."""
+
+    back_m: float
+    up_m: float
+    aim: str
+    lens_mm: float
+    shape: float               # height of the picture over its width
+
+
+ACROSS = View(1100, 620, "Vernal Fall", 26, 1.05)
+UNROLLED = View(1300, 1700, "Happy Isles", 24, 1.1)
 
 
 class Camera(NamedTuple):
@@ -54,6 +64,7 @@ class Scene(NamedTuple):
     layers: dict               # the water and the trail
     way: np.ndarray
     places: dict
+    view: View
 
 
 def main():
@@ -92,7 +103,8 @@ def scene_of(stops, args):
         strip = unroll_path(ground, grid.tf, course, STRIP_M, smooth=mist.SMOOTH, keep=KEEP_M, layers=layers).upright()
         way, places = mist.on_strip(strip, way), mist.on_strip(strip, places)
         ground, grid, layers = strip.dem, Grid(strip.transform, strip.dem.shape), strip.layers
-    return Scene(ground, grid, layers, way, dict(zip(stops, places)))
+    return Scene(ground, grid, layers, way, dict(zip(stops, places)),
+                 UNROLLED if args.unrolled else ACROSS)
 
 
 def name_places(page, view, scene):
@@ -133,18 +145,18 @@ def camera_from(eye, aim):
 
 
 def render(path, scene, args):
-    ground, grid, layers, way, places = scene
+    ground, grid, layers, way, places, view = scene
     bed, water = fill_river(ground, layers["river"] > .5, grid.tf)
-    top, aim = way[-1], places[AIM]
-    eye = (*(top + BACK_M * (top - way[0]) / np.hypot(*(top - way[0]))),
-           EXAGGERATION * (height_at(ground, grid, top) + UP_M))
+    top, aim = way[-1], places[view.aim]
+    eye = (*(top + view.back_m * (top - way[0]) / np.hypot(*(top - way[0]))),
+           EXAGGERATION * (height_at(ground, grid, top) + view.up_m))
     camera = camera_from(eye, (*aim, EXAGGERATION * height_at(ground, grid, aim)))
     if not args.solid:
         layers = layers | {"clear": clear_before(way, eye, EXAGGERATION * ground, grid)}
     lines = {name: layers[name] for name in ("edge", "way", "measure", "clear") if name in layers}
     wet = {name: layers[name] for name in ("river", "streams")}
-    render_perspective(mist.land(bed, grid.tf, wet, lines), path, args.width, round(SHAPE * args.width),
-                       **camera._asdict(), focal_length=LENS_MM, exaggeration=EXAGGERATION, samples=args.samples,
+    render_perspective(mist.land(bed, grid.tf, wet, lines), path, args.width, round(view.shape * args.width),
+                       **camera._asdict(), focal_length=view.lens_mm, exaggeration=EXAGGERATION, samples=args.samples,
                        water=water, see_through=not args.solid, **LIGHT)
 
 
