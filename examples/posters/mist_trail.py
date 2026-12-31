@@ -4,8 +4,8 @@ The Mist Trail partly unrolled, up the page: from Happy Isles past Vernal Fall t
 top of Half Dome.
 
 The long turns, such as the one around Half Dome, are taken out and the small bends stay. The land beside the trail
-comes along, so the walker's left is always on the left. It is cut out as a solid block, seen from a little to the
-right, and its wall shows how far the land stands above the valley floor. A small map has the trail as it really runs.
+comes along, so the walker's left is always on the left. It is seen from straight overhead, close enough that the high
+ground leans out. A small map has the trail as it really runs.
 
 The way to Nevada Fall doubles back at its end, so that land is unrolled along the river, which does not.
 
@@ -60,7 +60,7 @@ BEYOND_M = 420                 # metres of land past each end of the trail
 WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
-TILT = 14.0                    # degrees the camera leans over to the right; more, and cliffs hide the trail
+TILT = 0.0                     # degrees the camera leans over to the right; past 10, cliffs hide the trail
 # A high sun keeps the cliffs' shadows short; a weak sky keeps them clear of haze.
 LIGHT = dict(sun_elevation=58, sun_intensity=.32, sky_strength=.10, material="matte")
 DEPTH_M = 120                  # of the block below its lowest ground
@@ -171,11 +171,12 @@ def name_places(page, along, way):
 
 
 def lay_inset(page, path):
-    """The small map, in the corner under the block."""
+    """The small map, in the right-hand corner under the land."""
     picture, _ = cut_out(Image.open(path))
     wide = page.inch(INSET_INCHES)
     picture = picture.resize((wide, round(wide * picture.height / picture.width)), Image.LANCZOS)
-    page.image.paste(picture, (page.margin, page.line - page.inch(.8) - picture.height), picture)
+    corner = page.image.width - page.margin - wide, page.line - page.inch(.8) - picture.height
+    page.image.paste(picture, corner, picture)
 
 
 def render(path, strip, args):
