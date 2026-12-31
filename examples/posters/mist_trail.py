@@ -1,13 +1,12 @@
 #!/usr/bin/env python
 """
-The Mist Trail partly unrolled, up the page: from Happy Isles past Vernal Fall to the top of Nevada Fall, or on to the
-top of Half Dome.
+The Mist Trail, climbing the page: from Happy Isles past Vernal Fall to the top of Nevada Fall, or on to the top of
+Half Dome.
 
-The long turns, such as the one around Half Dome, are taken out and the small bends stay. The land beside the trail
-comes along, so the walker's left is always on the left. It is seen from straight overhead, close enough that the high
-ground leans out. A small map has the trail as it really runs.
-
-The way to Nevada Fall doubles back at its end, so that land is unrolled along the river, which does not.
+It is seen from straight overhead, close enough that the high ground leans out. The land around Nevada Fall is as it
+is, turned so that the trail climbs. The way to Half Dome is partly unrolled: the long turns are taken out and the small
+bends stay, and the land beside the trail comes along, so the walker's left is always on the left. A small map has that
+trail as it really runs.
 
     python examples/posters/mist_trail.py
     python examples/posters/mist_trail.py --to nevada-fall
@@ -27,7 +26,7 @@ from rasterio import Affine
 from scipy.spatial import cKDTree
 
 from lake_country import Look, colors, mako, paint, water
-from poster_style import TODAY, Page, poster_parser, rocks_of, save_print
+from poster_style import MUTED, TODAY, Page, poster_parser, rocks_of, save_print
 from region import DATA, UTM, Grid, overture, utm
 from terrain_maker.terrain.elevation_tiles import raster_dem
 from terrain_maker.terrain.map_render import OverheadImage, cut_out, render_overhead, solid_block, terrain_from_grid
@@ -45,21 +44,21 @@ PLACES = {"Happy Isles": (37.7325, -119.5580), "Vernal Fall": (37.7275, -119.543
 class Walk(NamedTuple):
     stops: tuple
     half_width: float        # metres of land on each side
-    keep: float              # as in unroll_path
+    keep: float              # as in unroll_path; not used on land that stays as it is
     around: float            # metres of land around the trail on the small map
     inches: tuple
-    river: str = ""          # unroll the land along this river instead of the trail, which may double back
+    unrolled: bool = True    # or the land as it is, turned so that the trail climbs the page
 
 
-WALKS = {"nevada-fall": Walk(("Happy Isles", "Vernal Fall", "Nevada Fall"), 620, 700, 500, (12, 24),
-                             "Merced River"),
+WALKS = {"nevada-fall": Walk(("Happy Isles", "Vernal Fall", "Nevada Fall"), 1_150, 0, 500, (16, 24),
+                             unrolled=False),
          "half-dome": Walk(("Happy Isles", "Vernal Fall", "Half Dome"), 1_150, 900, 650, (10, 30))}
 FOLDER = DATA / "mist_trail"
 SMOOTH = 60.0                  # metres over which the trail's small wiggles are ignored
 BEYOND_M = 420                 # metres of land past each end of the trail
 WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
-DISTANCE = 1.1                 # of the camera, in lengths of the strip
+DISTANCE = 1.8                 # of the camera, in lengths of the strip
 TILT = 0.0                     # degrees the camera leans over to the right; past 10, cliffs hide the trail
 # A high sun keeps the cliffs' shadows short; a weak sky keeps them clear of haze.
 LIGHT = dict(sun_elevation=58, sun_intensity=.32, sky_strength=.10, material="matte")
@@ -67,6 +66,7 @@ DEPTH_M = 120                  # of the block below its lowest ground
 INSET_INCHES, INSET_PX = 2.7, 1100      # width of the small map
 INSET_ROOM = 1.25                        # inches kept free for it under the block
 INSET_WAY_M, INSET_EDGE_M = 60, 120
+ARROW_ROOM = .45                          # or for the arrow to the north
 BESIDE_M = 300                 # places farther than this from the trail get no name
 GRANITE = LinearSegmentedColormap.from_list("granite", [
     "#1d1b4b", "#453781", "#8c4a86", "#cf6f72", "#f2ab74", "#fdeac0"])
@@ -89,21 +89,26 @@ def main():
     if not args.compose_only:
         grid = grid_around(way, walk.half_width + BEYOND_M + 300, args.cell)
         ground = raster_dem(LIDAR, *grid, UTM, path=FOLDER / f"lidar_{args.to}_{args.cell:g}m.tif").data
-        course = river_beside(walk.river, way) if walk.river else way
+        course = way if walk.unrolled else line_through(way)
         layers = water(grid, UTM, BOX, FOLDER / "water") | trail_cover(grid, way, WAY_M, EDGE_M)
         strip = unroll_path(ground, grid.tf, course, walk.half_width, smooth=SMOOTH, keep=keep, beyond=BEYOND_M,
                             layers=layers).upright()
         render(path, strip, args)
-        render_inset(path.with_suffix(".inset.png"), ground, grid, way, walk.around, args)
+        if walk.unrolled:
+            render_inset(path.with_suffix(".inset.png"), ground, grid, way, walk.around, args)
         np.save(path.with_suffix(".way.npy"), on_strip(strip, way))
     picture, corner = cut_out(Image.open(path))
     page = Page(walk.inches, picture, "The Mist Trail", PLACES["Happy Isles"], TODAY,
-                f"to {walk.stops[-1]}, {walked[-1] / 1609.344:.1f} miles, {'partly ' if keep else ''}unrolled",
-                below=INSET_ROOM, corner=corner, rocks=rocks_of(BOX))
+                f"to {walk.stops[-1]}, {walked[-1] / 1609.344:.1f} miles"
+                + (f", {'partly ' if keep else ''}unrolled" if walk.unrolled else ""),
+                below=INSET_ROOM if walk.unrolled else ARROW_ROOM, corner=corner, rocks=rocks_of(BOX))
     view = OverheadImage.load(path.with_suffix(".overhead.npz"))
     along = view.xy(*np.load(path.with_suffix(".way.npy")).T) + page.origin
     name_places(page, along, way)
-    lay_inset(page, path.with_suffix(".inset.png"))
+    if walk.unrolled:
+        lay_inset(page, path.with_suffix(".inset.png"))
+    else:
+        point_north(page, way[-1] - way[0])
     save_print(page.finish(CREDIT), args.output_dir / f"mist_trail_{args.to}.png")
 
 
@@ -120,12 +125,12 @@ def trail_through(stops):
                     [utm(*stop) for stop in stops])
 
 
-def river_beside(name, way):
-    """A river from the point nearest to the start of a way to that nearest to its end."""
-    rows = overture(BOX, "base", "water", ["geometry", "subtype", "names"], FOLDER / "rivers").to_pylist()
-    shapes = [row["geometry"] for row in rows
-              if row["subtype"] == "river" and (row["names"] or {}).get("primary") == name]
-    return shortest([shape for shape in shapes if shapely.from_wkb(shape).geom_type == "LineString"], way[[0, -1]])
+def line_through(way):
+    """The straight line from the start of a way to its end, moved sideways to have as much of the way on each side."""
+    ahead = way[-1] - way[0]
+    right = np.array([ahead[1], -ahead[0]]) / np.hypot(*ahead)
+    aside = (way - way[0]) @ right
+    return way[[0, -1]] + (aside.min() + aside.max()) / 2 * right
 
 
 def shortest(shapes, stops):
@@ -155,7 +160,7 @@ def name_places(page, along, way):
 
     along is the points of way in pixels of the page.
     """
-    face, gap = page.type(.15), page.inch(.16)
+    face, gap, clear = page.type(.15), page.inch(.16), page.inch(.1)
     for name, place in PLACES.items():
         away = np.hypot(*(way - utm(*place)).T)
         if away.min() > BESIDE_M:
@@ -163,11 +168,25 @@ def name_places(page, along, way):
         x, y = along[away.argmin()]
         for at, anchor, align in (((x - gap, y), "rm", "right"), ((x + 2.5 * gap, y), "lm", "left")):
             left, top, right, bottom = page.draw.textbbox(at, name, font=face, anchor=anchor, align=align)
-            if not ((along > (left, top)) & (along < (right, bottom))).all(axis=1).any():
+            inside = (along > (left - clear, top - clear)) & (along < (right + clear, bottom + clear))
+            if not inside.all(axis=1).any():
                 break
         box = [round(v) for v in (left, top, right, bottom)]
         dark = np.asarray(page.image.crop(box).convert("L")).mean() < 150
         page.draw.text(at, name, font=face, fill=PALE if dark else NIGHT, anchor=anchor, align=align)
+
+
+def point_north(page, up):
+    """A small arrow to the north, under the land, on a page whose top lies in the direction up."""
+    long, face = page.inch(.3), page.type(.17)
+    north = -up / np.hypot(*up)                             # in pixels, right and down
+    middle = np.array([page.margin + long, page.bottom - long])
+    tail, tip = middle - north * long / 2, middle + north * long / 2
+    page.draw.line([*tail, *tip], fill=MUTED, width=page.inch(.012))
+    side = np.array([-north[1], north[0]])
+    for turn in (-1, 1):
+        page.draw.line([*tip, *(tip + long / 4 * (.5 * turn * side - north))], fill=MUTED, width=page.inch(.012))
+    page.draw.text(tuple(tip + north * page.inch(.13)), "N", font=face, fill=MUTED, anchor="mm")
 
 
 def lay_inset(page, path):
