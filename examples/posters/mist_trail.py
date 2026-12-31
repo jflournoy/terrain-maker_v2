@@ -201,7 +201,7 @@ def name_places(page, along, way):
 
 
 def key_to(page, words, left=.75, above=.3):
-    """The colors of the measure from its lowest to its highest, at inches from the margin and over the page's bottom."""
+    """The colors of the measure from lowest to highest, at inches from the margin and over the page's bottom."""
     left, middle = page.margin + page.inch(left), page.bottom - page.inch(above)
     wide, tall = page.inch(1.5), page.inch(.09)
     low, _, high, *name = words.split(maxsplit=3)
@@ -313,15 +313,20 @@ def trail_cover(grid, way, wide, edge):
 
 def land(dem, transform, wet, lines):
     """The terrain, colored by height, with its water and the trail on it."""
-    return terrain_from_grid(dem, transform, UTM, painted, wet | lines, target_vertices=int(1.05 * dem.size))
+    layers = wet | lines
+    return terrain_from_grid(dem, transform, UTM, lambda z, *covers: painted(z, **dict(zip(layers, covers))), layers,
+                             target_vertices=int(1.05 * dem.size))
 
 
-def painted(z, river, streams, edge, way, measure=None):
-    """The colors of ground at heights z, given how much of each cell the water and the trail cover."""
+def painted(z, river, streams, edge, way, measure=None, clear=None):
+    """The colors of ground at heights z, how clear it is, and how much of each cell the water and trail cover."""
     rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, WASHED * np.clip(2 * river - 1, 0, 1), BED)
     rgb = paint(rgb, .85 * edge, EDGE)
     color = np.array(LOOK.way) / 255 if measure is None else MEASURE(measure)[..., :3]
-    return (255 * paint(rgb, way, color)).astype(np.uint8)
+    rgb = paint(rgb, way, color)
+    if clear is not None:
+        rgb = np.dstack([rgb, 1 - clear])
+    return (255 * rgb).astype(np.uint8)
 
 
 if __name__ == "__main__":

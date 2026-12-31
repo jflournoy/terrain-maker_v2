@@ -308,6 +308,7 @@ def apply_colormap_material(
     material: bpy.types.Material,
     terrain_material: Optional[str] = None,
     glow: float = 0.0,
+    see_through: bool = False,
 ) -> None:
     """
     Create a physically-based material for terrain visualization using vertex colors.
@@ -328,7 +329,11 @@ def apply_colormap_material(
             If None, uses DEFAULT_TERRAIN_MATERIAL ("satin").
         glow: Light given off by vertices of alpha 0, in their own color; those of alpha 1 give none.
             It keeps a line across the terrain bright where a mountain shades it.
+        see_through: The camera sees through vertices of alpha 0, and not through those of alpha 1. Light and shadow
+            fall as if all were solid. It cannot go with glow, as both read alpha.
     """
+    if glow and see_through:
+        raise ValueError("glow and see_through both read the alpha of the colors; use one of them")
     # Get material parameters from preset
     preset_name = terrain_material or DEFAULT_TERRAIN_MATERIAL
     params = get_terrain_material_params(preset_name)  # unknown name raises
@@ -389,12 +394,27 @@ def apply_colormap_material(
 
         # Connect to output
         links.new(principled.outputs["BSDF"], output.inputs["Surface"])
+        if see_through:
+            _clear_to_camera(nodes, links, principled, vertex_color.outputs["Alpha"], output)
 
         logger.info(f"Material setup completed: {preset_name} (roughness={params['roughness']})")
 
     except Exception as e:
         logger.error(f"Error setting up material: {str(e)}")
         raise
+
+
+def _clear_to_camera(nodes, links, surface, opacity, output):
+    """Let the camera, and no other ray, pass through a surface where its opacity is low."""
+    sight, clear, mix = (nodes.new(f"ShaderNode{kind}") for kind in ("LightPath", "BsdfTransparent", "MixShader"))
+    seen = nodes.new("ShaderNodeMapRange")             # clear by 1 - opacity to the camera, and by 0 to other rays
+    seen.inputs["From Min"].default_value, seen.inputs["From Max"].default_value = 1.0, 0.0
+    links.new(opacity, seen.inputs["Value"])
+    links.new(sight.outputs["Is Camera Ray"], seen.inputs["To Max"])
+    links.new(seen.outputs["Result"], mix.inputs[0])
+    links.new(surface.outputs["BSDF"], mix.inputs[1])
+    links.new(clear.outputs["BSDF"], mix.inputs[2])
+    links.new(mix.outputs["Shader"], output.inputs["Surface"])
 
 
 def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.10, 0.55, 0.72),

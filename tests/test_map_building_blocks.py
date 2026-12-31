@@ -352,6 +352,39 @@ def test_clear_parts_of_a_terrain_glow_in_the_dark(tmp_path):
     assert on_line > beside + 80
 
 
+def test_only_the_ridge_before_a_hidden_line_is_see_through(tmp_path):
+    from terrain_maker.terrain.map_render import in_front_of, render_perspective, terrain_from_grid
+
+    tf, dem = Affine(10, 0, 480000, 0, -10, 3650000), np.zeros((80, 80), np.float32)
+    dem += np.clip(140 - 12 * np.abs(np.arange(80) - 48), 0, None)[:, None]      # a ridge before the line
+    x = np.arange(480300, 480500, 5.0)
+    line = np.column_stack([x, np.full(len(x), 3649800.0), np.zeros(len(x))])
+    eye = (480400, 3648600, 300)
+    clear = in_front_of(line, eye, dem, tf, width=.03, margin=5)
+    assert clear[36:60, 30:50].max() > .8
+    assert clear[:35].max() == 0 and clear[:, :10].max() == 0
+    assert in_front_of(line, eye, 0 * dem, tf, width=.03, margin=5).max() == 0
+
+    def red_behind(see_through):
+        def colors(z, there, clear):
+            rgb = np.where(there[..., None] > .5, (255, 0, 0), (90, 90, 90))
+            return np.dstack([rgb, 255 * (1 - np.clip(3 * clear, 0, 1))]).astype(np.uint8)
+
+        there = np.zeros_like(dem)
+        there[16:24, 30:50] = 1
+        terrain = terrain_from_grid(dem, tf, UTM, colors, {"there": there, "clear": clear.astype("f4")},
+                                    target_vertices=dem.size)
+        away = np.hypot(1200, 300)
+        render_perspective(terrain, tmp_path / "ridge.png", 160, 120, look_at=(480400, 3649800), heading=0,
+                           pitch=np.degrees(np.arctan2(300, 1200)), distance=away, exaggeration=1.0, samples=4,
+                           see_through=see_through)
+        pixels = np.asarray(Image.open(tmp_path / "ridge.png").convert("RGB")).astype(int)
+        return ((pixels[..., 0] - pixels[..., 1]) > 60).sum()
+
+    assert red_behind(False) == 0
+    assert red_behind(True) > 50
+
+
 def test_cut_out_can_keep_islands():
     from terrain_maker.terrain.map_render import cut_out
 

@@ -21,6 +21,7 @@ from PIL import Image
 from pyproj import Transformer
 from rasterio import Affine
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 from terrain_maker.terrain.clear_water import ClearWater, lay_water
 from terrain_maker.terrain.core import Terrain, flip_raster, scale_elevation
@@ -314,7 +315,7 @@ def terrain_from_grid(dem, transform, crs: str, color_func, layers=None, *, targ
     Args:
         dem: Heights in metres.
         color_func: Called with the heights in metres and then each layer, on the mesh's grid;
-            returns RGB colors, or RGBA for a glow.
+            returns RGB colors, or RGBA for a glow or see_through.
         layers: {name: array on dem's grid}, passed to color_func in this order.
         elevation_scale: The mesh holds heights times this. It is kept as terrain.elevation_scale,
             so that render_map and render_perspective can take an exaggeration.
@@ -412,13 +413,54 @@ def render_map(terrain, path, width: int, height: int, *, scale_factor: float = 
     return image
 
 
+def in_front_of(line, eye, heights, transform, *, width: float, margin: float) -> np.ndarray:
+    """Which ground hides a line from an eye, to make it see-through there.
+
+    Args:
+        line: (n, 3) points x, y and height, close together, lying on the ground.
+        eye: x, y and height of the eye.
+        heights: Heights of the ground on a north-up grid, in the units of x and y, as exaggerated as they are drawn.
+        width: How far to each side of the line the ground gives way, in radians as the eye sees it.
+        margin: How far the ground must rise over a line of sight to hide what lies behind, in the units of x and y.
+            It keeps the line from being hidden by the bumps of the ground that it lies on.
+
+    Returns:
+        Array on the grid: 1 in front of the hidden parts of the line, falling to 0 at the width from them.
+    """
+    line, eye = np.asarray(line, dtype=float), np.asarray(eye, dtype=float)
+    clear = np.zeros(heights.shape)
+    away = line - eye
+    far = np.linalg.norm(away, axis=1)
+    share = np.linspace(1, 0, 2 * max(heights.shape))[1:-1]           # of the way from the eye, from the line inward
+    col, row = ~transform * tuple(eye[axis] + np.outer(away[:, axis], share) for axis in (0, 1))
+    col, row = np.floor(col).astype(int), np.floor(row).astype(int)
+    on = (row >= 0) & (col >= 0) & (row < heights.shape[0]) & (col < heights.shape[1])
+    under = np.zeros(on.shape, dtype=bool)
+    under[on] = heights[row[on], col[on]] > (eye[2] + np.outer(away[:, 2], share))[on] + margin
+    hidden = under.any(axis=1)
+    if not hidden.any():
+        return clear
+    away, far = away[hidden], far[hidden]
+    back = far * share[under[hidden].argmax(axis=1)]                  # to the far side of what hides each point
+    row, col = np.nonzero(np.isfinite(heights))
+    ground = np.column_stack([*(transform * (col + .5, row + .5)), heights[row, col]]) - eye
+    reach = np.linalg.norm(ground, axis=1)
+    beside, nearest = cKDTree(away / far[:, None]).query(ground / reach[:, None], distance_upper_bound=width,
+                                                         workers=-1)
+    near = np.flatnonzero(np.isfinite(beside))
+    near = near[reach[near] < back[nearest[near]] + (far * width)[nearest[near]]]
+    clear[row[near], col[near]] = 1 - beside[near] / width
+    return clear
+
+
 def render_perspective(terrain, path, width: int, height: int, *, look_at, heading: float = 0.0,
                        pitch: float = 35.0, roll: float = 0.0, distance: float, focal_length: float = 50.0,
                        scale_factor: float = 100.0, height_scale: float = 10.0,
                        exaggeration: Optional[float] = None,
                        sun_elevation: float = 35.0, sun_azimuth: float = 315.0, sun_intensity: float = 0.14,
                        sky_strength: float = 0.25, samples: int = 48, material: str = "eggshell", glow: float = 0.0,
-                       use_gpu: bool = False, water: Optional[ClearWater] = None, **mesh_options) -> ViewImage:
+                       use_gpu: bool = False, water: Optional[ClearWater] = None, see_through: bool = False,
+                       **mesh_options) -> ViewImage:
     """Render a perspective view across a terrain, replacing whatever is in the Blender scene.
 
     Nothing is drawn behind the terrain, so the background is black.
@@ -432,6 +474,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
         roll: Degrees the camera is turned clockwise about its line of sight.
         distance: From the camera to look_at, in CRS units (usually metres).
         water: Clear water to lay over the ground, from fill_river; for terrains made by terrain_from_grid.
+        see_through: The camera sees through the terrain where the color function returns alpha 0; see in_front_of.
         Other arguments are as in render_map.
 
     Returns:
@@ -443,7 +486,7 @@ def render_perspective(terrain, path, width: int, height: int, *, look_at, headi
     clear_scene()
     mesh = terrain.create_mesh(scale_factor=scale_factor, height_scale=height_scale, center_model=True,
                                **{"boundary_extension": False, **mesh_options})
-    apply_colormap_material(mesh.data.materials[0], terrain_material=material, glow=glow)
+    apply_colormap_material(mesh.data.materials[0], terrain_material=material, glow=glow, see_through=see_through)
     world = _world_from_map(terrain, mesh)
     if water is not None:
         lay_water(water, world, terrain.elevation_scale)
