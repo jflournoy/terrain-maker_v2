@@ -60,7 +60,7 @@ BEYOND_M = 420                 # metres of land past each end of the trail
 WAY_M, EDGE_M = 16, 34         # widths the trail and its dark edge are drawn at
 EXAGGERATION = 1.0
 DISTANCE = 1.1                 # of the camera, in lengths of the strip
-TILT = 26.0                    # degrees the camera leans over to the right
+TILT = 14.0                    # degrees the camera leans over to the right; more, and cliffs hide the trail
 # A high sun keeps the cliffs' shadows short; a weak sky keeps them clear of haze.
 LIGHT = dict(sun_elevation=58, sun_intensity=.32, sky_strength=.10, material="matte")
 DEPTH_M = 120                  # of the block below its lowest ground
