@@ -54,27 +54,26 @@ def drive_routes(segments, start: Tuple[float, float], places: Sequence[Tuple[fl
     The fastest way to drive from one place to each of others, on the terms of drive_times.
 
     Args:
-        places: (latitude, longitude) of each. The drive ends on the road nearest to it.
+        places: (latitude, longitude) of each. The drive ends on the nearest road that can be reached.
 
     Raises:
-        ValueError: If there are no roads of these classes, or none leads to one of the places.
+        ValueError: If there are no roads of these classes.
     """
     lines, hours, joints = _roads(segments, kmh)
     network, node, stretch, lon, lat = _network(lines, hours, joints)
     reached, before = dijkstra(network, directed=False, indices=_nearest(lon, lat, start), return_predecessors=True)
     narrow = np.cos(np.radians(start[0]))
-    on_page = shapely.STRtree(shapely.transform(lines, lambda points: points * [narrow, 1]))
+    open_roads = np.unique(joints.road[np.isfinite(reached[node])])
+    on_page = shapely.STRtree(shapely.transform(lines[open_roads], lambda points: points * [narrow, 1]))
 
     drives = []
     for place in places:
         spot = shapely.Point(place[1] * narrow, place[0])
-        road = on_page.nearest(spot)
-        along = shapely.line_locate_point(on_page.geometries[road], spot, normalized=True)
+        nearest = on_page.nearest(spot)
+        road, along = open_roads[nearest], shapely.line_locate_point(on_page.geometries[nearest], spot, normalized=True)
         here = np.flatnonzero(joints.road == road)
         arrivals = reached[node[here]] + np.abs(joints.along[here] - along) * hours[road]
         last = here[arrivals.argmin()]
-        if not np.isfinite(arrivals.min()):
-            raise ValueError(f"No road leads to {place}")
         parts, at = [_part(lines[road], joints.along[last], along)], node[last]
         while before[at] >= 0:
             row = stretch[tuple(sorted((before[at], at)))]

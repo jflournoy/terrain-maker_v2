@@ -53,6 +53,6 @@ def test_a_route_follows_the_roads_and_ends_on_the_one_beside_the_place():
     assert east.hours == pytest.approx(1.5, abs=.02)
 
 
-def test_a_place_that_no_road_leads_to_raises():
-    with pytest.raises(ValueError, match="No road leads"):
-        drive_routes(table(*ROADS), (0, 0), [(5, 5.5)], {"motorway": 111.32, "primary": 55.3})
+def test_a_route_ends_on_the_nearest_road_that_can_be_reached():
+    (drive,) = drive_routes(table(*ROADS), (0, 0), [(5, 5.5)], {"motorway": 111.32, "primary": 55.3})
+    assert drive.line.coords[-1] == pytest.approx((1, 1), abs=.01)      # not on the road beside it, an island
