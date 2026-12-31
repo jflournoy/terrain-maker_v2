@@ -1,11 +1,12 @@
 #!/usr/bin/env python
 """
-The Mist Trail looking back: from over the top of Nevada Fall, down past Vernal Fall to Happy Isles and Yosemite Valley.
+The Mist Trail seen along its length: from over the top of Nevada Fall, down past Vernal Fall to Happy Isles and Yosemite Valley.
 
 The ground that hides the trail is see-through there. Or the trail is partly unrolled, to run straight down the picture.
 
     python examples/posters/mist_trail_back.py
-    python examples/posters/mist_trail_back.py --unrolled
+    python examples/posters/mist_trail_back.py --unrolled --solid
+    python examples/posters/mist_trail_back.py --unrolled --solid --up            # from Happy Isles instead
     python examples/posters/mist_trail_back.py --measure heart.csv                # as in mist_trail.py
     python examples/posters/mist_trail_back.py --width 1000 --cell 8 --samples 8  # a draft
 """
@@ -34,21 +35,23 @@ KEEP_M, STRIP_M = 350, 2300    # unrolled: the bends that stay, and the land to 
 DOWN_VALLEY = (37.7385, -119.6030), (37.7435, -119.5895), (37.7405, -119.5750)      # the strip goes on along the river
 WAY_M, EDGE_M = 20, 42
 WINDOW, CLEAREST, OVER_M = .022, .8, 8             # of see-through ground: radians to each side, and how clear
-LIGHT = dict(sun_elevation=50, sun_azimuth=128, sun_intensity=.25, sky_strength=.12, material="matte")
+LIGHT = dict(sun_elevation=50, sun_intensity=.25, sky_strength=.12, material="matte")
 
 
 class View(NamedTuple):
-    """The eye, behind the top of Nevada Fall and over it, and the place that lies in the middle of the picture."""
+    """The eye, behind one end of the trail and over it, and the place that lies in the middle of the picture."""
 
     back_m: float
     up_m: float
     aim: str
     lens_mm: float
     shape: float               # height of the picture over its width
+    sun_azimuth: float
 
 
-ACROSS = View(1100, 620, "Vernal Fall", 26, 1.05)
-UNROLLED = View(1300, 1700, "Happy Isles", 24, 1.1)
+ACROSS = View(1100, 620, "Vernal Fall", 26, 1.05, 128)
+UNROLLED = View(1300, 1700, "Happy Isles", 24, 1.1, 128)
+UP = View(2100, 1500, "Vernal Fall", 25, 1.1, 150)                 # along the unrolled trail from its start
 
 
 class Camera(NamedTuple):
@@ -71,15 +74,19 @@ def main():
     parser = poster_parser(__doc__, __file__, width=4600, cell=2, samples=64)
     parser.add_argument("--measure", type=Path, help="as in mist_trail.py")
     parser.add_argument("--unrolled", action="store_true", help="take the long turns out of the trail")
+    parser.add_argument("--up", action="store_true", help="look up the unrolled trail from its start")
     parser.add_argument("--solid", action="store_true", help="let the ground hide the trail")
     args = parser.parse_args()
-    path = args.output_dir / ("back_unrolled.png" if args.unrolled else "back.png")
+    if args.up and not args.unrolled:
+        parser.error("--up needs --unrolled")
+    path = args.output_dir / (("up" if args.up else "back") + ("_unrolled" if args.unrolled else "") + ".png")
     stops = mist.WALKS["nevada-fall"].stops
     scene = scene_of(stops, args)
     if not args.compose_only:
         render(path, scene, args)
     picture, corner = cut_out(Image.open(path))
-    page = Page(INCHES, picture, "The Mist Trail", mist.PLACES[stops[-1]], TODAY, f"looking back from {stops[-1]}",
+    end, words = (stops[0], "looking up from") if args.up else (stops[-1], "looking back from")
+    page = Page(INCHES, picture, "The Mist Trail", mist.PLACES[end], TODAY, f"{words} {end}",
                 below=mist.ARROW_ROOM if args.measure else 0, corner=corner, rocks=rocks_of(mist.BOX))
     name_places(page, ViewImage.load(path.with_suffix(".view.json")), scene)
     if args.measure:
@@ -104,18 +111,19 @@ def scene_of(stops, args):
         way, places = mist.on_strip(strip, way), mist.on_strip(strip, places)
         ground, grid, layers = strip.dem, Grid(strip.transform, strip.dem.shape), strip.layers
     return Scene(ground, grid, layers, way, dict(zip(stops, places)),
-                 UNROLLED if args.unrolled else ACROSS)
+                 UP if args.up else UNROLLED if args.unrolled else ACROSS)
 
 
 def name_places(page, view, scene):
-    """The name of each place that no mountain hides, over it."""
-    heights = scene.ground * ELEVATION_SCALE
+    """The name of each place that no mountain hides, to the right of it, and of the last to the left."""
+    heights, last = scene.ground * ELEVATION_SCALE, list(scene.places)[-1]
     for stop, place in scene.places.items():
         height = height_at(heights, scene.grid, place)
         if not view.visible(*place, height, heights, scene.grid.tf, clearance=CLEAR_M * ELEVATION_SCALE):
             continue
-        at = view.xyz(*place, height) + page.origin
-        page.draw.text(tuple(at - (0, page.inch(.16))), stop, font=page.type(.17), fill=mist.PALE, anchor="mb",
+        x, y = view.xyz(*place, height) + page.origin
+        side, anchor = (-1, "rm") if stop == last else (1, "lm")
+        page.draw.text((x + side * page.inch(.3), y), stop, font=page.type(.17), fill=mist.PALE, anchor=anchor,
                        stroke_width=page.inch(.008), stroke_fill=mist.NIGHT)
 
 
@@ -147,9 +155,10 @@ def camera_from(eye, aim):
 def render(path, scene, args):
     ground, grid, layers, way, places, view = scene
     bed, water = fill_river(ground, layers["river"] > .5, grid.tf)
-    top, aim = way[-1], places[view.aim]
-    eye = (*(top + view.back_m * (top - way[0]) / np.hypot(*(top - way[0]))),
-           EXAGGERATION * (height_at(ground, grid, top) + view.up_m))
+    near, far = (way[0], way[-1]) if args.up else (way[-1], way[0])
+    eye = (*(near + view.back_m * (near - far) / np.hypot(*(near - far))),
+           EXAGGERATION * (height_at(ground, grid, near) + view.up_m))
+    aim = places[view.aim]
     camera = camera_from(eye, (*aim, EXAGGERATION * height_at(ground, grid, aim)))
     if not args.solid:
         layers = layers | {"clear": clear_before(way, eye, EXAGGERATION * ground, grid)}
@@ -157,7 +166,7 @@ def render(path, scene, args):
     wet = {name: layers[name] for name in ("river", "streams")}
     render_perspective(mist.land(bed, grid.tf, wet, lines), path, args.width, round(view.shape * args.width),
                        **camera._asdict(), focal_length=view.lens_mm, exaggeration=EXAGGERATION, samples=args.samples,
-                       water=water, see_through=not args.solid, **LIGHT)
+                       water=water, see_through=not args.solid, sun_azimuth=view.sun_azimuth, **LIGHT)
 
 
 def clear_before(way, eye, heights, grid):
