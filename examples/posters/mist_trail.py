@@ -25,7 +25,6 @@ import shapely
 from matplotlib.colors import LinearSegmentedColormap, to_rgb
 from PIL import Image
 from rasterio import Affine
-from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from lake_country import Look, colors, mako, paint
@@ -83,9 +82,8 @@ GRANITE = LinearSegmentedColormap.from_list("granite", [
 LOOK = Look(GRANITE, (0, 1), .9, mako(.60, .30), to_rgb("#1d1b4b"), 1.2, (255, 205, 30))
 EDGE = to_rgb("#120f2e")
 MEASURE = LinearSegmentedColormap.from_list("measure", ["#6379b8", "#a7adb6", "#e3cc74", "#fff12b"])
-STONE_M = 0.4                             # height of the stones made up for the bed, which no survey shows
-BED = np.array(to_rgb("#d8d3bd"))                   # the ground under the river
-RIVER_M, BANK_M = 12, 2                   # width of a river mapped only as a line; and added to each bank of the others
+BED = to_rgb("#cfd8c8")                   # the ground under the river
+RIVER_M, BANK_M = 18, 5                   # width of a river mapped only as a line; and added to each bank of the others
 STREAM_M, STREAM = 7, .5
 PALE, NIGHT = "#fdf6e6", "#2a2450"        # names on dark land and on light
 CREDIT = "Heights: USGS lidar, 2019. Overture Maps."
@@ -181,13 +179,13 @@ def name_places(page, along, way):
 
     along is the points of way in pixels of the page.
     """
-    face, gap, clear = page.type(.15), page.inch(.16), page.inch(.1)
+    face, gap, clear = page.type(.15), page.inch(.45), page.inch(.1)
     for name, place in PLACES.items():
         away = np.hypot(*(way - utm(*place)).T)
         if away.min() > BESIDE_M:
             continue
         x, y = along[away.argmin()]
-        for at, anchor, align in (((x - gap, y), "rm", "right"), ((x + 2.5 * gap, y), "lm", "left")):
+        for at, anchor, align in (((x - gap, y), "rm", "right"), ((x + gap, y), "lm", "left")):
             left, top, right, bottom = page.draw.textbbox(at, name, font=face, anchor=anchor, align=align)
             inside = (along > (left - clear, top - clear)) & (along < (right + clear, bottom + clear))
             if not inside.all(axis=1).any():
@@ -233,10 +231,9 @@ def lay_inset(page, path):
 
 def render(path, strip, args):
     bed, water = fill_river(strip.dem, strip.layers["river"] > .5, strip.transform)
-    strip.layers["stones"] = stones(bed.shape, strip.transform.a)
-    dem, transform, wet = solid_block(bed + STONE_M * strip.layers["stones"] * (strip.layers["river"] > .5), strip.transform, strip.layers, depth=DEPTH_M)
+    dem, transform, wet = solid_block(bed, strip.transform, strip.layers, depth=DEPTH_M)
     dry = 1 - wet.pop("wall")
-    lines = {name: wet.pop(name) for name in ("edge", "way", "stones", "measure") if name in wet}
+    lines = {name: wet.pop(name) for name in ("edge", "way", "measure") if name in wet}
     terrain = land(dem, transform, *({name: layer * dry for name, layer in part.items()} for part in (wet, lines)))
     render_overhead(terrain, path, args.width, exaggeration=EXAGGERATION, distance=DISTANCE, tilt=TILT,
                     samples=args.samples, water=water, **LIGHT)
@@ -251,7 +248,6 @@ def render_inset(path, ground, grid, way, around, args):
     lines = trail_cover(grid, way, INSET_WAY_M, INSET_EDGE_M)
     wet = waters(grid, lines["edge"])
     bed, water = fill_river(ground[rows, cols], wet["river"] > .5, grid.tf)
-    lines["stones"] = stones(bed.shape, grid.cell)
     render_overhead(land(bed, grid.tf, wet, lines), path, INSET_PX, exaggeration=EXAGGERATION, samples=args.samples,
                     water=water, **LIGHT)
 
@@ -267,13 +263,6 @@ def waters(grid, trail):
             (rivers if row["subtype"] == "river" else streams).append(shapely.get_coordinates(shape))
     river = np.maximum(grid.burn(shapes), grid.lines(rivers, RIVER_M))
     return {"river": river * (trail < .5), "streams": STREAM * grid.lines(streams, STREAM_M)}
-
-
-def stones(shape, cell):
-    """Boulders and gravel for a river's bed, as heights around 0 from noise of a few sizes in metres."""
-    noise = np.random.default_rng(3).normal(size=shape)
-    sizes = [ndimage.gaussian_filter(noise, size / cell) for size in (1.2, 3)]
-    return np.clip(sum(layer / layer.std() for layer in sizes) / 3, -1, 1)
 
 
 def read_measure(path):
@@ -303,9 +292,8 @@ def trail_cover(grid, way, wide, edge):
 def land(dem, transform, wet, lines):
     """The terrain, colored by height, with its water and the trail on it."""
     def painted(z, *layers):
-        river, streams, edge, way, stone, *measure = layers
-        bed = BED * (.92 + .16 * stone)[..., None]
-        rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, np.clip(2 * river - 1, 0, 1), bed)
+        river, streams, edge, way, *measure = layers
+        rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, np.clip(2 * river - 1, 0, 1), BED)
         rgb = paint(rgb, .85 * edge, EDGE)
         color = MEASURE(measure[0])[..., :3] if measure else np.array(LOOK.way) / 255
         return (255 * paint(rgb, way, color)).astype(np.uint8)

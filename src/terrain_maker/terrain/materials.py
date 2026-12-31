@@ -397,7 +397,7 @@ def apply_colormap_material(
         raise
 
 
-def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.03, 0.36, 0.48),
+def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.02, 0.40, 0.58),
                       foam=(0.93, 0.97, 0.98), roughness: float = 0.08) -> None:
     """Make a material clear water, which takes more of the light the deeper it is, under foam.
 

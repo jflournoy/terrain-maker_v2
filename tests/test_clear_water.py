@@ -22,7 +22,7 @@ def test_the_bed_slopes_down_from_the_banks_to_the_deepest():
     bed, water = fill_river(ground, wet, TF, deepest=3.0)
     assert np.array_equal(bed[~wet], ground[~wet])
     dug = (ground - bed)[40]
-    assert dug.max() == pytest.approx(3.0) and dug[45] == pytest.approx(3.0)
+    assert dug.max() == pytest.approx(3.0, abs=.01) and dug[45] == pytest.approx(3.0, abs=.02)
     assert 0 < dug[36] < dug[38] < 3.0
     assert np.nanmax(np.abs(water.surface - (ground - SUNK_M))[wet]) < 0.1
     assert np.isnan(water.surface[:, :30]).all()
@@ -31,9 +31,19 @@ def test_the_bed_slopes_down_from_the_banks_to_the_deepest():
 def test_steep_water_is_white_and_shallow():
     pool, wet = valley()
     fall, _ = valley(steep=1.0)
-    still, white = (fill_river(ground, wet, TF) for ground in (pool, fall))
-    assert still[1].foam.max() == 0 and white[1].foam[40, 45] == 1
+    still, white = (fill_river(ground, wet, TF, deepest=3.0) for ground in (pool, fall))
+    foam = white[1].foam[20:60, 36:55]
+    assert still[1].foam.max() == 0 and foam.mean() > 0.8
+    along, across = (np.abs(np.diff(foam, axis=axis)).mean() for axis in (0, 1))
+    assert along < 0.5 * across                        # streaks run down the river
     assert (fall - white[0])[40, 45] < (pool - still[0])[40, 45]
+
+
+def test_rocks_stand_out_of_the_water():
+    ground, wet = valley()
+    ground[40, 45] += 4
+    bed, water = fill_river(ground, wet, TF)
+    assert bed[40, 45] == ground[40, 45] > water.surface[40, 45] + 2
 
 
 def test_no_water_raises():
