@@ -51,7 +51,7 @@ class View(NamedTuple):
 
 ACROSS = View(1100, 620, "Vernal Fall", 26, 1.05, 128)
 UNROLLED = View(1300, 1700, "Happy Isles", 24, 1.1, 128)
-UP = View(1300, 350, "Nevada Fall", 22, 1.1, 150)                  # along the unrolled trail from its start
+UP = View(1300, 350, "Nevada Fall", 22, 1.3, 150)                  # along the unrolled trail from its start
 
 
 class Camera(NamedTuple):
@@ -88,7 +88,7 @@ def main():
     end, words = (stops[0], "looking up from") if args.up else (stops[-1], "looking back from")
     page = Page(INCHES, picture, "The Mist Trail", mist.PLACES[end], TODAY, f"{words} {end}",
                 below=mist.ARROW_ROOM if args.measure else 0, corner=corner, rocks=rocks_of(mist.BOX))
-    name_places(page, ViewImage.load(path.with_suffix(".view.json")), scene)
+    name_places(page, ViewImage.load(path.with_suffix(".view.json")), scene, args)
     if args.measure:
         mist.key_to(page, mist.read_measure(args.measure).words, left=0, above=-.2)
     save_print(page.finish(mist.CREDIT + f" Heights drawn {EXAGGERATION:g} times."),
@@ -114,16 +114,16 @@ def scene_of(stops, args):
                  UP if args.up else UNROLLED if args.unrolled else ACROSS)
 
 
-def name_places(page, view, scene):
-    """The name of each place that no mountain hides, to the right of it, and of the last to the left."""
+def name_places(page, view, scene, args):
+    """The name of each place that no solid mountain hides: right of it, but left of Nevada Fall if seen from there."""
     heights, last = scene.ground * ELEVATION_SCALE, list(scene.places)[-1]
     for stop, place in scene.places.items():
         height = height_at(heights, scene.grid, place)
-        if not view.visible(*place, height, heights, scene.grid.tf, clearance=CLEAR_M * ELEVATION_SCALE):
+        if args.solid and not view.visible(*place, height, heights, scene.grid.tf, clearance=CLEAR_M * ELEVATION_SCALE):
             continue
         x, y = view.xyz(*place, height) + page.origin
-        side, anchor = (-1, "rm") if stop == last else (1, "lm")
-        page.draw.text((x + side * page.inch(.3), y), stop, font=page.type(.17), fill=mist.PALE, anchor=anchor,
+        side, anchor = (-1, "rm") if stop == last and not args.up else (1, "lm")
+        page.draw.text((x + side * page.inch(.5 if args.up else .3), y), stop, font=page.type(.17), fill=mist.PALE, anchor=anchor,
                        stroke_width=page.inch(.008), stroke_fill=mist.NIGHT)
 
 
@@ -158,7 +158,8 @@ def render(path, scene, args):
     aim = places[view.aim]
     camera = camera_from(eye, (*aim, EXAGGERATION * height_at(ground, grid, aim)))
     if not args.solid:
-        layers = layers | {"clear": clear_before(way, eye, EXAGGERATION * ground, grid)}
+        clear = clear_before(way, eye, EXAGGERATION * ground, grid)
+        layers = layers | {"clear": clear * (1 - layers["way"]), "edge": layers["edge"] * (clear < .1)}
     lines = {name: layers[name] for name in ("edge", "way", "measure", "clear") if name in layers}
     wet = {name: layers[name] for name in ("river", "streams")}
     render_perspective(mist.land(bed, grid.tf, wet, lines), path, args.width, round(view.shape * args.width),

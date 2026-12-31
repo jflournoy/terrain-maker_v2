@@ -26,6 +26,7 @@ import shapely
 from matplotlib.colors import LinearSegmentedColormap, to_rgb
 from PIL import Image
 from rasterio import Affine
+from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from lake_country import Look, colors, mako, paint
@@ -320,7 +321,8 @@ def land(dem, transform, wet, lines):
 
 def painted(z, river, streams, edge, way, measure=None, clear=None):
     """The colors of ground at heights z, how clear it is, and how much of each cell the water and trail cover."""
-    rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, WASHED * np.clip(2 * river - 1, 0, 1), BED)
+    bed = ndimage.minimum_filter(river, 5)             # its banks, and side channels, keep the color of the land
+    rgb = paint(colors(LOOK, z, 0, 0, streams) / 255, WASHED * np.clip(2 * bed - 1, 0, 1), BED)
     rgb = paint(rgb, .85 * edge, EDGE)
     color = np.array(LOOK.way) / 255 if measure is None else MEASURE(measure)[..., :3]
     rgb = paint(rgb, way, color)
