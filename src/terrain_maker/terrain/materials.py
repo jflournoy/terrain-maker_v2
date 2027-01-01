@@ -163,6 +163,7 @@ TERRAIN_MATERIALS = {
 }
 
 # Default terrain material preset
+UNDERSIDE = 0.8                # how bright a see-through terrain is from below
 DEFAULT_TERRAIN_MATERIAL = "satin"
 
 
@@ -405,20 +406,29 @@ def apply_colormap_material(
 
 
 def _clear_to_camera(nodes, links, surface, opacity, output):
-    """Let the camera, and no other ray, pass through a surface where its opacity is low."""
+    """Let the camera, and no other ray, pass through a surface where its opacity is low.
+
+    Seen from below, by way of clear ground, the surface shows its color by its own light, as no other falls there.
+    """
+    side, below, both = (nodes.new(f"ShaderNode{kind}") for kind in ("NewGeometry", "Emission", "MixShader"))
+    below.inputs["Strength"].default_value = UNDERSIDE
+    links.new(surface.inputs["Base Color"].links[0].from_socket, below.inputs["Color"])
+    links.new(side.outputs["Backfacing"], both.inputs[0])
+    links.new(surface.outputs["BSDF"], both.inputs[1])
+    links.new(below.outputs["Emission"], both.inputs[2])
     sight, clear, mix = (nodes.new(f"ShaderNode{kind}") for kind in ("LightPath", "BsdfTransparent", "MixShader"))
     seen = nodes.new("ShaderNodeMapRange")             # clear by 1 - opacity to the camera, and by 0 to other rays
     seen.inputs["From Min"].default_value, seen.inputs["From Max"].default_value = 1.0, 0.0
     links.new(opacity, seen.inputs["Value"])
     links.new(sight.outputs["Is Camera Ray"], seen.inputs["To Max"])
     links.new(seen.outputs["Result"], mix.inputs[0])
-    links.new(surface.outputs["BSDF"], mix.inputs[1])
+    links.new(both.outputs["Shader"], mix.inputs[1])
     links.new(clear.outputs["BSDF"], mix.inputs[2])
     links.new(mix.outputs["Shader"], output.inputs["Surface"])
 
 
 def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.10, 0.55, 0.72),
-                      roughness: float = 0.08) -> None:
+                      roughness: float = 0.08, shine: float = 1.0) -> None:
     """Make a material clear water, which takes more of the light the deeper it is.
 
     Light passes straight through to the bed: bending that light too would need caustics, which take very many
@@ -426,6 +436,7 @@ def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.10, 0
 
     Args:
         sight: Depth, in the scene's units, at which the light is tinted by color.
+        shine: How much it mirrors what is around it, from 0 for not at all to 1 as water does.
     """
     material.use_nodes = True
     nodes, links = material.node_tree.nodes, material.node_tree.links
@@ -435,7 +446,7 @@ def apply_clear_water(material: bpy.types.Material, sight: float, color=(0.10, 0
     water.inputs["Base Color"].default_value = (1, 1, 1, 1)
     water.inputs["Transmission Weight"].default_value = 1.0
     water.inputs["Roughness"].default_value = roughness
-    water.inputs["IOR"].default_value = 1.33
+    water.inputs["IOR"].default_value = 1 + 0.33 * shine + 1e-4         # at 1 it mirrors nothing
     path, either = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMath")
     either.operation = "MAXIMUM"
     links.new(path.outputs["Is Shadow Ray"], either.inputs[0])

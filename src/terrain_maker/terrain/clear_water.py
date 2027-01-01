@@ -16,9 +16,10 @@ class ClearWater(NamedTuple):
     surface: np.ndarray        # heights in metres, NaN where there is no water
     transform: Affine
     sight: float               # metres of water that tint what lies under them by its color
+    shine: float = 1.0         # how much it mirrors what is around it, 0-1
 
 
-def fill_river(ground, wet, transform, *, depth: float = 1.0, sight: float = 1.8):
+def fill_river(ground, wet, transform, *, depth: float = 1.0, sight: float = 1.8, shine: float = 1.0):
     """Lay clear, smooth water in the channel of a river.
 
     Surveys from the air see the top of the water, so the ground is lowered by the depth to be the bed. What stands
@@ -27,6 +28,7 @@ def fill_river(ground, wet, transform, *, depth: float = 1.0, sight: float = 1.8
     Args:
         ground: Heights in metres on a north-up grid, NaN where there are none.
         wet: True where there is water.
+        shine: How much it mirrors. Seen from low down, 0 keeps bright slopes beyond it from lying on the water.
 
     Returns:
         (bed, ClearWater): the ground with the river's bed in it, and the water.
@@ -39,7 +41,7 @@ def fill_river(ground, wet, transform, *, depth: float = 1.0, sight: float = 1.8
     level = ndimage.gaussian_filter(np.where(wet, ground, 0.0), sigma) / np.maximum(weight, 1e-6)
     sheet = ndimage.binary_dilation(wet)               # its edge lies in the banks
     bed = np.where(wet, np.minimum(ground, level) - depth, ground)
-    return bed, ClearWater(np.where(sheet, level, np.nan), transform, sight)
+    return bed, ClearWater(np.where(sheet, level, np.nan), transform, sight, shine)
 
 
 def lay_water(water: ClearWater, world: np.ndarray, elevation_scale: float):
@@ -64,7 +66,7 @@ def lay_water(water: ClearWater, world: np.ndarray, elevation_scale: float):
     mesh.shade_smooth()
     metre = np.linalg.norm(world[:3, 2]) * elevation_scale
     mesh.materials.append(bpy.data.materials.new("Water"))
-    apply_clear_water(mesh.materials[0], sight=water.sight * metre)
+    apply_clear_water(mesh.materials[0], sight=water.sight * metre, shine=water.shine)
     sheet = bpy.data.objects.new("Water", mesh)
     bpy.context.collection.objects.link(sheet)
     return sheet

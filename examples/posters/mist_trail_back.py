@@ -33,6 +33,7 @@ CLEAR_M = 25                   # metres that the ground may hide of a place that
 BEHIND_M, AHEAD_M, ASIDE_M = 1000, 4100, 2300      # land behind the end of the trail, past its start, aside
 KEEP_M, STRIP_M = 350, 2300    # unrolled: the bends that stay, and the land to each side
 DOWN_VALLEY = (37.7385, -119.6030), (37.7435, -119.5895), (37.7405, -119.5750)      # the strip goes on along the river
+ASTRAY_M = 120                 # a trail is never so far from its course less its small bends
 WAY_M, EDGE_M = 20, 42
 WINDOW, CLEAREST, OVER_M = .022, .8, 8             # of see-through ground: radians to each side, and how clear
 LIGHT = dict(sun_elevation=50, sun_intensity=.25, sky_strength=.12, material="matte")
@@ -99,31 +100,38 @@ def scene_of(stops, args):
     way = mist.trail_through([mist.PLACES[stop] for stop in stops])
     grid = grid_back(way, args.cell)
     ground = raster_dem(mist.LIDAR, *grid, UTM, path=mist.FOLDER / f"lidar_behind_{args.cell:g}m.tif").data
-    lines = mist.trail_cover(grid, way, WAY_M, EDGE_M)
-    if args.measure:
-        walked = np.append(0, np.hypot(*np.diff(way, axis=0).T).cumsum())
-        lines["measure"] = mist.beside(grid, way, walked, *mist.read_measure(args.measure)[1:])
-    layers = mist.waters(grid, lines["edge"]) | lines
+    layers = mist.waters(grid, np.zeros(grid.shape))
+    walked = np.append(0, np.hypot(*np.diff(way, axis=0).T).cumsum())
     places = np.array([utm(*mist.PLACES[stop]) for stop in stops])
     if args.unrolled:
         course = np.vstack([[utm(*at) for at in DOWN_VALLEY], way, utm(*mist.PLACES["Little Yosemite\nValley"])])
         strip = unroll_path(ground, grid.tf, course, STRIP_M, smooth=mist.SMOOTH, keep=KEEP_M, layers=layers).upright()
-        way, places = mist.on_strip(strip, way), mist.on_strip(strip, places)
+        before = np.hypot(*np.diff(course[:len(DOWN_VALLEY) + 1], axis=0).T).sum()
+        on_strip = mist.on_strip(strip, way)
+        step = ((before + walked) / args.cell).astype(int)
+        astray = np.hypot(*(on_strip - strip.path[step]).T) > ASTRAY_M         # on a second copy of its land
+        way = np.column_stack([np.interp(walked, walked[~astray], part[~astray]) for part in on_strip.T])
+        places = mist.on_strip(strip, places)
         ground, grid, layers = strip.dem, Grid(strip.transform, strip.dem.shape), strip.layers
+    layers |= mist.trail_cover(grid, way, WAY_M, EDGE_M)           # laid once the land is unrolled, which can copy it
+    layers["river"] = layers["river"] * (layers["edge"] < .5)
+    if args.measure:
+        layers["measure"] = mist.beside(grid, way, walked, *mist.read_measure(args.measure)[1:])
     return Scene(ground, grid, layers, way, dict(zip(stops, places)),
                  UP if args.up else UNROLLED if args.unrolled else ACROSS)
 
 
 def name_places(page, view, scene, args):
-    """The name of each place that no solid mountain hides: right of it, but left of Nevada Fall if seen from there."""
-    heights, last = scene.ground * ELEVATION_SCALE, list(scene.places)[-1]
+    """The name of each place that no solid mountain hides: to its right, but of the nearest to its left."""
+    heights, nearest = scene.ground * ELEVATION_SCALE, list(scene.places)[0 if args.up else -1]
     for stop, place in scene.places.items():
         height = height_at(heights, scene.grid, place)
         if args.solid and not view.visible(*place, height, heights, scene.grid.tf, clearance=CLEAR_M * ELEVATION_SCALE):
             continue
         x, y = view.xyz(*place, height) + page.origin
-        side, anchor = (-1, "rm") if stop == last and not args.up else (1, "lm")
-        page.draw.text((x + side * page.inch(.5 if args.up else .3), y), stop, font=page.type(.17), fill=mist.PALE, anchor=anchor,
+        side, anchor = (-1, "rm") if stop == nearest else (1, "lm")
+        x += side * page.inch(.5 if args.up else .3)
+        page.draw.text((x, y), stop, font=page.type(.17), fill=mist.PALE, anchor=anchor,
                        stroke_width=page.inch(.008), stroke_fill=mist.NIGHT)
 
 
@@ -151,7 +159,7 @@ def camera_from(eye, aim):
 
 def render(path, scene, args):
     ground, grid, layers, way, places, view = scene
-    bed, water = fill_river(ground, layers["river"] > .5, grid.tf)
+    bed, water = fill_river(ground, layers["river"] > .5, grid.tf, shine=0 if args.up else 1)
     near, far = (way[0], way[-1]) if args.up else (way[-1], way[0])
     eye = (*(near + view.back_m * (near - far) / np.hypot(*(near - far))),
            EXAGGERATION * (height_at(ground, grid, near) + view.up_m))
