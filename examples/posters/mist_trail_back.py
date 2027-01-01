@@ -113,6 +113,10 @@ def scene_of(stops, args):
         way = np.column_stack([np.interp(walked, walked[~astray], part[~astray]) for part in on_strip.T])
         places = mist.on_strip(strip, places)
         ground, grid, layers = strip.dem, Grid(strip.transform, strip.dem.shape), strip.layers
+        if args.up:                                    # the land behind the eye would only take memory
+            rows = slice(0, int((~strip.transform * (0, way[0, 1] - UP.back_m - 200))[1]))
+            ground, layers = ground[rows], {name: layer[rows] for name, layer in layers.items()}
+            grid = Grid(strip.transform, ground.shape)
     layers |= mist.trail_cover(grid, way, WAY_M, EDGE_M)           # laid once the land is unrolled, which can copy it
     layers["river"] = layers["river"] * (layers["edge"] < .5)
     if args.measure:

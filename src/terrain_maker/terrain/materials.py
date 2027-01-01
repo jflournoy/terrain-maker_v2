@@ -397,6 +397,7 @@ def apply_colormap_material(
         links.new(principled.outputs["BSDF"], output.inputs["Surface"])
         if see_through:
             _clear_to_camera(nodes, links, principled, vertex_color.outputs["Alpha"], output)
+            material.cycles.emission_sampling = "NONE"      # else each face is a lamp, which takes gigabytes
 
         logger.info(f"Material setup completed: {preset_name} (roughness={params['roughness']})")
 
